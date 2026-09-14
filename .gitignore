@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+.venv/
+node_modules/
+*.log
+models/
+
+# Local only: working notes, plans, handoffs, experiments
+/local/
+/CLAUDE.md
+/AGENTS.md
+/.claude/
