@@ -7,11 +7,15 @@ Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-lev
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import structlog
 from fastapi import FastAPI
 
 from vagent import __version__
 from vagent.adapters.inbound.http.router import router
 from vagent.config import Settings
+from vagent.observability.logging import configure_logging
+
+logger = structlog.stdlib.get_logger("vagent")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -19,12 +23,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.run_id = configure_logging(settings)
         app.state.ready = True
+        logger.info("startup complete", version=__version__)
         try:
             yield
         finally:
             # Stop advertising readiness before anything is released.
             app.state.ready = False
+            logger.info("shutdown complete")
 
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
     app.state.settings = settings
