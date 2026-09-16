@@ -13,6 +13,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.13",
     "mypy>=2.3",
     "pytest>=9.1",
     "ruff>=0.16",
@@ -40,3 +41,7 @@ files = ["src", "tests"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-ra"
+filterwarnings = [
+    # Starlette 1.6's test client still uses an alias that anyio 4.15 deprecated.
+    "ignore:The anyio.abc.BlockingPortal alias is deprecated:DeprecationWarning:starlette.testclient",
+]

@@ -1,0 +1,33 @@
+"""Application factory: the composition point of the service.
+
+Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-level
+`app`) lets every test and process build an isolated app from its own Settings.
+"""
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from vagent import __version__
+from vagent.adapters.inbound.http.router import router
+from vagent.config import Settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        app.state.ready = True
+        try:
+            yield
+        finally:
+            # Stop advertising readiness before anything is released.
+            app.state.ready = False
+
+    app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
+    app.state.settings = settings
+    app.state.ready = False
+    app.include_router(router)
+    return app
