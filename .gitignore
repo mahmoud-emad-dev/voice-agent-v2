@@ -15,3 +15,6 @@ models/
 /CLAUDE.md
 /AGENTS.md
 /.claude/
+
+# Benchmark ledgers are measured per machine and kept out of the repo
+/benchmarks/*.jsonl

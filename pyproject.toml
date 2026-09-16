@@ -37,10 +37,14 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "ASYNC"]
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
-files = ["src", "tests"]
+files = ["src", "tests", "scripts"]
+# Scripts are imported as `scripts.<name>` by tests, with the repo root as the base.
+explicit_package_bases = true
+mypy_path = ["src", "."]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra"
 filterwarnings = [
     # Starlette 1.6's test client still uses an alias that anyio 4.15 deprecated.

@@ -1,0 +1,61 @@
+"""Runtime measurement records for the append-only benchmark ledger.
+
+The ledger is JSONL: one self-describing record per line, never rewritten, so runs from
+different commits can be compared later. `schema_version` and `kind` let later record
+types (turn traces, token and cost records) share the same file style.
+"""
+
+import os
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+class ResourceSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["resource_snapshot"] = "resource_snapshot"
+    # Commit time of the measured code (not the wall clock), so records line up with history.
+    commit_time: datetime
+    git_sha: str
+    git_dirty: bool
+    service: str
+    version: str
+    environment: str
+    python: str
+    platform: str
+    startup_to_ready_ms: float
+    startup_cpu_s: float
+    idle_rss_mb: float
+    idle_cpu_percent: float
+    idle_window_s: float
+    clean_shutdown: bool
+
+
+def append_record(path: Path, record: BaseModel) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as ledger:
+        ledger.write(record.model_dump_json() + "\n")
+
+
+@dataclass(frozen=True)
+class ProcessUsage:
+    rss_bytes: int
+    cpu_seconds: float  # user + system time since the process started
+
+
+def read_process_usage(pid: int) -> ProcessUsage:
+    """Read RSS and CPU time of a process from /proc (Linux only)."""
+    rss_kib = next(
+        int(line.split()[1])
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines()
+        if line.startswith("VmRSS:")
+    )
+    # Fields after the parenthesised command name; utime and stime are fields 14 and 15.
+    stat = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    ticks = int(stat[11]) + int(stat[12])
+    return ProcessUsage(rss_bytes=rss_kib * 1024, cpu_seconds=ticks / os.sysconf("SC_CLK_TCK"))
