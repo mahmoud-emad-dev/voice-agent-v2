@@ -11,6 +11,7 @@ import structlog
 from fastapi import FastAPI
 
 from vagent import __version__
+from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.config import Settings
 from vagent.observability.logging import configure_logging
@@ -36,5 +37,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.state.ready = False
+    app.add_middleware(RequestLoggingMiddleware)
     app.include_router(router)
     return app
