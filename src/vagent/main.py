@@ -24,7 +24,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        app.state.run_id = configure_logging(settings)
         app.state.ready = True
         logger.info("startup complete", version=__version__)
         try:
@@ -35,6 +34,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             logger.info("shutdown complete")
 
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
+    # Configured here, not in the lifespan: uvicorn loads the factory before it logs
+    # "Started server process", so those first lines are JSON too.
+    app.state.run_id = configure_logging(settings)
     app.state.settings = settings
     app.state.ready = False
     app.add_middleware(RequestLoggingMiddleware)

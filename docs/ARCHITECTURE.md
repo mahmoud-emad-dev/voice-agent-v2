@@ -88,7 +88,7 @@ scripts/resource_snapshot.py measures startup time, RSS and CPU of a real server
 
 ## Runtime and configuration
 - `create_app(settings)` builds an isolated app; there is no module-level `app` and no module-level client. Run it with `uvicorn vagent.main:create_app --factory`.
-- The `lifespan` context owns startup and shutdown: configure logging, record readiness, release resources. State lives on `app.state`, not in globals.
+- `create_app()` configures logging, so even the server's first lines are JSON. The `lifespan` context owns startup and shutdown: record readiness, release resources. State lives on `app.state`, not in globals.
 - `Settings` (pydantic-settings) reads `VAGENT_*` variables with `__` for nesting (`VAGENT_RUNTIME__ENVIRONMENT`). Groups exist only when a phase needs them.
 - Runtime settings (environment, logging, later credentials and workers) are separate from tenant/site configuration (store name, currency, language, policies, voice), which becomes tenant data later. No tenant comes from a global environment variable.
 
