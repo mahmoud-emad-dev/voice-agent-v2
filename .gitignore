@@ -3,6 +3,9 @@
 !.env.example
 __pycache__/
 .venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
 node_modules/
 *.log
 models/
@@ -12,3 +15,6 @@ models/
 /CLAUDE.md
 /AGENTS.md
 /.claude/
+
+# Benchmark ledgers are measured per machine and kept out of the repo
+/benchmarks/*.jsonl
