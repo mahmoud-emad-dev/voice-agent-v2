@@ -2,8 +2,8 @@
 
 from fastapi import APIRouter
 
-from vagent.adapters.inbound.http import health
+from vagent.adapters.inbound.http import health, turns
 
 router = APIRouter()
 router.include_router(health.router)
-# Product endpoints arrive under /api/v1 (turns in P1).
+router.include_router(turns.router)

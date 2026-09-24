@@ -9,9 +9,9 @@ one source of truth for where the server listens.
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production"]
@@ -26,6 +26,36 @@ class RuntimeSettings(BaseModel):
 class ObservabilitySettings(BaseModel):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
+    turn_ledger_path: Path = Path("benchmarks/turns.jsonl")
+
+
+class ModelSettings(BaseModel):
+    """The text model behind TurnService. Switching models is a settings change only.
+
+    `route` names the provider that serves the model, `protocol` picks the adapter and
+    `model_id` is the provider's exact id. Prices are the model's list price per million
+    tokens.
+    """
+
+    protocol: Literal["fake", "openai_chat", "gemini"] = "fake"
+    route: str = Field(default="fake", min_length=1)
+    model_id: str = Field(default="fake-echo", min_length=1)
+    base_url: str = ""
+    api_key: SecretStr | None = None
+    temperature: float = Field(default=0.3, ge=0, le=2)
+    max_output_tokens: int = Field(default=400, gt=0)
+    timeout_s: float = Field(default=20, gt=0)
+    # Sent only when set, to providers that support it (e.g. "low", "none").
+    reasoning_effort: str | None = None
+    price_input_per_m: float = Field(default=0, ge=0)
+    price_output_per_m: float = Field(default=0, ge=0)
+    price_cached_input_per_m: float | None = Field(default=None, ge=0)
+
+
+class TurnSettings(BaseModel):
+    prompt_version: str = Field(default="base_v1", pattern=r"^[a-z0-9_]+$")
+    history_max_messages: int = Field(default=8, ge=0)
+    history_max_chars: int = Field(default=6000, ge=0)
 
 
 class Settings(BaseSettings):
@@ -40,3 +70,17 @@ class Settings(BaseSettings):
 
     runtime: RuntimeSettings = RuntimeSettings()
     observability: ObservabilitySettings = ObservabilitySettings()
+    model: ModelSettings = ModelSettings()
+    turns: TurnSettings = TurnSettings()
+
+    @model_validator(mode="after")
+    def _real_model_outside_development(self) -> Self:
+        # The fake model is a development default; staging or production must never
+        # answer visitors with it because a variable was forgotten.
+        if self.runtime.environment != "development" and self.model.protocol == "fake":
+            raise ValueError("model.protocol 'fake' needs runtime.environment 'development'")
+        if self.model.protocol != "fake" and not (self.model.base_url and self.model.api_key):
+            raise ValueError(
+                f"model.protocol {self.model.protocol!r} needs model.base_url and model.api_key"
+            )
+        return self

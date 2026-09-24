@@ -1,3 +1,9 @@
-from vagent.config.settings import ObservabilitySettings, RuntimeSettings, Settings
+from vagent.config.settings import (
+    ModelSettings,
+    ObservabilitySettings,
+    RuntimeSettings,
+    Settings,
+    TurnSettings,
+)
 
-__all__ = ["ObservabilitySettings", "RuntimeSettings", "Settings"]
+__all__ = ["ModelSettings", "ObservabilitySettings", "RuntimeSettings", "Settings", "TurnSettings"]

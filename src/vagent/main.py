@@ -13,24 +13,30 @@ from fastapi import FastAPI
 from vagent import __version__
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
+from vagent.application.ports import TextModelPort
+from vagent.bootstrap import build_model, build_turn_service
 from vagent.config import Settings
 from vagent.observability.logging import configure_logging
 
 logger = structlog.stdlib.get_logger("vagent")
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, model: TextModelPort | None = None) -> FastAPI:
+    """Build the app. `model` overrides the configured one (tests inject a fake)."""
     settings = settings or Settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        text_model = model or build_model(settings.model)
+        app.state.turn_service = build_turn_service(settings, text_model)
         app.state.ready = True
-        logger.info("startup complete", version=__version__)
+        logger.info("startup complete", version=__version__, **text_model.info.model_dump())
         try:
             yield
         finally:
             # Stop advertising readiness before anything is released.
             app.state.ready = False
+            await text_model.aclose()
             logger.info("shutdown complete")
 
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
