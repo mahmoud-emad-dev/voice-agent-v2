@@ -1,0 +1,26 @@
+# Golden v0 regression for the text agent, run against the model configured in VAGENT_*.
+# Run from the repository root (Node 22+):
+#   PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@0.123.1 eval -c evals/promptfooconfig.yaml
+# Filter with --filter-metadata (e.g. language=ar, turns=multi); repeat with --repeat 3.
+description: Golden v0 text regression (configured model)
+
+# The system prompt lives in the service (src/vagent/prompts); Promptfoo passes the case's
+# message and history through the provider.
+prompts:
+  - '{{message}}'
+
+providers:
+  - id: file://promptfoo_provider.py
+    label: vagent
+
+tests: file://text/golden_v0.yaml
+
+defaultTest:
+  assert:
+    - type: python
+      value: file://text/checks.py:get_assert
+      metric: deterministic
+
+evaluateOptions:
+  # Keep concurrency low to respect provider rate limits.
+  maxConcurrency: 1

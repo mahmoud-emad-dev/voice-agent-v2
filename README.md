@@ -26,6 +26,22 @@ Measure startup time, idle memory and CPU (appends one record to `benchmarks/res
 uv run python scripts/resource_snapshot.py
 ```
 
+Talk to a real model by setting the `VAGENT_MODEL__*` variables (see `.env.example`); the default is a fake model that echoes the message:
+
+```bash
+curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
+  -d '{"site_id": "demo-perfume", "message": "عندكم عود؟", "history": []}' | jq .
+```
+
+## Evaluation
+The golden cases in `evals/text/` run through the service with the configured model ([Promptfoo](https://www.promptfoo.dev/), Node 22+):
+
+```bash
+PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@0.123.1 eval -c evals/promptfooconfig.yaml
+```
+
+See `docs/EVALUATION.md` for the rubric and the rules.
+
 ## Docs
 - `docs/00_BRIEF.md`: purpose, goals, non-goals.
 - `docs/ARCHITECTURE.md`: accepted architecture principles.
