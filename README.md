@@ -33,6 +33,13 @@ curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
   -d '{"site_id": "demo-perfume", "message": "عندكم عود؟", "history": []}' | jq .
 ```
 
+A minimal chat page for manual testing lives in `clients/chat/` (separate from the backend; it keeps the conversation in the browser and sends a bounded history with each turn):
+
+```bash
+VAGENT_HTTP__CORS_ORIGINS='["http://localhost:8080"]' uv run uvicorn vagent.main:create_app --factory --port 8000
+python -m http.server 8080 -d clients/chat   # then open http://localhost:8080
+```
+
 ## Evaluation
 The golden cases in `evals/text/` run through the service with the configured model ([Promptfoo](https://www.promptfoo.dev/), Node 22+):
 

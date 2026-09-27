@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 import structlog
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from vagent import __version__
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
@@ -45,6 +46,14 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.run_id = configure_logging(settings)
     app.state.settings = settings
     app.state.ready = False
+    if settings.http.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=settings.http.cors_origins,
+            allow_methods=["POST"],
+            allow_headers=["Content-Type", "X-Request-ID"],
+            expose_headers=["X-Request-ID"],
+        )
     app.add_middleware(RequestLoggingMiddleware)
     app.include_router(router)
     return app

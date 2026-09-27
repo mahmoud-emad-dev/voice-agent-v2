@@ -92,3 +92,24 @@ def test_invalid_requests_are_rejected_before_the_model(tmp_path: Path, body: An
 
     assert response.status_code == 422
     assert model.calls == []
+
+
+@pytest.mark.parametrize(("origins", "allowed"), [(["http://localhost:8080"], True), ([], False)])
+def test_only_configured_browser_origins_may_call_the_api(
+    tmp_path: Path, origins: list[str], allowed: bool
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        http={"cors_origins": origins},
+        observability={"turn_ledger_path": tmp_path / "t.jsonl"},
+    )
+    preflight = {
+        "Origin": "http://localhost:8080",
+        "Access-Control-Request-Method": "POST",
+        "Access-Control-Request-Headers": "content-type",
+    }
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        response = client.options("/api/v1/turns", headers=preflight)
+
+    granted = response.headers.get("access-control-allow-origin") == "http://localhost:8080"
+    assert granted is allowed

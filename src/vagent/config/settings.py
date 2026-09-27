@@ -23,6 +23,12 @@ class RuntimeSettings(BaseModel):
     service_name: str = Field(default="vagent", min_length=1)
 
 
+class HttpSettings(BaseModel):
+    # Browser origins allowed to call the API (e.g. the chat client in development).
+    # Empty means no cross-origin access.
+    cors_origins: list[str] = []
+
+
 class ObservabilitySettings(BaseModel):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
@@ -69,6 +75,7 @@ class Settings(BaseSettings):
     )
 
     runtime: RuntimeSettings = RuntimeSettings()
+    http: HttpSettings = HttpSettings()
     observability: ObservabilitySettings = ObservabilitySettings()
     model: ModelSettings = ModelSettings()
     turns: TurnSettings = TurnSettings()
