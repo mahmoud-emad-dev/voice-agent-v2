@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "fastapi>=0.141",
+    "httpx2>=2.13",
     "pydantic>=2.13",
     "pydantic-settings>=2.15",
     "structlog>=26.1",
@@ -14,7 +15,6 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.13",
     "mypy>=2.3",
     "pytest>=9.1",
     "pyyaml>=6.0",

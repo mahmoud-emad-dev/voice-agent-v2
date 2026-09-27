@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.application.ports import TextModelPort
 from vagent.application.turn_service import HistoryPolicy, Pricing, Prompt, TurnService
 from vagent.config import ModelSettings, Settings
@@ -28,8 +29,19 @@ def build_model(model: ModelSettings) -> TextModelPort:
     match model.protocol:
         case "fake":
             return FakeTextModel()
-        case _:
-            raise ValueError(f"no adapter for model protocol {model.protocol!r}")
+        case "openai_chat":
+            # Settings validation guarantees a key for real protocols.
+            assert model.api_key is not None
+            return OpenAIChatModel(
+                route=model.route,
+                model_id=model.model_id,
+                base_url=model.base_url,
+                api_key=model.api_key.get_secret_value(),
+                temperature=model.temperature,
+                max_output_tokens=model.max_output_tokens,
+                timeout_s=model.timeout_s,
+                reasoning_effort=model.reasoning_effort,
+            )
 
 
 def build_turn_service(settings: Settings, model: TextModelPort) -> TurnService:
