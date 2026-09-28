@@ -126,6 +126,7 @@ class TurnService:
             prompt_sha=self._prompt.sha,
             route=self._model.info.route,
             protocol=self._model.info.protocol,
+            lane=self._model.info.lane,
             model_id=self._model.info.model_id,
             history_received=len(request.history),
             history_used=len(history),
@@ -191,6 +192,7 @@ def _completed(
             "ttft_ms": response.timing.ttft_ms,
             "generation_ms": response.timing.generation_ms,
             "model_ms": response.timing.total_ms,
+            "connect_ms": response.timing.connect_ms,
             "turn_ms": turn_ms,
             "reply_chars": len(response.text),
         }

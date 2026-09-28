@@ -51,6 +51,7 @@ class TurnRecord(BaseModel):
     prompt_sha: str
     route: str
     protocol: str
+    lane: str
     model_id: str
     reported_model: str | None = None
     history_received: int
@@ -67,6 +68,7 @@ class TurnRecord(BaseModel):
     ttft_ms: float | None = None
     generation_ms: float | None = None
     model_ms: float | None = None
+    connect_ms: float | None = None
     turn_ms: float | None = None
     reply_chars: int | None = None
 

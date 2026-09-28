@@ -50,6 +50,7 @@ class ModelTiming(BaseModel):
     ttft_ms: float | None  # None when no text arrived
     generation_ms: float | None  # first to last output
     total_ms: float
+    connect_ms: float | None = None  # session setup, for session-based protocols (Live)
 
 
 class ModelInfo(BaseModel):
@@ -60,6 +61,8 @@ class ModelInfo(BaseModel):
     route: str
     protocol: str
     model_id: str
+    # text: a text model; live: a realtime voice model answering a text turn.
+    lane: Literal["text", "live"] = "text"
     reported_model: str | None = None  # what the provider says answered (it may reroute)
 
 

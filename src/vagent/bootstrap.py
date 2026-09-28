@@ -8,6 +8,7 @@ from functools import partial
 from pathlib import Path
 
 from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.application.ports import TextModelPort
 from vagent.application.turn_service import HistoryPolicy, Pricing, Prompt, TurnService
@@ -41,6 +42,16 @@ def build_model(model: ModelSettings) -> TextModelPort:
                 max_output_tokens=model.max_output_tokens,
                 timeout_s=model.timeout_s,
                 reasoning_effort=model.reasoning_effort,
+            )
+        case "gemini_live":
+            assert model.api_key is not None
+            return GeminiLiveTextModel(
+                route=model.route,
+                model_id=model.model_id,
+                url=model.base_url,
+                api_key=model.api_key.get_secret_value(),
+                max_output_tokens=model.max_output_tokens,
+                timeout_s=model.timeout_s,
             )
 
 

@@ -43,7 +43,7 @@ class ModelSettings(BaseModel):
     tokens.
     """
 
-    protocol: Literal["fake", "openai_chat"] = "fake"
+    protocol: Literal["fake", "openai_chat", "gemini_live"] = "fake"
     route: str = Field(default="fake", min_length=1)
     model_id: str = Field(default="fake-echo", min_length=1)
     base_url: str = ""
