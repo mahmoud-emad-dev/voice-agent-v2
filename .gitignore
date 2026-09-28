@@ -8,7 +8,7 @@ __pycache__/
 .pytest_cache/
 node_modules/
 *.log
-models/
+/models/
 
 # Local only: working notes, plans, handoffs, experiments
 /local/
