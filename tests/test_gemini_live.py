@@ -100,6 +100,7 @@ async def test_a_reply_without_usage_returns_after_the_grace_period() -> None:
     ("code", "reason", "kind"),
     [
         (1007, "response modality not supported", "rejected"),
+        (1011, "You exceeded your current quota", "rate_limited"),
         (1011, "internal error", "unavailable"),
     ],
 )
