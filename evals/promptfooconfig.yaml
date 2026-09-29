@@ -16,6 +16,10 @@ providers:
 tests: file://text/golden_v0.yaml
 
 defaultTest:
+  options:
+    # Cases hold lists (history, must, checks); without this Promptfoo would run one case
+    # per list item instead of one case with the whole list.
+    disableVarExpansion: true
   assert:
     - type: python
       value: file://text/checks.py:get_assert
