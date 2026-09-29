@@ -33,6 +33,29 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the ledger keeps every run; comparisons use several runs and memory as the stable signal.
 **How we test against recurrence:** before reading a startup or CPU change as real, repeat the snapshot and compare the spread.
 
+## P1 text turn
+
+### 2026-09-27 — Reasoning models stream thinking before the answer
+**What we expected:** the first streamed chunk is the start of the reply.
+**What happened:** reasoning models send `delta.reasoning` chunks first; counting them would report a fast first token while the visitor still sees nothing.
+**Root cause / mental model:** the stream carries more than the visible answer.
+**What changed:** time to first token counts the first visible content only; reasoning effort is a model setting.
+**How we test against recurrence:** the adapter test streams a reasoning chunk before content and checks the reply and timing.
+
+### 2026-09-27 — Provider APIs move under a plan
+**What we expected:** to add a native Gemini text adapter next to the OpenAI-compatible one.
+**What happened:** the current docs ignore `temperature` on newer models and lead with a newer request style; nothing could be checked live in the phase.
+**Root cause / mental model:** a provider adapter written from docs alone repeats the earlier "snippet looked right" failure.
+**What changed:** the adapter waits until a Gemini text model is actually chosen (D-018).
+**How we test against recurrence:** a new adapter lands only with a live smoke call and recorded response shapes in its tests.
+
+### 2026-09-27 — An unanchored ignore pattern hid a folder
+**What we expected:** a new `benchmarks/models/` folder to show up in `git status`.
+**What happened:** the P0 `.gitignore` line `models/` (meant for local model weights) ignores every folder with that name.
+**Root cause / mental model:** a `.gitignore` pattern without a leading slash matches at any depth.
+**What changed:** ignore patterns for top-level folders are written with a leading slash.
+**How we test against recurrence:** after adding a folder, check `git status` shows it before committing.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

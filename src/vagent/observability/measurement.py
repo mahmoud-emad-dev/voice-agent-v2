@@ -36,6 +36,43 @@ class ResourceSnapshot(BaseModel):
     clean_shutdown: bool
 
 
+class TurnRecord(BaseModel):
+    """One line per text turn, successful or not. Counts and timings only: no message text."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["turn"] = "turn"
+    at: datetime
+    turn_id: str
+    request_id: str | None
+    site_id: str
+    prompt_version: str
+    prompt_sha: str
+    route: str
+    protocol: str
+    lane: str
+    model_id: str
+    reported_model: str | None = None
+    history_received: int
+    history_used: int
+    history_chars: int
+    message_chars: int
+    outcome: Literal["ok", "error", "pending"] = "pending"
+    error_kind: str | None = None
+    finish_reason: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cached_input_tokens: int | None = None
+    cost_usd: float | None = None
+    ttft_ms: float | None = None
+    generation_ms: float | None = None
+    model_ms: float | None = None
+    connect_ms: float | None = None
+    turn_ms: float | None = None
+    reply_chars: int | None = None
+
+
 def append_record(path: Path, record: BaseModel) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as ledger:

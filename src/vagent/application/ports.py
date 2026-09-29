@@ -1,0 +1,46 @@
+"""Boundaries the application owns; adapters implement them.
+
+One port in P1: the text model. It has real implementations per API protocol plus a
+deterministic fake. Provider SDKs, HTTP details and error classes stay in the adapters;
+the application sees only ModelResponse and ModelError.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
+
+# timeout: no complete answer in time. rate_limited: the provider refused for quota.
+# unavailable: provider-side or network failure. rejected: the provider refused the request
+# (auth, bad parameters, safety block): retrying will not help. malformed: a response we
+# could not read, or no text.
+ModelErrorKind = Literal["timeout", "rate_limited", "unavailable", "rejected", "malformed"]
+
+
+class ModelError(Exception):
+    def __init__(self, kind: ModelErrorKind, detail: str, *, status: int | None = None) -> None:
+        super().__init__(f"{kind}: {detail}")
+        self.kind: ModelErrorKind = kind
+        self.detail = detail
+        self.status = status  # provider HTTP status, when there was one
+
+
+@dataclass(frozen=True)
+class ModelResponse:
+    text: str
+    usage: Usage | None
+    timing: ModelTiming
+    reported_model: str | None = None
+    finish_reason: str | None = None
+
+
+class TextModelPort(Protocol):
+    @property
+    def info(self) -> ModelInfo: ...
+
+    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
+        """Generate one reply. Raises ModelError; never retries on its own."""
+        ...
+
+    async def aclose(self) -> None: ...

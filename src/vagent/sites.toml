@@ -1,0 +1,6 @@
+# Sites the service answers for, keyed by site id. P1 has one demo site and knows only its
+# name and kind; site data moves to a database with tenants in a later phase.
+
+[demo-perfume]
+name = "Oud & Musk"
+kind = "online perfume and oud shop"
