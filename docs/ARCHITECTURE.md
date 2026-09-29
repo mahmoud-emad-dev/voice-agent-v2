@@ -89,6 +89,7 @@ src/vagent/
     request_logging.py       request id, one access log line, 500 on unhandled errors
   adapters/outbound/llm/
     openai_chat.py           OpenAI-compatible Chat Completions, streaming
+    gemini_live.py           a Gemini Live model answering text turns (temporary text use)
     fake.py                  deterministic model for tests and development
   observability/
     logging.py               structlog JSON setup for app and library loggers
@@ -109,6 +110,7 @@ POST /api/v1/turns {site_id, message, history[]}
 - The client holds the conversation in P1 and sends it with each turn; the history policy keeps the last N messages within a character budget, starting with a user message.
 - Model failures become a typed `ModelError`; the route maps a timeout to 504, a rate limit to 503 and other model failures to 502, each with a stable code. Nothing retries silently.
 - The model is chosen by settings (`VAGENT_MODEL__*`: protocol, provider, model id, base URL, key, list prices). The fake model is allowed only in development.
+- Each model has a lane: `text` for text models, `live` for a realtime voice model answering text turns. The lane is in every turn record so the two are never mixed in one comparison. The Live adapter opens one session per turn and returns the model's transcript; the realtime voice channel will have its own session design.
 
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).

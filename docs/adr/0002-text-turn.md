@@ -19,5 +19,5 @@ P1 adds the first real model call: one user message plus client-held history in,
 
 ## Consequences
 - The fake model keeps the whole test suite free of network calls and credentials; it is refused outside development.
-- A second protocol (for example the native Gemini API) is a new adapter behind the same port; nothing in the application changes.
+- A second protocol is a new adapter behind the same port; nothing in the application changes. The Gemini Live adapter (D-022) was added this way: only `bootstrap.py` and the settings learned about it.
 - The ledger gives cost and latency per turn from the first request; the evaluation contract (`docs/EVALUATION.md`) defines how quality is judged.
