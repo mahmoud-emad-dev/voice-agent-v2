@@ -11,7 +11,9 @@ setup (model, system instruction) -> the bounded history and the user message as
 
 - Live models only answer in audio (asking for TEXT output closes the session with 1007), so
   the reply text is the model's own transcript of its audio (`outputAudioTranscription`).
-  The audio itself is ignored in this lane; output tokens are billed as audio tokens.
+  Only the transcript is read: audio frames and thought parts in `modelTurn` are skipped.
+- Output tokens are audio tokens (about 25 per second of speech) plus thinking tokens, and
+  `maxOutputTokens` counts them all: a cap sized for text cuts a spoken reply off mid-sentence.
 - Transcript chunks arrive at about the pace of speech, so the full reply takes seconds.
   Time to first token is the first transcript text; the reply is complete at
   `generationComplete`. Usage comes with `turnComplete`, which can follow seconds later
