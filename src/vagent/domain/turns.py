@@ -13,14 +13,16 @@ Role = Literal["user", "assistant"]
 MAX_MESSAGE_CHARS = 2000
 # Hard limits on what a client may send; the history policy then keeps a smaller window.
 MAX_HISTORY_MESSAGES = 50
-MAX_HISTORY_MESSAGE_CHARS = 4000
+# Any message, including one the service builds for the model (user text plus fenced page
+# context).
+MAX_CONTENT_CHARS = 8000
 
 
 class Message(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     role: Role
-    content: str = Field(min_length=1, max_length=MAX_HISTORY_MESSAGE_CHARS)
+    content: str = Field(min_length=1, max_length=MAX_CONTENT_CHARS)
 
 
 class TurnRequest(BaseModel):
