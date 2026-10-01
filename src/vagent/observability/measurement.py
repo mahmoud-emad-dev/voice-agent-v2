@@ -36,12 +36,34 @@ class ResourceSnapshot(BaseModel):
     clean_shutdown: bool
 
 
-class TurnRecord(BaseModel):
-    """One line per text turn, successful or not. Counts and timings only: no message text."""
+class SectionRecord(BaseModel):
+    """One context section of a turn: where it came from, how trusted, its size. No text."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[1] = 1
+    name: str
+    kind: str
+    source: str
+    trust: str
+    stability: str
+    tokens: int
+    offered_tokens: int
+    included: bool
+    trimmed: str | None = None
+    messages: int | None = None
+
+
+class TurnRecord(BaseModel):
+    """One line per text turn, successful or not. Counts, ids and timings only: no message text.
+
+    Schema 2 (P2) adds the context composition: the policy that built it, each section with
+    its source, trust and estimated tokens, and the estimate method, so the estimate can be
+    compared with the tokens the provider reports.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[2] = 2
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str
@@ -49,15 +71,21 @@ class TurnRecord(BaseModel):
     site_id: str
     prompt_version: str
     prompt_sha: str
+    context_policy: str
     route: str
     protocol: str
     lane: str
     model_id: str
     reported_model: str | None = None
     history_received: int
-    history_used: int
-    history_chars: int
+    recent_messages: int
     message_chars: int
+    token_estimate_method: str
+    estimated_input_tokens: int
+    static_tokens: int
+    session_tokens: int
+    turn_tokens: int
+    sections: list[SectionRecord]
     outcome: Literal["ok", "error", "pending"] = "pending"
     error_kind: str | None = None
     finish_reason: str | None = None

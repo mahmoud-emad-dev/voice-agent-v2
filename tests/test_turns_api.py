@@ -36,7 +36,7 @@ def test_a_turn_over_http_returns_the_reply_and_is_measured(tmp_path: Path) -> N
     assert response.status_code == 200
     result = response.json()
     assert result["reply"] == "[fake] طب والتاني سعره كام؟"
-    assert result["history_used"] == 2 and result["prompt_version"] == "base_v1"
+    assert result["history_used"] == 2 and result["prompt_version"] == "base_v2"
     [record] = ledger(tmp_path)
     assert record["turn_id"] == result["turn_id"]
     assert record["request_id"] == response.headers["X-Request-ID"]

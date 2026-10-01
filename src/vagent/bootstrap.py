@@ -10,9 +10,11 @@ from pathlib import Path
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
+from vagent.application.context import ContextBudget
 from vagent.application.ports import TextModelPort
-from vagent.application.turn_service import HistoryPolicy, Pricing, Prompt, TurnService
-from vagent.config import ModelSettings, Settings
+from vagent.application.prompts import PromptRegistry
+from vagent.application.turn_service import ContextPolicy, Pricing, TurnService
+from vagent.config import ContextSettings, ModelSettings, Settings
 from vagent.domain.sites import Site
 from vagent.observability.measurement import append_record
 
@@ -55,15 +57,29 @@ def build_model(model: ModelSettings) -> TextModelPort:
             )
 
 
+def context_policy(context: ContextSettings) -> ContextPolicy:
+    return ContextPolicy(
+        version=context.policy_version,
+        recent_max_messages=context.recent_max_messages,
+        budget=ContextBudget(
+            total=context.total_budget_tokens,
+            site_profile=context.site_budget_tokens,
+            session_summary=context.summary_budget_tokens,
+            recent_turns=context.recent_budget_tokens,
+            page_context=context.page_budget_tokens,
+            min_recent_messages=context.min_recent_messages,
+        ),
+    )
+
+
 def build_turn_service(settings: Settings, model: TextModelPort) -> TurnService:
     return TurnService(
         model,
         sites=load_sites(),
-        prompt=Prompt.load(PROMPT_DIR, settings.turns.prompt_version),
-        history=HistoryPolicy(
-            max_messages=settings.turns.history_max_messages,
-            max_chars=settings.turns.history_max_chars,
+        prompts=PromptRegistry(
+            PROMPT_DIR, core=settings.turns.prompt_version, site=settings.turns.site_prompt_version
         ),
+        context=context_policy(settings.context),
         pricing=Pricing(
             input_per_m=settings.model.price_input_per_m,
             output_per_m=settings.model.price_output_per_m,

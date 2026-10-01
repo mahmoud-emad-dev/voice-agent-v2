@@ -59,9 +59,26 @@ class ModelSettings(BaseModel):
 
 
 class TurnSettings(BaseModel):
-    prompt_version: str = Field(default="base_v1", pattern=r"^[a-z0-9_]+$")
-    history_max_messages: int = Field(default=8, ge=0)
-    history_max_chars: int = Field(default=6000, ge=0)
+    prompt_version: str = Field(default="base_v2", pattern=r"^[a-z0-9_]+$")
+    site_prompt_version: str = Field(default="site_v1", pattern=r"^[a-z0-9_]+$")
+
+
+class ContextSettings(BaseModel):
+    """How a turn's context is built. Budgets are estimated tokens (see application/context).
+
+    Over the total budget the assembler drops page context first, then older recent turns
+    (keeping at least `min_recent_messages`), then the session summary. Policy and the
+    current message are never dropped.
+    """
+
+    policy_version: str = Field(default="ctx_v1", pattern=r"^[a-z0-9_]+$")
+    recent_max_messages: int = Field(default=8, ge=0)
+    min_recent_messages: int = Field(default=2, ge=0)
+    total_budget_tokens: int = Field(default=4000, gt=0)
+    site_budget_tokens: int = Field(default=250, gt=0)
+    summary_budget_tokens: int = Field(default=400, gt=0)
+    recent_budget_tokens: int = Field(default=1500, gt=0)
+    page_budget_tokens: int = Field(default=600, gt=0)
 
 
 class Settings(BaseSettings):
@@ -79,6 +96,7 @@ class Settings(BaseSettings):
     observability: ObservabilitySettings = ObservabilitySettings()
     model: ModelSettings = ModelSettings()
     turns: TurnSettings = TurnSettings()
+    context: ContextSettings = ContextSettings()
 
     @model_validator(mode="after")
     def _real_model_outside_development(self) -> Self:
