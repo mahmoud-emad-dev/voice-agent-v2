@@ -1,0 +1,11 @@
+# Model overlays: small additions to the core prompt for one model profile ("route:model_id").
+# An overlay is added only after golden runs show a repeatable failure of that model that the
+# core prompt cannot fix for every model, and it stays only if a rerun shows it helps.
+# Entry shape (none exist yet):
+#
+# [overlay_name_v1]
+# profiles = ["route:model_id"]
+# file = "overlay_name_v1.md"      # at most 800 characters
+# reason = "the repeatable failure it mitigates"
+# evidence = "golden run before / after"
+# date = "YYYY-MM-DD"

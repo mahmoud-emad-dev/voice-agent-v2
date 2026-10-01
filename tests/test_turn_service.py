@@ -11,12 +11,12 @@ from vagent.application.turn_service import (
     TurnService,
     UnknownSite,
 )
-from vagent.domain.sites import Site
+from vagent.bootstrap import load_sites
 from vagent.domain.turns import Message, TurnRequest, Usage
 from vagent.observability.measurement import TurnRecord
 
 PROMPTS = Path(__file__).parents[1] / "src" / "vagent" / "prompts"
-SITE = Site(site_id="demo-perfume", name="Oud & Musk", kind="online perfume shop")
+SITE = load_sites()["demo-perfume"]
 
 
 def make_service(

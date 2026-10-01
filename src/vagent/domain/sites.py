@@ -1,7 +1,11 @@
-"""A site (tenant) the agent works for.
+"""A site (tenant) the agent works for, and the profile the agent is told about it.
 
-P1 knows only a site's name and kind; catalog, policies and settings arrive in later phases.
+The profile is configuration, not shop data: name, kind, market, language, tone, what the
+assistant can do there and fixed constraints. Catalog, live prices, stock and policy texts
+never belong here; they arrive later through tools and retrieval.
 """
+
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,3 +16,11 @@ class Site(BaseModel):
     site_id: str
     name: str = Field(min_length=1)
     kind: str = Field(min_length=1)  # e.g. "online perfume shop"
+    country: str = Field(pattern=r"^[A-Z]{2}$")
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    primary_language: Literal["ar", "en"]
+    # The Arabic most visitors write, as a hint only: replies follow the visitor's own words.
+    dialect: Literal["egyptian", "gulf", "msa"] | None = None
+    tone: str = Field(min_length=1, max_length=300)
+    capabilities: list[str] = Field(min_length=1, max_length=10)
+    constraints: list[str] = Field(default=[], max_length=10)
