@@ -1,0 +1,49 @@
+"""The in-memory session store."""
+
+from datetime import UTC, datetime
+
+import pytest
+
+from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.application.ports import UnknownSession
+from vagent.domain.sessions import SessionMessage, SessionSummary
+
+NOW = datetime.now(UTC)
+
+
+def message(role: str, content: str) -> SessionMessage:
+    return SessionMessage.model_validate({"role": role, "content": content, "at": NOW})
+
+
+@pytest.mark.anyio
+async def test_sessions_hold_their_own_messages_and_summary() -> None:
+    store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
+    a, b = await store.create("demo-perfume"), await store.create("demo-perfume")
+
+    await store.append(a.session_id, [message("user", "A1"), message("assistant", "A2")])
+    await store.append(b.session_id, [message("user", "B1")])
+    summary = SessionSummary(text="Wants oud.", covers_messages=1, source="test", at=NOW)
+    await store.set_summary(a.session_id, summary, folded=1)
+
+    loaded_a, loaded_b = await store.get(a.session_id), await store.get(b.session_id)
+    assert loaded_a is not None and loaded_b is not None
+    assert [m.content for m in loaded_a.messages] == ["A2"] and loaded_a.summary == summary
+    assert [m.content for m in loaded_b.messages] == ["B1"] and loaded_b.summary is None
+    assert a.session_id != b.session_id and len(a.session_id) >= 22  # 128 random bits
+
+
+@pytest.mark.anyio
+async def test_memory_is_bounded_by_idle_expiry_and_a_session_cap() -> None:
+    now = [0.0]
+    store = InMemorySessionStore(idle_ttl_s=60, max_sessions=2, clock=lambda: now[0])
+    first = await store.create("demo-perfume")
+    now[0] = 10
+    second = await store.create("demo-perfume")
+    third = await store.create("demo-perfume")  # over the cap: the least recently used goes
+
+    assert await store.get(first.session_id) is None
+    assert await store.get(second.session_id) is not None
+    now[0] = 71  # second and third idle for more than 60 s
+    assert await store.get(third.session_id) is None
+    with pytest.raises(UnknownSession):
+        await store.append(third.session_id, [message("user", "late")])
