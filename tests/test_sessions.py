@@ -1,4 +1,4 @@
-"""The in-memory session store."""
+"""The in-memory session store and the summary policy."""
 
 from datetime import UTC, datetime
 
@@ -6,7 +6,9 @@ import pytest
 
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.ports import UnknownSession
+from vagent.application.sessions import SummaryPolicy
 from vagent.domain.sessions import SessionMessage, SessionSummary
+from vagent.domain.turns import Message
 
 NOW = datetime.now(UTC)
 
@@ -47,3 +49,25 @@ async def test_memory_is_bounded_by_idle_expiry_and_a_session_cap() -> None:
     assert await store.get(third.session_id) is None
     with pytest.raises(UnknownSession):
         await store.append(third.session_id, [message("user", "late")])
+
+
+@pytest.mark.parametrize(
+    ("roles", "trigger_tokens", "fold"),
+    [
+        ("ua" * 5, 1000, 0),  # 10 messages, under both limits: nothing to fold yet
+        ("ua" * 6, 1000, 6),  # 12 > 10 messages: keep the newest 6
+        ("ua" * 3, 5, 0),  # over the token trigger, but nothing older than the kept 6
+        ("ua" * 4, 5, 2),  # over the token trigger: fold all but the newest 6
+        ("ua" * 6 + "u", 1000, 8),  # the kept window would open with a reply: fold it too
+    ],
+)
+def test_the_summary_policy_folds_older_messages_past_a_threshold(
+    roles: str, trigger_tokens: int, fold: int
+) -> None:
+    policy = SummaryPolicy(max_messages=10, trigger_tokens=trigger_tokens, keep_recent_messages=6)
+    messages = [
+        Message(role="user" if r == "u" else "assistant", content=f"message {i}")
+        for i, r in enumerate(roles)
+    ]
+
+    assert policy.messages_to_fold(messages) == fold
