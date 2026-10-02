@@ -10,9 +10,11 @@ from pathlib import Path
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
+from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
-from vagent.application.ports import TextModelPort
-from vagent.application.prompts import PromptRegistry
+from vagent.application.ports import SessionStore, TextModelPort
+from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.sessions import Summarizer, SummaryPolicy
 from vagent.application.turn_service import ContextPolicy, Pricing, TurnService
 from vagent.config import ContextSettings, ModelSettings, Settings
 from vagent.domain.sites import Site
@@ -72,7 +74,28 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
     )
 
 
-def build_turn_service(settings: Settings, model: TextModelPort) -> TurnService:
+def build_turn_service(
+    settings: Settings,
+    model: TextModelPort,
+    *,
+    summary_model: TextModelPort | None = None,
+    sessions: SessionStore | None = None,
+) -> TurnService:
+    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store."""
+    if sessions is None:
+        sessions = InMemorySessionStore(
+            idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
+        )
+    summarizer = Summarizer(
+        summary_model or model,
+        Fragment.load(PROMPT_DIR, settings.sessions.summary_prompt_version),
+        SummaryPolicy(
+            max_messages=settings.context.recent_max_messages,
+            trigger_tokens=settings.sessions.summary_trigger_tokens,
+            keep_recent_messages=settings.sessions.keep_recent_messages,
+        ),
+        sessions,
+    )
     return TurnService(
         model,
         sites=load_sites(),
@@ -85,5 +108,7 @@ def build_turn_service(settings: Settings, model: TextModelPort) -> TurnService:
             output_per_m=settings.model.price_output_per_m,
             cached_input_per_m=settings.model.price_cached_input_per_m,
         ),
+        sessions=sessions,
+        summarizer=summarizer,
         record=partial(append_record, settings.observability.turn_ledger_path),
     )

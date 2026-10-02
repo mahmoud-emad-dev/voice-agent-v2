@@ -22,5 +22,5 @@ async def test_provider_runs_a_golden_case_through_the_configured_service(
     )
 
     assert result["output"] == "[fake] Tell me more about the last one."
-    assert result["metadata"]["history_used"] == 2 and result["metadata"]["route"] == "fake"
+    assert result["metadata"]["recent_messages"] == 2 and result["metadata"]["route"] == "fake"
     assert result["tokenUsage"]["total"] > 0

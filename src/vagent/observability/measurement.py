@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from vagent.domain.turns import Usage
+
 
 class ResourceSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -53,12 +55,26 @@ class SectionRecord(BaseModel):
     messages: int | None = None
 
 
+class SummaryRecord(BaseModel):
+    """A summary attempt on a turn: what it folded, cost and saved (estimated tokens)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    folded_messages: int
+    tokens_before: int
+    tokens_after: int
+    model_id: str
+    ms: float
+    usage: Usage | None = None
+    error_kind: str | None = None
+
+
 class TurnRecord(BaseModel):
     """One line per text turn, successful or not. Counts, ids and timings only: no message text.
 
-    Schema 2 (P2) adds the context composition: the policy that built it, each section with
-    its source, trust and estimated tokens, and the estimate method, so the estimate can be
-    compared with the tokens the provider reports.
+    Schema 2 (P2) adds the session and the context composition: the policy that built it,
+    each section with its source, trust and estimated tokens, the estimate method (so the
+    estimate can be compared with the tokens the provider reports) and any summary made.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -68,6 +84,8 @@ class TurnRecord(BaseModel):
     at: datetime
     turn_id: str
     request_id: str | None
+    session_id: str
+    session_new: bool
     site_id: str
     prompt_version: str
     prompt_sha: str
@@ -77,7 +95,7 @@ class TurnRecord(BaseModel):
     lane: str
     model_id: str
     reported_model: str | None = None
-    history_received: int
+    stored_messages: int  # unsummarized messages in the session before this turn
     recent_messages: int
     message_chars: int
     token_estimate_method: str
@@ -86,6 +104,7 @@ class TurnRecord(BaseModel):
     session_tokens: int
     turn_tokens: int
     sections: list[SectionRecord]
+    summary: SummaryRecord | None = None
     outcome: Literal["ok", "error", "pending"] = "pending"
     error_kind: str | None = None
     finish_reason: str | None = None
