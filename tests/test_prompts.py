@@ -15,7 +15,7 @@ profiles = ["route-a:model-a"]
 file = "terse_v1.md"
 reason = "model-a over-explains in 6 of 10 concise cases"
 evidence = "golden run before/after"
-date = "2026-10-02"
+date = "2026-10-03"
 """
 
 
