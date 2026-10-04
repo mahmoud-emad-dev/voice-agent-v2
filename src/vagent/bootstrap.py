@@ -12,12 +12,14 @@ from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
+from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
 from vagent.application.ports import SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.sessions import Summarizer, SummaryPolicy
-from vagent.application.turn_service import ContextPolicy, Pricing, TurnService
+from vagent.application.turn_service import ContextPolicy, TurnService
 from vagent.config import ContextSettings, ModelSettings, Settings
 from vagent.domain.sites import Site
+from vagent.domain.turns import ModelInfo
 from vagent.observability.measurement import append_record
 
 PACKAGE_DIR = Path(__file__).parent
@@ -56,7 +58,37 @@ def build_model(model: ModelSettings) -> TextModelPort:
                 api_key=model.api_key.get_secret_value(),
                 max_output_tokens=model.max_output_tokens,
                 timeout_s=model.timeout_s,
+                usage_grace_s=model.usage_wait_s,
             )
+
+
+# How each protocol returns its reply (a protocol fact the adapter handles).
+_OUTPUT: dict[str, OutputKind] = {
+    "fake": "text",
+    "openai_chat": "text",
+    "gemini_live": "audio_transcript",
+}
+
+
+def build_profile(info: ModelInfo, model: ModelSettings) -> ModelProfile:
+    """Identity from the adapter that will answer; limits and prices from its settings."""
+    return ModelProfile(
+        route=info.route,
+        protocol=info.protocol,
+        model_id=info.model_id,
+        lane=info.lane,
+        context_window_tokens=model.context_window_tokens,
+        max_output_tokens=model.max_output_tokens,
+        output=_OUTPUT[info.protocol],
+        streaming=True,  # every adapter streams, so time to first token is always measured
+        reasoning_effort=model.reasoning_effort,
+        prompt_caching=model.prompt_caching,
+        pricing=Pricing(
+            input_per_m=model.price_input_per_m,
+            output_per_m=model.price_output_per_m,
+            cached_input_per_m=model.price_cached_input_per_m,
+        ),
+    )
 
 
 def context_policy(context: ContextSettings) -> ContextPolicy:
@@ -86,8 +118,11 @@ def build_turn_service(
         sessions = InMemorySessionStore(
             idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
         )
+    summary_settings = settings.summary_model if summary_model else None
+    summary_model = summary_model or model
     summarizer = Summarizer(
-        summary_model or model,
+        summary_model,
+        build_profile(summary_model.info, summary_settings or settings.model).pricing,
         Fragment.load(PROMPT_DIR, settings.sessions.summary_prompt_version),
         SummaryPolicy(
             max_messages=settings.context.recent_max_messages,
@@ -102,12 +137,8 @@ def build_turn_service(
         prompts=PromptRegistry(
             PROMPT_DIR, core=settings.turns.prompt_version, site=settings.turns.site_prompt_version
         ),
+        profile=build_profile(model.info, settings.model),
         context=context_policy(settings.context),
-        pricing=Pricing(
-            input_per_m=settings.model.price_input_per_m,
-            output_per_m=settings.model.price_output_per_m,
-            cached_input_per_m=settings.model.price_cached_input_per_m,
-        ),
         sessions=sessions,
         summarizer=summarizer,
         record=partial(append_record, settings.observability.turn_ledger_path),

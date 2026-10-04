@@ -5,16 +5,17 @@ from pathlib import Path
 
 import pytest
 
+from tests.test_prompts import OVERLAY_ENTRY, with_overlay
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
+from vagent.application.model_profiles import ModelProfile, Pricing
 from vagent.application.ports import ModelError, ModelResponse, UnknownSession
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.sessions import Summarizer, SummaryPolicy
 from vagent.application.turn_service import (
     ContextPolicy,
     PageContext,
-    Pricing,
     SessionBusy,
     TurnService,
     UnknownSite,
@@ -30,6 +31,23 @@ BUDGET = ContextBudget(
     total=4000, site_profile=250, session_summary=400, recent_turns=1500, page_context=600
 )
 POLICY = SummaryPolicy(max_messages=10, trigger_tokens=1200, keep_recent_messages=6)
+PRICING = Pricing(input_per_m=0.15, output_per_m=0.60)
+
+
+def profile(model: FakeTextModel, context_window: int = 32768) -> ModelProfile:
+    return ModelProfile(
+        route=model.info.route,
+        protocol=model.info.protocol,
+        model_id=model.info.model_id,
+        lane="text",
+        context_window_tokens=context_window,
+        max_output_tokens=400,
+        output="text",
+        streaming=True,
+        reasoning_effort=None,
+        prompt_caching="unknown",
+        pricing=PRICING,
+    )
 
 
 class SlowModel(FakeTextModel):
@@ -48,18 +66,20 @@ def make_service(
     summary_model: FakeTextModel | None = None,
     summary: SummaryPolicy = POLICY,
     recent_max: int = 10,
+    prompts: PromptRegistry = PROMPTS_REGISTRY,
+    context_window: int = 32768,
 ) -> TurnService:
     if store is None:
         store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
     summarizer = Summarizer(
-        summary_model or model, Fragment.load(PROMPTS, "summary_v1"), summary, store
+        summary_model or model, PRICING, Fragment.load(PROMPTS, "summary_v1"), summary, store
     )
     return TurnService(
         model,
         sites=load_sites(),
-        prompts=PROMPTS_REGISTRY,
+        prompts=prompts,
+        profile=profile(model, context_window),
         context=ContextPolicy("ctx_v1", recent_max_messages=recent_max, budget=BUDGET),
-        pricing=Pricing(input_per_m=0.15, output_per_m=0.60),
         sessions=store,
         summarizer=summarizer,
         record=records.append,
@@ -105,6 +125,7 @@ async def test_a_conversation_continues_from_the_server_session() -> None:
         ("message", "conversation", True),
     ]
     assert record.sections[1].source.startswith("site:demo-perfume|prompt:site_v1#")
+    assert (record.model_profile, record.overlay_version) == ("fake:fake-echo", None)
     assert record.estimated_input_tokens == sum(s.tokens for s in record.sections)
     assert "عود" not in record.model_dump_json()
     usage = second.usage
@@ -194,6 +215,7 @@ async def test_older_messages_become_a_generated_summary_past_the_threshold() ->
     [record] = records
     assert record.summary is not None and record.summary.folded_messages == 6
     assert record.summary.tokens_after > 0 and record.summary.usage is not None
+    assert record.summary.cost_usd is not None and record.summary.cost_usd > 0
     summary_section = next(s for s in record.sections if s.name == "summary")
     assert (summary_section.trust, summary_section.included) == ("generated", True)
     assert summary_section.source.startswith("prompt:summary_v1#")
@@ -284,3 +306,52 @@ def test_cost_uses_reported_tokens_and_the_cached_price() -> None:
 
     # 600 uncached x 1.0 + 400 cached x 0.1 + 500 out x 4.0, per million tokens.
     assert pricing.cost_usd(usage) == pytest.approx(0.00264)
+
+
+@pytest.mark.anyio
+async def test_a_model_overlay_reaches_only_its_profile_and_is_traced(tmp_path: Path) -> None:
+    entry = OVERLAY_ENTRY.replace("route-a:model-a", "fake:fake-echo")
+    overlaid = PromptRegistry(
+        with_overlay(tmp_path, "Answer in two sentences.", entry), core="base_v2", site="site_v1"
+    )
+    model, records = FakeTextModel(), list[TurnRecord]()
+    other_model = FakeTextModel()
+    other_model.info = other_model.info.model_copy(update={"model_id": "other"})
+
+    for target in (model, other_model):
+        await make_service(target, records, prompts=overlaid).handle(
+            TurnRequest(site_id="demo-perfume", message="hi")
+        )
+
+    system, _ = model.calls[0]
+    other_system, _ = other_model.calls[0]
+    assert "Answer in two sentences." in system
+    assert other_system == system.replace("\n\nAnswer in two sentences.", "")
+    with_overlay_record, plain = records
+    assert (with_overlay_record.overlay_version, plain.overlay_version) == ("terse_v1", None)
+    assert with_overlay_record.prompt_sha != plain.prompt_sha
+    assert [s.name for s in with_overlay_record.sections][:2] == ["core", "overlay"]
+
+
+@pytest.mark.anyio
+async def test_the_model_context_window_caps_the_context_budget() -> None:
+    store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
+    model, records = FakeTextModel(), list[TurnRecord]()
+    # 1600 window - 400 reserved for the reply = 1200 input tokens for ~900 of policy and site.
+    service = make_service(model, records, store=store, context_window=1600)
+    session = await store.create("demo-perfume")
+    now = datetime.now(UTC)
+    long = [
+        SessionMessage(role=("user", "assistant")[i % 2], content="word " * 60, at=now)
+        for i in range(8)
+    ]
+    await store.append(session.session_id, long)
+
+    await service.handle(
+        TurnRequest(site_id="demo-perfume", session_id=session.session_id, message="hi")
+    )
+
+    [record] = records
+    recent = next(s for s in record.sections if s.name == "recent")
+    assert recent.trimmed == "over total budget" and recent.messages == 4  # of 8
+    assert record.estimated_input_tokens <= 1200

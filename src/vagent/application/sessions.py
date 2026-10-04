@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from vagent.application.context import estimate_tokens
+from vagent.application.model_profiles import Pricing
 from vagent.application.ports import ModelError, SessionStore, TextModelPort
 from vagent.application.prompts import Fragment
 from vagent.domain.sessions import Session, SessionMessage, SessionSummary
@@ -50,14 +51,21 @@ class SummaryOutcome:
     model_id: str
     ms: float
     usage: Usage | None = None
+    cost_usd: float | None = None
     error_kind: str | None = None
 
 
 class Summarizer:
     def __init__(
-        self, model: TextModelPort, prompt: Fragment, policy: SummaryPolicy, store: SessionStore
+        self,
+        model: TextModelPort,
+        pricing: Pricing,
+        prompt: Fragment,
+        policy: SummaryPolicy,
+        store: SessionStore,
     ) -> None:
         self._model = model
+        self._pricing = pricing
         self._prompt = prompt
         self._policy = policy
         self._store = store
@@ -99,7 +107,11 @@ class Summarizer:
         )
         ms = round((time.perf_counter() - started) * 1000, 1)
         return updated, replace(
-            outcome, ms=ms, usage=response.usage, tokens_after=estimate_tokens(summary.text)
+            outcome,
+            ms=ms,
+            usage=response.usage,
+            cost_usd=self._pricing.cost_usd(response.usage) if response.usage else None,
+            tokens_after=estimate_tokens(summary.text),
         )
 
 

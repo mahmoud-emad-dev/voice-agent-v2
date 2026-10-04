@@ -66,6 +66,7 @@ class SummaryRecord(BaseModel):
     model_id: str
     ms: float
     usage: Usage | None = None
+    cost_usd: float | None = None
     error_kind: str | None = None
 
 
@@ -88,8 +89,10 @@ class TurnRecord(BaseModel):
     session_new: bool
     site_id: str
     prompt_version: str
-    prompt_sha: str
+    prompt_sha: str  # core + site template + overlay
+    overlay_version: str | None = None
     context_policy: str
+    model_profile: str
     route: str
     protocol: str
     lane: str

@@ -50,7 +50,14 @@ class ModelSettings(BaseModel):
     api_key: SecretStr | None = None
     temperature: float = Field(default=0.3, ge=0, le=2)
     max_output_tokens: int = Field(default=400, gt=0)
+    # The model's context window, from its documentation; it caps the context budget.
+    context_window_tokens: int = Field(default=32768, gt=0)
+    # "automatic_prefix" only when verified for this provider and model.
+    prompt_caching: Literal["none", "automatic_prefix", "unknown"] = "unknown"
     timeout_s: float = Field(default=20, gt=0)
+    # Live models report usage at turnComplete, which can come seconds after the reply
+    # (after playback time); a longer wait gets the usage at the cost of a longer turn.
+    usage_wait_s: float = Field(default=3.0, ge=0)
     # Sent only when set, to providers that support it (e.g. "low", "none").
     reasoning_effort: str | None = None
     price_input_per_m: float = Field(default=0, ge=0)

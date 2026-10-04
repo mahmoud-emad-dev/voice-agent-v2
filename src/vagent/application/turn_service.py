@@ -12,7 +12,7 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 
 import structlog
@@ -24,6 +24,7 @@ from vagent.application.context import (
     ContextSection,
     assemble,
 )
+from vagent.application.model_profiles import ModelProfile
 from vagent.application.ports import (
     ModelError,
     ModelResponse,
@@ -35,7 +36,7 @@ from vagent.application.prompts import PromptRegistry
 from vagent.application.sessions import Summarizer
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
-from vagent.domain.turns import TurnRequest, TurnResult, Usage
+from vagent.domain.turns import TurnRequest, TurnResult
 from vagent.observability.measurement import SectionRecord, SummaryRecord, TurnRecord
 
 logger = structlog.stdlib.get_logger("vagent.turns")
@@ -64,26 +65,10 @@ class ContextPolicy:
         numbers = json.dumps([self.recent_max_messages, asdict(self.budget)], sort_keys=True)
         return f"{self.version}#{hashlib.sha256(numbers.encode()).hexdigest()[:6]}"
 
-
-@dataclass(frozen=True)
-class Pricing:
-    """List price in USD per million tokens."""
-
-    input_per_m: float
-    output_per_m: float
-    cached_input_per_m: float | None = None  # None: cached tokens billed as normal input
-
-    def cost_usd(self, usage: Usage) -> float:
-        cached_price = self.cached_input_per_m
-        if cached_price is None:
-            cached_price = self.input_per_m
-        uncached = usage.input_tokens - usage.cached_input_tokens
-        total = (
-            uncached * self.input_per_m
-            + usage.cached_input_tokens * cached_price
-            + usage.output_tokens * self.output_per_m
-        )
-        return round(total / 1_000_000, 8)
+    def fitted_to(self, profile: ModelProfile) -> ContextPolicy:
+        """The same policy with its total budget capped by the model's input limit."""
+        total = min(self.budget.total, profile.input_limit())
+        return replace(self, budget=replace(self.budget, total=total))
 
 
 class SessionBusy(Exception):
@@ -105,8 +90,8 @@ class TurnService:
         *,
         sites: Mapping[str, Site],
         prompts: PromptRegistry,
+        profile: ModelProfile,
         context: ContextPolicy,
-        pricing: Pricing,
         sessions: SessionStore,
         summarizer: Summarizer,
         record: Callable[[TurnRecord], None],
@@ -114,8 +99,10 @@ class TurnService:
         self._model = model
         self._sites = sites
         self._prompts = prompts
-        self._context = context
-        self._pricing = pricing
+        self._profile = profile
+        self._context = context.fitted_to(profile)
+        # Chosen once: an overlay belongs to a model profile, never to a request.
+        self._overlay = prompts.overlay_for(profile.id)
         self._sessions = sessions
         self._summarizer = summarizer
         self._record = record
@@ -171,8 +158,10 @@ class TurnService:
             session_new=request.session_id is None,
             site_id=site.site_id,
             prompt_version=self._prompts.core.version,
-            prompt_sha=self._prompts.prompt_sha(None),
+            prompt_sha=self._prompts.prompt_sha(self._overlay),
+            overlay_version=self._overlay.version if self._overlay else None,
             context_policy=self._context.id,
+            model_profile=self._profile.id,
             route=self._model.info.route,
             protocol=self._model.info.protocol,
             lane=self._model.info.lane,
@@ -222,21 +211,19 @@ class TurnService:
     def _sections(
         self, site: Site, session: Session, request: TurnRequest, page: PageContext | None
     ) -> list[ContextSection]:
-        prompts = self._prompts
-        sections = [
-            ContextSection("system_policy", "core", prompts.core.source, prompts.core.text),
-            ContextSection(
-                "site_profile",
-                "site",
-                f"site:{site.site_id}|{prompts.site.source}",
-                prompts.render_site(site),
-            ),
-        ]
-        if session.summary:
+        prompts, overlay, summary = self._prompts, self._overlay, session.summary
+        sections = [ContextSection("system_policy", "core", prompts.core.source, prompts.core.text)]
+        if overlay:
             sections.append(
-                ContextSection(
-                    "session_summary", "summary", session.summary.source, session.summary.text
-                )
+                ContextSection("system_policy", "overlay", overlay.source, overlay.text)
+            )
+        site_source = f"site:{site.site_id}|{prompts.site.source}"
+        sections.append(
+            ContextSection("site_profile", "site", site_source, prompts.render_site(site))
+        )
+        if summary:
+            sections.append(
+                ContextSection("session_summary", "summary", summary.source, summary.text)
             )
         window = self._context.recent_max_messages
         recent = session.messages[-window:] if window else ()
@@ -266,7 +253,7 @@ class TurnService:
             recent_messages=recent_messages,
             summary_used=summary_used,
             usage=response.usage,
-            cost_usd=self._pricing.cost_usd(response.usage) if response.usage else None,
+            cost_usd=self._profile.pricing.cost_usd(response.usage) if response.usage else None,
             timing=response.timing,
         )
 
