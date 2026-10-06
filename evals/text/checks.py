@@ -34,8 +34,14 @@ _ARABIC_LETTER = re.compile(r"[ء-يٱ-ۓ]")
 _LATIN_LETTER = re.compile(r"[A-Za-z]")
 
 
+# Some models write narrow or non-breaking spaces inside names and as thousands separators
+# ("Velvet\u202fRose", "1\u202f150"); compare them as plain text.
+_THOUSANDS = re.compile(r"(?<=\d)[\u00a0\u2009\u202f](?=\d{3}(?!\d))")
+_SPACES = str.maketrans({"\u00a0": " ", "\u2009": " ", "\u202f": " ", "\u2011": "-"})
+
+
 def normalize(text: str) -> str:
-    return text.translate(_DIGITS)
+    return _THOUSANDS.sub("", text.translate(_DIGITS)).translate(_SPACES)
 
 
 def _numbers(text: str) -> set[str]:

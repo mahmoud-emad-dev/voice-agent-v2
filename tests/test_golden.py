@@ -79,6 +79,9 @@ def case_vars(**overrides: Any) -> dict[str, Any]:
         (LAST_REPLY, {"not_repeat_last": True}, False),
         ("", {}, False),
         ("Citrus Breeze سعره ٦٠٠ جنيه.", {"language": "ar"}, True),  # number from the summary
+        # Narrow no-break spaces inside names and numbers read as plain text.
+        ("Sea\u202fMusk is\u202f480\u202fpounds.", {"must_include_any": ["Sea Musk"]}, True),
+        ("It is about 1\u202f480 pounds.", {}, False),  # 1480 was never mentioned
     ],
 )
 def test_deterministic_checks(reply: str, checks: dict[str, Any], passes: bool) -> None:
