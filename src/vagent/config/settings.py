@@ -98,7 +98,7 @@ class SessionSettings(BaseModel):
 
     idle_ttl_s: float = Field(default=1800, gt=0)
     max_sessions: int = Field(default=1000, gt=0)
-    summary_prompt_version: str = Field(default="summary_v1", pattern=r"^[a-z0-9_]+$")
+    summary_prompt_version: str = Field(default="summary_v2", pattern=r"^[a-z0-9_]+$")
     summary_trigger_tokens: int = Field(default=1200, gt=0)
     keep_recent_messages: int = Field(default=6, ge=2)
 

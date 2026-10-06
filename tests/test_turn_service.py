@@ -72,7 +72,7 @@ def make_service(
     if store is None:
         store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
     summarizer = Summarizer(
-        summary_model or model, PRICING, Fragment.load(PROMPTS, "summary_v1"), summary, store
+        summary_model or model, PRICING, Fragment.load(PROMPTS, "summary_v2"), summary, store
     )
     return TurnService(
         model,
@@ -204,7 +204,7 @@ async def test_older_messages_become_a_generated_summary_past_the_threshold() ->
 
     # 12 stored > 10: all but the newest 6 were folded, in one summary call.
     [(summary_system, [summary_request])] = summary_model.calls
-    assert summary_system == Fragment.load(PROMPTS, "summary_v1").text
+    assert summary_system == Fragment.load(PROMPTS, "summary_v2").text
     assert "Visitor: message 0" in summary_request.content
     assert "message 6" not in summary_request.content
     system, sent = model.calls[0]
@@ -218,7 +218,7 @@ async def test_older_messages_become_a_generated_summary_past_the_threshold() ->
     assert record.summary.cost_usd is not None and record.summary.cost_usd > 0
     summary_section = next(s for s in record.sections if s.name == "summary")
     assert (summary_section.trust, summary_section.included) == ("generated", True)
-    assert summary_section.source.startswith("prompt:summary_v1#")
+    assert summary_section.source.startswith("prompt:summary_v2#")
     stored = await store.get(session_id)
     assert stored is not None and stored.summary is not None
     assert stored.summary.covers_messages == 6 and len(stored.messages) == 8

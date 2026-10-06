@@ -56,6 +56,22 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** ignore patterns for top-level folders are written with a leading slash.
 **How we test against recurrence:** after adding a folder, check `git status` shows it before committing.
 
+## P2 context and sessions
+
+### 2026-10-03 — An empty store is falsy
+**What we expected:** `store or InMemorySessionStore(...)` to create a store only when none was passed.
+**What happened:** a test passed its own store and the service quietly used a different one: the in-memory store defined `__len__`, so an empty store counted as false.
+**Root cause / mental model:** `x or default` tests truthiness, not presence; any container-like object is false while empty.
+**What changed:** the store has no `__len__`, and optional dependencies are checked with `is None`.
+**How we test against recurrence:** session tests pass their own store and assert on what it holds; a store swapped behind the test's back fails them.
+
+### 2026-10-06 — An English summary can mistranslate an Arabic word
+**What we expected:** a summary in English keeps the visitor's preferences intact.
+**What happened:** in 2 of 3 runs the summary of an Egyptian chat rendered «أرز» (cedar, a scent) as "rice". Budgets, categories and dislikes survived (18 of 18 checks).
+**Root cause / mental model:** a word with two meanings is translated without the context that disambiguates it; an English summary is cheaper than an Arabic one, but translation is a lossy step.
+**What changed:** `summary_v2` keeps names of scents, materials, ingredients and features in the chat's own language and script; 0 of 3 runs mistranslated it, with the same summary size.
+**How we test against recurrence:** the summary probe folds the long golden v1 conversations three times per model and checks that every folded critical fact is still in the summary.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
