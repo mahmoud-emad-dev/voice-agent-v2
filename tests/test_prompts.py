@@ -20,7 +20,7 @@ date = "2026-10-03"
 
 
 def registry(prompt_dir: Path = PROMPTS) -> PromptRegistry:
-    return PromptRegistry(prompt_dir, core="base_v2", site="site_v1")
+    return PromptRegistry(prompt_dir, core="base_v2", site="site_v2")
 
 
 def with_overlay(tmp_path: Path, text: str, entry: str = OVERLAY_ENTRY) -> Path:

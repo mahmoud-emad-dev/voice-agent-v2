@@ -67,7 +67,7 @@ class ModelSettings(BaseModel):
 
 class TurnSettings(BaseModel):
     prompt_version: str = Field(default="base_v2", pattern=r"^[a-z0-9_]+$")
-    site_prompt_version: str = Field(default="site_v1", pattern=r"^[a-z0-9_]+$")
+    site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
 
 
 class ContextSettings(BaseModel):

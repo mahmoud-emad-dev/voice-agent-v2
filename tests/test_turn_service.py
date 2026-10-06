@@ -26,7 +26,7 @@ from vagent.domain.turns import Message, TurnRequest, Usage
 from vagent.observability.measurement import TurnRecord
 
 PROMPTS = Path(__file__).parents[1] / "src" / "vagent" / "prompts"
-PROMPTS_REGISTRY = PromptRegistry(PROMPTS, core="base_v2", site="site_v1")
+PROMPTS_REGISTRY = PromptRegistry(PROMPTS, core="base_v2", site="site_v2")
 BUDGET = ContextBudget(
     total=4000, site_profile=250, session_summary=400, recent_turns=1500, page_context=600
 )
@@ -124,7 +124,7 @@ async def test_a_conversation_continues_from_the_server_session() -> None:
         ("recent", "conversation", True),
         ("message", "conversation", True),
     ]
-    assert record.sections[1].source.startswith("site:demo-perfume|prompt:site_v1#")
+    assert record.sections[1].source.startswith("site:demo-perfume|prompt:site_v2#")
     assert (record.model_profile, record.overlay_version) == ("fake:fake-echo", None)
     assert record.estimated_input_tokens == sum(s.tokens for s in record.sections)
     assert "عود" not in record.model_dump_json()
@@ -312,7 +312,7 @@ def test_cost_uses_reported_tokens_and_the_cached_price() -> None:
 async def test_a_model_overlay_reaches_only_its_profile_and_is_traced(tmp_path: Path) -> None:
     entry = OVERLAY_ENTRY.replace("route-a:model-a", "fake:fake-echo")
     overlaid = PromptRegistry(
-        with_overlay(tmp_path, "Answer in two sentences.", entry), core="base_v2", site="site_v1"
+        with_overlay(tmp_path, "Answer in two sentences.", entry), core="base_v2", site="site_v2"
     )
     model, records = FakeTextModel(), list[TurnRecord]()
     other_model = FakeTextModel()
@@ -337,8 +337,8 @@ async def test_a_model_overlay_reaches_only_its_profile_and_is_traced(tmp_path: 
 async def test_the_model_context_window_caps_the_context_budget() -> None:
     store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
     model, records = FakeTextModel(), list[TurnRecord]()
-    # 1600 window - 400 reserved for the reply = 1200 input tokens for ~900 of policy and site.
-    service = make_service(model, records, store=store, context_window=1600)
+    # 1700 window - 400 reserved for the reply = 1300 input tokens for ~920 of policy and site.
+    service = make_service(model, records, store=store, context_window=1700)
     session = await store.create("demo-perfume")
     now = datetime.now(UTC)
     long = [
@@ -354,4 +354,4 @@ async def test_the_model_context_window_caps_the_context_budget() -> None:
     [record] = records
     recent = next(s for s in record.sections if s.name == "recent")
     assert recent.trimmed == "over total budget" and recent.messages == 4  # of 8
-    assert record.estimated_input_tokens <= 1200
+    assert record.estimated_input_tokens <= 1300
