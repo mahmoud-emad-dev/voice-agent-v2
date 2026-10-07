@@ -72,6 +72,27 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** `summary_v2` keeps names of scents, materials, ingredients and features in the chat's own language and script; 0 of 3 runs mistranslated it, with the same summary size.
 **How we test against recurrence:** the summary probe folds the long golden v1 conversations three times per model and checks that every folded critical fact is still in the summary.
 
+### 2026-10-06 — A site profile line can override the visitor's language
+**What we expected:** "Primary language: Arabic" in the site profile to describe the shop, with the behaviour contract's "reply in the visitor's language" deciding the reply.
+**What happened:** the baseline answered the English greeting "hi there" in Arabic 5 of 5 times, a case it passed in P1. Longer English messages were answered in English.
+**Root cause / mental model:** a short message carries little language signal, and a site-level "primary language" reads like a default. Facts about the audience are instructions to a model unless the prompt says what they do not decide.
+**What changed:** `site_v2` says who the visitors usually are and that the reply language follows each visitor's latest message; 5 of 5 and 3 of 3 in English on the two text models.
+**How we test against recurrence:** golden v0 g10 and the golden v1 language cases run on every prompt change.
+
+### 2026-10-07 — A voice model is a poor summarizer
+**What we expected:** the summary to cost about as much as a short turn on any model.
+**What happened:** on the realtime models a summary took 16–20 s (p50, up to 27 s) and about $0.011, sixty times a text model's cost; the turn that folded waited for it.
+**Root cause / mental model:** a Live model only answers in audio; the summary is spoken, transcribed and billed as audio output.
+**What changed:** with a live-lane turn model, a text model writes the summary (D-035).
+**How we test against recurrence:** every summary attempt records its time, tokens and cost on the turn record; the comparison reads them per model.
+
+### 2026-10-07 — Provider limits include a daily token cap
+**What we expected:** request and per-minute token limits to be the ones that bind evaluation runs.
+**What happened:** after a day of golden runs and probes, the baseline model's daily token limit was reached mid-run; half the turns of that run failed as rate limited and the run was discarded.
+**Root cause / mental model:** a 52-case multi-turn run sends about 60 000 tokens with summaries; a few full runs plus probes fill a daily cap.
+**What changed:** runs are planned against the daily token budget, and probes use the smallest set of cases that answers the question.
+**How we test against recurrence:** run summaries count call errors separately from failed checks, so a rate-limited run is visible and not read as a quality drop.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

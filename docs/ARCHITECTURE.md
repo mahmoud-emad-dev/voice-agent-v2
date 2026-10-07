@@ -98,7 +98,8 @@ src/vagent/
     prompts.py               PromptRegistry, prompt fragments, model overlays
     sessions.py              summary policy and Summarizer
     model_profiles.py        ModelProfile, Pricing
-  prompts/                   base_v2 (behaviour contract), site_v1, summary_v1, overlays.toml; base_v1 kept for P1 runs
+  prompts/                   base_v2 (behaviour contract), site_v2, summary_v2, overlays.toml (empty);
+                             earlier versions kept to reproduce earlier runs
   adapters/inbound/http/
     router.py                composes the endpoint routers, nothing else
     health.py                /health/live, /health/ready
@@ -132,7 +133,7 @@ POST /api/v1/turns {site_id, session_id?, message}
 ```
 - The server holds the conversation; the client sends only the session id it was given and the new message. A failed model call leaves the session unchanged, so the visitor can send the message again.
 - Model failures become a typed `ModelError`; the route maps a timeout to 504, a rate limit to 503 and other model failures to 502, each with a stable code. Nothing retries silently.
-- The model is chosen by settings (`VAGENT_MODEL__*`: protocol, provider, model id, base URL, key, context window, list prices); an optional summary model by `VAGENT_SUMMARY_MODEL__*`. The fake model is allowed only in development.
+- The model is chosen by settings (`VAGENT_MODEL__*`: protocol, provider, model id, base URL, key, context window, list prices); an optional summary model by `VAGENT_SUMMARY_MODEL__*`. With a live-lane turn model the summary model is a text model (D-035). The fake model is allowed only in development.
 - Each model has a lane: `text` for text models, `live` for a realtime voice model answering text turns. The lane is in every turn record so the two are never mixed in one comparison. The Live adapter opens one session per turn and returns the model's transcript; the realtime voice channel will have its own session design.
 
 ## Context contract
@@ -154,7 +155,7 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 ## Sessions
 - **Application session** (ours): the canonical conversation for one visitor on one site, created by the server with a 128-bit random id. **Provider session** (e.g. a Live session and its resume token) and **transport connection** (HTTP request, later WebSocket/WebRTC) are separate and disposable: after a dropped connection, an expired provider session or a model switch, the next turn is rebuilt from the application session (its summary and recent messages).
 - A session id is bound to its site; another site's id is answered like an unknown one. Until authentication exists, the id is a bearer capability; the auth phase binds sessions to a visitor and tenant, and tenant identity will come from that, never from request bodies alone.
-- History policy: recent messages verbatim; past a message count or token trigger, older messages are folded into a generated summary (D-031). The summary is conversation state with provenance, not a source of facts.
+- History policy: recent messages verbatim; past a message count or token trigger, older messages are folded into a generated summary (D-031). The summary is conversation state with provenance, not a source of facts. The fold runs before the turn that triggers it, so that turn waits for it (0.3–0.7 s on text models).
 - Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no long-term memory, no permanent transcripts: sessions expire when idle.
 - Later, proactive messages follow the same path: a browser or app event → a deterministic trigger and policy → context built from the session → the agent. The model never watches the site.
 
