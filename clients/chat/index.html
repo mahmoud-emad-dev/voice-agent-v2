@@ -6,8 +6,8 @@
 <title>Voice Agent V2 · text chat</title>
 <!--
   A minimal development client, separate from the backend: it only talks to the HTTP API.
-  It keeps the conversation in the browser and sends a bounded window of it with each turn
-  (the server stores nothing in this phase). Not the storefront widget.
+  The server holds the conversation: the page keeps only the session id the server returned
+  and sends it with each new message. Not the storefront widget.
 
   Open it from any static server, e.g. `python -m http.server 8080 -d clients/chat`, and
   allow that origin on the API: VAGENT_HTTP__CORS_ORIGINS='["http://localhost:8080"]'.
@@ -37,10 +37,7 @@
 const params = new URLSearchParams(location.search);
 const API = (params.get("api") || "http://localhost:8000").replace(/\/$/, "");
 const SITE = params.get("site") || "demo-perfume";
-// The client keeps a little more than the server uses; the server applies its own policy.
-const MAX_HISTORY = 12;
-
-let history = [];  // [{role, content}] of completed turns only
+let sessionId = null;  // set by the server's first reply; "New chat" forgets it
 const log = document.getElementById("log");
 const input = document.getElementById("input");
 const send = document.getElementById("send");
@@ -60,7 +57,8 @@ function show(cls, text, meta) {
 }
 
 async function turn(message) {
-  const body = { site_id: SITE, message, history: history.slice(-MAX_HISTORY) };
+  const body = { site_id: SITE, message };
+  if (sessionId) body.session_id = sessionId;
   let response;
   try {
     response = await fetch(API + "/api/v1/turns", {
@@ -74,6 +72,11 @@ async function turn(message) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const code = (data.detail && data.detail.code) || response.status;
+    // Expired or unknown on the server (idle too long, or the server restarted).
+    if (code === "unknown_session") {
+      sessionId = null;
+      throw new Error("this conversation expired on the server; your next message starts a new one");
+    }
     throw new Error("request failed: " + code + " (request id " + response.headers.get("X-Request-ID") + ")");
   }
   return data;
@@ -88,13 +91,12 @@ document.getElementById("form").addEventListener("submit", async (event) => {
   show("user", message);
   try {
     const result = await turn(message);
-    // History grows only after a successful turn, so a failed turn can simply be retried.
-    history.push({ role: "user", content: message }, { role: "assistant", content: result.reply });
+    sessionId = result.session_id;
     const t = result.timing, u = result.usage;
     show("assistant", result.reply,
       `${result.model.model_id} · first token ${t.ttft_ms ?? "–"} ms · total ${t.total_ms} ms` +
       (u ? ` · ${u.input_tokens}→${u.output_tokens} tokens` : "") +
-      ` · history ${result.history_used}`);
+      ` · recent ${result.recent_messages}` + (result.summary_used ? " + summary" : ""));
   } catch (error) {
     show("error", error.message);
   } finally {
@@ -104,7 +106,7 @@ document.getElementById("form").addEventListener("submit", async (event) => {
 });
 
 document.getElementById("reset").addEventListener("click", () => {
-  history = [];
+  sessionId = null;
   log.replaceChildren();
   input.focus();
 });

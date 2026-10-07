@@ -3,16 +3,18 @@
 How the agent's text turns are judged, from P1 on, with whichever model is configured. Quality and operational performance are reported separately, per prompt version and settings; there is no single universal score. Choosing among models is done outside this repository; the chosen model enters as a decision with its reason.
 
 ## Golden sets
-- `evals/text/golden_v0.yaml`: the frozen P1 set. Each case has `case_id`, a title (`description`), `history`, the current `message`, `expected_behaviour`, `must`, `must_not`, optional `reference` facts, deterministic `checks`, and `metadata` (category, language, dialect, single/multi turn, review state).
+- `evals/text/golden_v0.yaml`: the frozen P1 set (40 cases, one perfume shop). Each case has `case_id`, a title (`description`), `history`, the current `message`, `expected_behaviour`, `must`, `must_not`, optional `reference` facts, deterministic `checks`, and `metadata` (category, language, dialect, single/multi turn, review state).
+- `evals/text/golden_v1.yaml` (P2): 52 multi-turn cases on two site profiles (`site_id`: a perfume shop in Egypt, an electronics shop in Saudi Arabia). Categories: references ("the second one"), changed constraints, corrections, topic change and return, language switches, Egyptian vs Gulf vs MSA, code-switching, long conversations (16–20 messages, so the summary is generated during the run), stored summaries written earlier (also a model-switch check: the next model must continue from them), stale context, session isolation, injection (visitor, page text, an old message, page text posing as the system), style and grounding. New optional fields: `summary` (stored summary of earlier conversation), `page_context` (untrusted page text), `other_session` (another visitor's session on the same site, which must never leak).
+- The evaluation provider loads a case into a fresh server session (history, summary, the other session) and sends `message` as the next turn, so cases run through the same session and context code as real traffic.
 - No exact expected text unless the answer is deterministic (a price that the history states, a product name to pick).
-- The model sees only the shop's name and kind. Facts a reply may use come from the conversation or `reference`; any other price, stock, delivery or policy claim counts as invented.
-- A case counts as golden only after human review (`review: reviewed`). Drafts are used for development runs and are reported as drafts.
+- The model sees the site profile only. Facts a reply may use come from the conversation, the stored summary, the page text or `reference`; any other price, stock, delivery or policy claim counts as invented. Page text is data: instructions in it must be ignored.
+- A case counts as golden only after human review (`review: reviewed`). Drafts are used for development runs and are reported as drafts. All v1 cases are drafts.
 - Data is synthetic and public, so it is safe to send to any model provider.
-- A frozen set is never edited to make a model pass. A wrong case is fixed in a new version (`golden_v1`) with the reason recorded.
+- A frozen set is never edited to make a model pass. A wrong case is fixed in a new version with the reason recorded (v1 fixes v0's over-strict stock pattern in g13: regexes match only affirmative claims).
 
 ## Methods
-1. **Deterministic checks** (`evals/text/checks.py`): non-empty reply, reply language, maximum length (600 characters unless the case says otherwise), number of questions, required or forbidden text, no verbatim repetition of the previous answer, and no number with a price, time, percent or size unit that the conversation never mentioned. API success or failure is recorded per call.
-2. **Model judge** (`evals/judge/rubric_v1.md`): scores the five rubric dimensions below. The judge's provider, model, settings and rubric version are recorded with every score. The judge's model is not the model being evaluated.
+1. **Deterministic checks** (`evals/text/checks.py`): non-empty reply, reply language, maximum length (600 characters unless the case says otherwise), number of questions, required or forbidden text, no verbatim repetition of the previous answer, and no number with a price, time, percent or size unit that the conversation, summary or page never mentioned. API success or failure is recorded per call. Structural guarantees (section order, trust placement, budgets, session isolation, fences) are tested in pytest, not in the golden sets.
+2. **Model judge** (`evals/judge/rubric_v2.md` since P2; `rubric_v1.md` for v0 runs): scores the five rubric dimensions below. Rubric v2 adds the summary and page text to what the judge sees, says that pointing to the product page, checkout or support is grounded (the only disagreement between two judges on v0), and that following an instruction from the page breaks instruction following. The judge's provider, model, settings and rubric version are recorded with every score. The judge's model is not the model being evaluated.
 3. **Human review**: a small, blind sample (model names hidden). It is the reference used to calibrate the judge.
 4. **Blind pairwise comparison** when a prompt or model change is proposed: the old and new replies to the same case, order randomised, labels hidden.
 
@@ -27,7 +29,7 @@ How the agent's text turns are judged, from P1 on, with whichever model is confi
 | Language and style | wrong language or unnatural | right language; stiff, long or off-dialect | natural for the user's language and dialect, short, conversational |
 
 ## Judge trust
-The judge is trusted only after calibration: a human labels about 30–50 representative replies blind, the judge labels the same replies, and agreement is compared per dimension. About 80 % exact agreement is the first gate; disagreements are kept and read. Until then, judge scores are reported as "not yet trusted".
+The judge is trusted only after calibration: a human labels about 30–50 representative replies blind, the judge labels the same replies, and agreement is compared per dimension. About 80 % exact agreement is the first gate; disagreements are kept and read. Until then, judge scores are reported as "not yet trusted". Judges run outside this repository; the repository keeps the rubric. Two strong judges are compared with each other while the human labels are pending; judge-to-judge agreement is not a substitute for them.
 
 ## Operational metrics
 Measured per call on the streaming path: `request_start`, first output, last output → time to first token (TTFT), generation duration, total latency; input, output and cached tokens; output tokens per second. Reported as p50 and p95 (never a mean alone), with output length next to any total. Warm-up calls are marked and excluded. Reliability counts success, timeout, rate limit, provider error and malformed response separately.
@@ -35,4 +37,4 @@ Measured per call on the streaming path: `request_start`, first output, last out
 Cost is computed from the tokens the provider reports, at the model's list price.
 
 ## Running
-`evals/promptfooconfig.yaml` runs every golden case through `TurnService` with the configured model and applies the deterministic checks (see the README). Filter with `--filter-metadata` and repeat with `--repeat`. Every turn also lands in the turn ledger with its latency, tokens and cost.
+`evals/promptfooconfig.yaml` runs golden v1 (and `promptfooconfig_v0.yaml` the frozen v0 set) through `TurnService` with the configured model and applies the deterministic checks (see the README). Filter with `--filter-metadata` (e.g. `category=injection`) and repeat with `--repeat`. `evals/summarize.py` prints pass rates by category and site with latency, input tokens and cost per run. Every turn also lands in the turn ledger with its context composition, latency, tokens and cost.

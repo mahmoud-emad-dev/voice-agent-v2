@@ -1,25 +1,43 @@
 """TurnService: the one place a text turn is executed.
 
-request -> site -> versioned prompt + bounded history -> model -> result, ledger record, log.
+request -> site -> session (created, or loaded by id) -> summary of older messages if due
+-> context sections (policy, site profile, summary, recent turns, page, user input)
+-> assembled context -> model -> session append -> result, ledger record, log.
 Cascade voice will call this service directly; realtime voice gets its own coordinator but
-shares the same domain contracts and measurement records.
+shares the same domain contracts, context rules and measurement records.
 """
 
 import hashlib
+import json
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from pathlib import Path
-from string import Template
 
 import structlog
 
-from vagent.application.ports import ModelError, ModelResponse, TextModelPort
+from vagent.application.context import (
+    TOKEN_ESTIMATE_METHOD,
+    AssembledContext,
+    ContextBudget,
+    ContextSection,
+    assemble,
+)
+from vagent.application.model_profiles import ModelProfile
+from vagent.application.ports import (
+    ModelError,
+    ModelResponse,
+    SessionStore,
+    TextModelPort,
+    UnknownSession,
+)
+from vagent.application.prompts import PromptRegistry
+from vagent.application.sessions import Summarizer
+from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
-from vagent.domain.turns import Message, TurnRequest, TurnResult, Usage
-from vagent.observability.measurement import TurnRecord
+from vagent.domain.turns import TurnRequest, TurnResult
+from vagent.observability.measurement import SectionRecord, SummaryRecord, TurnRecord
 
 logger = structlog.stdlib.get_logger("vagent.turns")
 
@@ -31,63 +49,38 @@ class UnknownSite(Exception):
 
 
 @dataclass(frozen=True)
-class Prompt:
-    """A system prompt file. The version is its file name; the hash catches silent edits."""
+class ContextPolicy:
+    """How a turn's context is built: the recent-message window and the token budgets.
+
+    The version names the algorithm; the hash of the effective numbers is recorded with it,
+    so a budget changed in settings is visible in the data without a code change.
+    """
 
     version: str
-    sha: str
-    template: Template
+    recent_max_messages: int
+    budget: ContextBudget
 
-    @classmethod
-    def load(cls, prompt_dir: Path, version: str) -> Prompt:
-        text = (prompt_dir / f"{version}.md").read_text(encoding="utf-8")
-        sha = hashlib.sha256(text.encode()).hexdigest()[:12]
-        return cls(version=version, sha=sha, template=Template(text))
+    @property
+    def id(self) -> str:
+        numbers = json.dumps([self.recent_max_messages, asdict(self.budget)], sort_keys=True)
+        return f"{self.version}#{hashlib.sha256(numbers.encode()).hexdigest()[:6]}"
 
-    def render(self, site: Site) -> str:
-        # substitute (not safe_substitute): a missing placeholder is a bug, not a blank.
-        return self.template.substitute(site_name=site.name, site_kind=site.kind)
+    def fitted_to(self, profile: ModelProfile) -> ContextPolicy:
+        """The same policy with its total budget capped by the model's input limit."""
+        total = min(self.budget.total, profile.input_limit())
+        return replace(self, budget=replace(self.budget, total=total))
 
 
-@dataclass(frozen=True)
-class HistoryPolicy:
-    max_messages: int
-    max_chars: int
-
-    def apply(self, history: Sequence[Message]) -> list[Message]:
-        """Keep the most recent messages within both limits, starting with a user message.
-
-        Every resent token costs money and latency on every turn, so the window is bounded
-        even though the client holds the full history.
-        """
-        kept = list(history[-self.max_messages :]) if self.max_messages else []
-        while kept and sum(len(m.content) for m in kept) > self.max_chars:
-            kept.pop(0)
-        # Some providers reject a conversation that opens with the assistant.
-        while kept and kept[0].role == "assistant":
-            kept.pop(0)
-        return kept
+class SessionBusy(Exception):
+    """A turn for this session is still running; turns in one session run one at a time."""
 
 
 @dataclass(frozen=True)
-class Pricing:
-    """List price in USD per million tokens."""
+class PageContext:
+    """Text from the page the visitor is on. Always untrusted data; no request field yet."""
 
-    input_per_m: float
-    output_per_m: float
-    cached_input_per_m: float | None = None  # None: cached tokens billed as normal input
-
-    def cost_usd(self, usage: Usage) -> float:
-        cached_price = self.cached_input_per_m
-        if cached_price is None:
-            cached_price = self.input_per_m
-        uncached = usage.input_tokens - usage.cached_input_tokens
-        total = (
-            uncached * self.input_per_m
-            + usage.cached_input_tokens * cached_price
-            + usage.output_tokens * self.output_per_m
-        )
-        return round(total / 1_000_000, 8)
+    text: str
+    source: str
 
 
 class TurnService:
@@ -96,84 +89,184 @@ class TurnService:
         model: TextModelPort,
         *,
         sites: Mapping[str, Site],
-        prompt: Prompt,
-        history: HistoryPolicy,
-        pricing: Pricing,
+        prompts: PromptRegistry,
+        profile: ModelProfile,
+        context: ContextPolicy,
+        sessions: SessionStore,
+        summarizer: Summarizer,
         record: Callable[[TurnRecord], None],
     ) -> None:
         self._model = model
         self._sites = sites
-        self._prompt = prompt
-        self._history = history
-        self._pricing = pricing
+        self._prompts = prompts
+        self._profile = profile
+        self._context = context.fitted_to(profile)
+        # Chosen once: an overlay belongs to a model profile, never to a request.
+        self._overlay = prompts.overlay_for(profile.id)
+        self._sessions = sessions
+        self._summarizer = summarizer
         self._record = record
+        # One process holds the sessions (in-memory store), so a set is enough to keep two
+        # turns of one session from interleaving their appends.
+        self._running: set[str] = set()
 
-    async def handle(self, request: TurnRequest) -> TurnResult:
+    async def handle(self, request: TurnRequest, page: PageContext | None = None) -> TurnResult:
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
-
+        session = await self._session(request)
+        if session.session_id in self._running:
+            raise SessionBusy(session.session_id)
+        self._running.add(session.session_id)
         turn_id = uuid.uuid4().hex[:16]
+        try:
+            with structlog.contextvars.bound_contextvars(
+                turn_id=turn_id, session_id=session.session_id
+            ):
+                return await self._run(turn_id, site, session, request, page)
+        finally:
+            self._running.discard(session.session_id)
+
+    async def _session(self, request: TurnRequest) -> Session:
+        if request.session_id is None:
+            return await self._sessions.create(request.site_id)
+        session = await self._sessions.get(request.session_id)
+        # Another site's session is reported exactly like a missing one.
+        if session is None or session.site_id != request.site_id:
+            raise UnknownSession(request.session_id)
+        return session
+
+    async def _run(
+        self,
+        turn_id: str,
+        site: Site,
+        session: Session,
+        request: TurnRequest,
+        page: PageContext | None,
+    ) -> TurnResult:
         started = time.perf_counter()
-        history = self._history.apply(request.history)
-        messages = [*history, Message(role="user", content=request.message)]
+        stored_messages = len(session.messages)
+        session, summary = await self._summarizer.compress(session)
+        if summary and summary.error_kind:
+            logger.warning("summary failed", error_kind=summary.error_kind)
+        context = assemble(self._sections(site, session, request, page), self._context.budget)
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
             request_id=structlog.contextvars.get_contextvars().get("request_id"),
+            session_id=session.session_id,
+            session_new=request.session_id is None,
             site_id=site.site_id,
-            prompt_version=self._prompt.version,
-            prompt_sha=self._prompt.sha,
+            prompt_version=self._prompts.core.version,
+            prompt_sha=self._prompts.prompt_sha(self._overlay),
+            overlay_version=self._overlay.version if self._overlay else None,
+            context_policy=self._context.id,
+            model_profile=self._profile.id,
             route=self._model.info.route,
             protocol=self._model.info.protocol,
             lane=self._model.info.lane,
             model_id=self._model.info.model_id,
-            history_received=len(request.history),
-            history_used=len(history),
-            history_chars=sum(len(m.content) for m in history),
+            stored_messages=stored_messages,
+            recent_messages=len(context.messages) - 1,
             message_chars=len(request.message),
+            summary=SummaryRecord(**asdict(summary)) if summary else None,
+            **_context_fields(context),
         )
 
-        with structlog.contextvars.bound_contextvars(turn_id=turn_id):
-            try:
-                response = await self._model.generate(self._prompt.render(site), messages)
-            except ModelError as error:
-                # Failed calls are measured too: the error rate is a metric, not noise.
-                failed = record.model_copy(
-                    update={
-                        "outcome": "error",
-                        "error_kind": error.kind,
-                        "turn_ms": _ms_since(started),
-                    }
-                )
-                self._record(failed)
-                logger.warning("turn failed", error_kind=error.kind, status=error.status)
-                raise
-
-            result = self._result(turn_id, response, len(history))
-            self._record(_completed(record, response, result, _ms_since(started)))
-            logger.info(
-                "turn completed",
-                route=result.model.route,
-                model_id=result.model.model_id,
-                ttft_ms=result.timing.ttft_ms,
-                total_ms=result.timing.total_ms,
-                output_tokens=result.usage.output_tokens if result.usage else None,
+        try:
+            response = await self._model.generate(context.system, context.messages)
+        except ModelError as error:
+            # Failed calls are measured too: the error rate is a metric, not noise. The
+            # session is left as it was, so the visitor can simply send the message again.
+            failed = record.model_copy(
+                update={"outcome": "error", "error_kind": error.kind, "turn_ms": _ms_since(started)}
             )
+            self._record(failed)
+            logger.warning("turn failed", error_kind=error.kind, status=error.status)
+            raise
+
+        now = datetime.now(UTC)
+        await self._sessions.append(
+            session.session_id,
+            [
+                SessionMessage(role="user", content=request.message, at=now),
+                SessionMessage(role="assistant", content=response.text, at=now),
+            ],
+        )
+        summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
+        result = self._result(turn_id, session, response, record.recent_messages, summary_used)
+        self._record(_completed(record, response, result, _ms_since(started)))
+        logger.info(
+            "turn completed",
+            route=result.model.route,
+            model_id=result.model.model_id,
+            context_tokens=context.estimated_tokens,
+            summary_used=summary_used,
+            ttft_ms=result.timing.ttft_ms,
+            total_ms=result.timing.total_ms,
+            output_tokens=result.usage.output_tokens if result.usage else None,
+        )
         return result
 
-    def _result(self, turn_id: str, response: ModelResponse, history_used: int) -> TurnResult:
+    def _sections(
+        self, site: Site, session: Session, request: TurnRequest, page: PageContext | None
+    ) -> list[ContextSection]:
+        prompts, overlay, summary = self._prompts, self._overlay, session.summary
+        sections = [ContextSection("system_policy", "core", prompts.core.source, prompts.core.text)]
+        if overlay:
+            sections.append(
+                ContextSection("system_policy", "overlay", overlay.source, overlay.text)
+            )
+        site_source = f"site:{site.site_id}|{prompts.site.source}"
+        sections.append(
+            ContextSection("site_profile", "site", site_source, prompts.render_site(site))
+        )
+        if summary:
+            sections.append(
+                ContextSection("session_summary", "summary", summary.source, summary.text)
+            )
+        window = self._context.recent_max_messages
+        recent = session.messages[-window:] if window else ()
+        sections.append(
+            ContextSection("recent_turns", "recent", "session:messages", messages=tuple(recent))
+        )
+        if page:
+            sections.append(ContextSection("page_context", "page", page.source, page.text))
+        sections.append(ContextSection("user_input", "message", "request:message", request.message))
+        return sections
+
+    def _result(
+        self,
+        turn_id: str,
+        session: Session,
+        response: ModelResponse,
+        recent_messages: int,
+        summary_used: bool,
+    ) -> TurnResult:
         info = self._model.info.model_copy(update={"reported_model": response.reported_model})
         return TurnResult(
             turn_id=turn_id,
+            session_id=session.session_id,
             reply=response.text,
             model=info,
-            prompt_version=self._prompt.version,
-            history_used=history_used,
+            prompt_version=self._prompts.core.version,
+            recent_messages=recent_messages,
+            summary_used=summary_used,
             usage=response.usage,
-            cost_usd=self._pricing.cost_usd(response.usage) if response.usage else None,
+            cost_usd=self._profile.pricing.cost_usd(response.usage) if response.usage else None,
             timing=response.timing,
         )
+
+
+def _context_fields(context: AssembledContext) -> dict[str, object]:
+    return {
+        "token_estimate_method": TOKEN_ESTIMATE_METHOD,
+        "estimated_input_tokens": context.estimated_tokens,
+        "static_tokens": context.tokens_by_stability["static"],
+        "session_tokens": context.tokens_by_stability["per_session"],
+        "turn_tokens": context.tokens_by_stability["per_turn"],
+        "sections": [SectionRecord(**asdict(section)) for section in context.sections],
+    }
 
 
 def _completed(

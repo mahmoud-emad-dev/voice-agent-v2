@@ -21,25 +21,39 @@ def ledger(tmp_path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in lines]
 
 
-def test_a_turn_over_http_returns_the_reply_and_is_measured(tmp_path: Path) -> None:
-    body = {
-        "site_id": "demo-perfume",
-        "message": "طب والتاني سعره كام؟",
-        "history": [
-            {"role": "user", "content": "عايز برفان رجالي"},
-            {"role": "assistant", "content": "عندنا Sea Musk و Citrus Breeze."},
-        ],
-    }
+def test_a_conversation_over_http_keeps_its_history_on_the_server(tmp_path: Path) -> None:
+    model = FakeTextModel()
+    with make_client(tmp_path, model) as client:
+        first = client.post(
+            "/api/v1/turns", json={"site_id": "demo-perfume", "message": "عايز برفان رجالي"}
+        )
+        session_id = first.json()["session_id"]
+        second = client.post(
+            "/api/v1/turns",
+            json={"site_id": "demo-perfume", "session_id": session_id, "message": "والتاني؟"},
+        )
+
+    assert first.status_code == second.status_code == 200
+    result = second.json()
+    assert result["reply"] == "[fake] والتاني؟" and result["session_id"] == session_id
+    assert result["recent_messages"] == 2 and result["prompt_version"] == "base_v2"
+    # The client sent only the new message; the server supplied the earlier turn.
+    assert [m.content for m in model.calls[1][1]][:2] == [
+        "عايز برفان رجالي",
+        "[fake] عايز برفان رجالي",
+    ]
+    records = ledger(tmp_path)
+    assert [r["session_id"] for r in records] == [session_id, session_id]
+    assert records[1]["request_id"] == second.headers["X-Request-ID"]
+
+
+def test_an_unknown_session_is_404_so_the_client_starts_over(tmp_path: Path) -> None:
+    body = {"site_id": "demo-perfume", "session_id": "x" * 22, "message": "hi"}
     with make_client(tmp_path) as client:
         response = client.post("/api/v1/turns", json=body)
 
-    assert response.status_code == 200
-    result = response.json()
-    assert result["reply"] == "[fake] طب والتاني سعره كام؟"
-    assert result["history_used"] == 2 and result["prompt_version"] == "base_v1"
-    [record] = ledger(tmp_path)
-    assert record["turn_id"] == result["turn_id"]
-    assert record["request_id"] == response.headers["X-Request-ID"]
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "unknown_session"
 
 
 def test_unknown_site_is_404_not_a_default_site(tmp_path: Path) -> None:
@@ -73,16 +87,9 @@ def test_model_failures_map_to_gateway_errors_and_are_recorded(
     "body",
     [
         {"site_id": "demo-perfume", "message": ""},
-        {
-            "site_id": "demo-perfume",
-            "message": "hi",
-            "history": [{"role": "system", "content": "x"}],
-        },
-        {
-            "site_id": "demo-perfume",
-            "message": "hi",
-            "history": [{"role": "user", "content": "x"}] * 51,
-        },
+        # The client no longer sends history; the server holds it.
+        {"site_id": "demo-perfume", "message": "hi", "history": []},
+        {"site_id": "demo-perfume", "session_id": "../../etc", "message": "hi"},
     ],
 )
 def test_invalid_requests_are_rejected_before_the_model(tmp_path: Path, body: Any) -> None:

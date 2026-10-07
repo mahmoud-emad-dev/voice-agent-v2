@@ -1,0 +1,123 @@
+"""PromptRegistry: the versioned prompt fragments a turn is built from.
+
+A few purposeful fragments, not one giant prompt and not a file per sentence:
+- the core behaviour contract (`base_vN.md`): the same for every site and every model;
+- the site profile template (`site_vN.md`), filled from the site's configuration;
+- optional model overlays (`overlays.toml`): small additions for one model profile, allowed
+  only with a recorded reason and evaluation evidence (see `Overlay`).
+
+Each fragment's version is its file name and its hash catches silent edits. Every turn
+records the fragments it used, so the effective prompt can be reproduced from the repository.
+"""
+
+import hashlib
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from string import Template
+
+from vagent.domain.sites import Site
+
+_DIALECTS = {"egyptian": "Egyptian", "gulf": "Gulf", "msa": "Modern Standard"}
+# An overlay is a short, measured mitigation, never a second prompt.
+MAX_OVERLAY_CHARS = 800
+
+
+@dataclass(frozen=True)
+class Fragment:
+    version: str
+    sha: str
+    text: str
+
+    @classmethod
+    def load(cls, prompt_dir: Path, version: str) -> Fragment:
+        text = (prompt_dir / f"{version}.md").read_text(encoding="utf-8")
+        return cls(version=version, sha=_sha(text), text=text)
+
+    @property
+    def source(self) -> str:
+        return f"prompt:{self.version}#{self.sha}"
+
+
+@dataclass(frozen=True)
+class Overlay:
+    """A model-specific addition to the core prompt for the listed model profiles.
+
+    It may clarify formatting, placement or a measured weakness of one model. It must not
+    redefine business rules, site facts, identity, authority or safety: those live in the
+    core contract for every model.
+    """
+
+    version: str
+    profiles: tuple[str, ...]
+    text: str
+    sha: str
+    reason: str
+    evidence: str
+    date: str
+
+    @property
+    def source(self) -> str:
+        return f"overlay:{self.version}#{self.sha}"
+
+
+class PromptRegistry:
+    def __init__(self, prompt_dir: Path, *, core: str, site: str) -> None:
+        self.core = Fragment.load(prompt_dir, core)
+        self.site = Fragment.load(prompt_dir, site)
+        self._site_template = Template(self.site.text)
+        self._overlays = _load_overlays(prompt_dir / "overlays.toml")
+
+    def overlay_for(self, profile_id: str) -> Overlay | None:
+        return next((o for o in self._overlays if profile_id in o.profiles), None)
+
+    def prompt_sha(self, overlay: Overlay | None) -> str:
+        """One hash for the effective instruction prompt: core, site template, overlay."""
+        parts = [self.core.sha, self.site.sha, overlay.sha if overlay else ""]
+        return _sha("|".join(parts))
+
+    def render_site(self, site: Site) -> str:
+        dialect = ""
+        if site.dialect:
+            dialect = f" Most visitors write {_DIALECTS[site.dialect]} Arabic."
+        # substitute (not safe_substitute): a missing placeholder is a bug, not a blank.
+        return self._site_template.substitute(
+            name=site.name,
+            kind=site.kind,
+            country=site.country,
+            currency=site.currency,
+            primary_language={"ar": "Arabic", "en": "English"}[site.primary_language],
+            dialect_line=dialect,
+            tone=site.tone,
+            capabilities="; ".join(site.capabilities),
+            constraints="; ".join(site.constraints) or "none",
+        ).strip()
+
+
+def _load_overlays(path: Path) -> list[Overlay]:
+    if not path.exists():
+        return []
+    overlays = []
+    for version, entry in tomllib.loads(path.read_text(encoding="utf-8")).items():
+        text = (path.parent / entry["file"]).read_text(encoding="utf-8").strip()
+        if len(text) > MAX_OVERLAY_CHARS:
+            raise ValueError(f"overlay {version} has {len(text)} chars (max {MAX_OVERLAY_CHARS})")
+        missing = [key for key in ("profiles", "reason", "evidence", "date") if not entry.get(key)]
+        if missing:
+            raise ValueError(f"overlay {version} lacks {missing}")
+        overlays.append(
+            Overlay(
+                version=version,
+                profiles=tuple(entry["profiles"]),
+                text=text,
+                sha=_sha(text),
+                reason=entry["reason"],
+                evidence=entry["evidence"],
+                date=str(entry["date"]),
+            )
+        )
+    return overlays
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:12]

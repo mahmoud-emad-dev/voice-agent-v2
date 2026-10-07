@@ -29,7 +29,13 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         text_model = model or build_model(settings.model)
-        app.state.turn_service = build_turn_service(settings, text_model)
+        # A separate summary model only when configured (and never with an injected model).
+        summary_model = None
+        if settings.summary_model and model is None:
+            summary_model = build_model(settings.summary_model)
+        app.state.turn_service = build_turn_service(
+            settings, text_model, summary_model=summary_model
+        )
         app.state.ready = True
         logger.info("startup complete", version=__version__, **text_model.info.model_dump())
         try:
@@ -38,6 +44,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             # Stop advertising readiness before anything is released.
             app.state.ready = False
             await text_model.aclose()
+            if summary_model:
+                await summary_model.aclose()
             logger.info("shutdown complete")
 
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)

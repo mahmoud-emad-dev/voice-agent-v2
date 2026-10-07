@@ -50,7 +50,14 @@ class ModelSettings(BaseModel):
     api_key: SecretStr | None = None
     temperature: float = Field(default=0.3, ge=0, le=2)
     max_output_tokens: int = Field(default=400, gt=0)
+    # The model's context window, from its documentation; it caps the context budget.
+    context_window_tokens: int = Field(default=32768, gt=0)
+    # "automatic_prefix" only when verified for this provider and model.
+    prompt_caching: Literal["none", "automatic_prefix", "unknown"] = "unknown"
     timeout_s: float = Field(default=20, gt=0)
+    # Live models report usage at turnComplete, which can come seconds after the reply
+    # (after playback time); a longer wait gets the usage at the cost of a longer turn.
+    usage_wait_s: float = Field(default=3.0, ge=0)
     # Sent only when set, to providers that support it (e.g. "low", "none").
     reasoning_effort: str | None = None
     price_input_per_m: float = Field(default=0, ge=0)
@@ -59,9 +66,41 @@ class ModelSettings(BaseModel):
 
 
 class TurnSettings(BaseModel):
-    prompt_version: str = Field(default="base_v1", pattern=r"^[a-z0-9_]+$")
-    history_max_messages: int = Field(default=8, ge=0)
-    history_max_chars: int = Field(default=6000, ge=0)
+    prompt_version: str = Field(default="base_v2", pattern=r"^[a-z0-9_]+$")
+    site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
+
+
+class ContextSettings(BaseModel):
+    """How a turn's context is built. Budgets are estimated tokens (see application/context).
+
+    Over the total budget the assembler drops page context first, then older recent turns
+    (keeping at least `min_recent_messages`), then the session summary. Policy and the
+    current message are never dropped.
+    """
+
+    policy_version: str = Field(default="ctx_v1", pattern=r"^[a-z0-9_]+$")
+    recent_max_messages: int = Field(default=10, ge=0)
+    min_recent_messages: int = Field(default=2, ge=0)
+    total_budget_tokens: int = Field(default=4000, gt=0)
+    site_budget_tokens: int = Field(default=250, gt=0)
+    summary_budget_tokens: int = Field(default=400, gt=0)
+    recent_budget_tokens: int = Field(default=1500, gt=0)
+    page_budget_tokens: int = Field(default=600, gt=0)
+
+
+class SessionSettings(BaseModel):
+    """Server-held conversations (in memory) and when older messages become a summary.
+
+    Messages not yet summarized are folded into the summary once there are more than
+    `context.recent_max_messages` of them or they pass `summary_trigger_tokens`; the newest
+    `keep_recent_messages` stay verbatim.
+    """
+
+    idle_ttl_s: float = Field(default=1800, gt=0)
+    max_sessions: int = Field(default=1000, gt=0)
+    summary_prompt_version: str = Field(default="summary_v2", pattern=r"^[a-z0-9_]+$")
+    summary_trigger_tokens: int = Field(default=1200, gt=0)
+    keep_recent_messages: int = Field(default=6, ge=2)
 
 
 class Settings(BaseSettings):
@@ -79,15 +118,22 @@ class Settings(BaseSettings):
     observability: ObservabilitySettings = ObservabilitySettings()
     model: ModelSettings = ModelSettings()
     turns: TurnSettings = TurnSettings()
+    context: ContextSettings = ContextSettings()
+    sessions: SessionSettings = SessionSettings()
+    # The model that writes summaries; the turn model when unset.
+    summary_model: ModelSettings | None = None
 
     @model_validator(mode="after")
     def _real_model_outside_development(self) -> Self:
         # The fake model is a development default; staging or production must never
         # answer visitors with it because a variable was forgotten.
-        if self.runtime.environment != "development" and self.model.protocol == "fake":
-            raise ValueError("model.protocol 'fake' needs runtime.environment 'development'")
-        if self.model.protocol != "fake" and not (self.model.base_url and self.model.api_key):
-            raise ValueError(
-                f"model.protocol {self.model.protocol!r} needs model.base_url and model.api_key"
-            )
+        for name, model in (("model", self.model), ("summary_model", self.summary_model)):
+            if model is None:
+                continue
+            if model.protocol == "fake" and self.runtime.environment != "development":
+                raise ValueError(f"{name}.protocol 'fake' needs runtime.environment 'development'")
+            if model.protocol != "fake" and not (model.base_url and model.api_key):
+                raise ValueError(f"{name}.protocol {model.protocol!r} needs base_url and api_key")
+        if self.sessions.keep_recent_messages > self.context.recent_max_messages:
+            raise ValueError("sessions.keep_recent_messages exceeds context.recent_max_messages")
         return self

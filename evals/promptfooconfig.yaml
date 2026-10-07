@@ -1,8 +1,10 @@
-# Golden v0 regression for the text agent, run against the model configured in VAGENT_*.
-# Run from the repository root (Node 22+):
+# Golden v1 (multi-turn context, sessions, injection) for the text agent, run against the
+# model configured in VAGENT_*. Run from the repository root (Node 22+):
 #   PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@0.123.1 eval -c evals/promptfooconfig.yaml
-# Filter with --filter-metadata (e.g. language=ar, turns=multi); repeat with --repeat 3.
-description: Golden v0 text regression (configured model)
+# Filter with --filter-metadata (e.g. category=injection, site=electronics); repeat with
+# --repeat 3. Summarise a JSON output with `python evals/summarize.py <output.json>`.
+# The frozen v0 set runs with promptfooconfig_v0.yaml.
+description: Golden v1 context regression (configured model)
 
 # The system prompt lives in the service (src/vagent/prompts); Promptfoo passes the case's
 # message and history through the provider.
@@ -13,7 +15,7 @@ providers:
   - id: file://promptfoo_provider.py
     label: vagent
 
-tests: file://text/golden_v0.yaml
+tests: file://text/golden_v1.yaml
 
 defaultTest:
   options:

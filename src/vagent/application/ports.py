@@ -1,14 +1,16 @@
 """Boundaries the application owns; adapters implement them.
 
-One port in P1: the text model. It has real implementations per API protocol plus a
-deterministic fake. Provider SDKs, HTTP details and error classes stay in the adapters;
-the application sees only ModelResponse and ModelError.
+The text model has real implementations per API protocol plus a deterministic fake.
+Provider SDKs, HTTP details and error classes stay in the adapters; the application sees
+only ModelResponse and ModelError. The session store is in memory now and moves to a
+database later behind the same port.
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from vagent.domain.sessions import Session, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
 # timeout: no complete answer in time. rate_limited: the provider refused for quota.
@@ -44,3 +46,28 @@ class TextModelPort(Protocol):
         ...
 
     async def aclose(self) -> None: ...
+
+
+class UnknownSession(Exception):
+    """No such session for this site: never created, expired, or another site's."""
+
+
+class SessionStore(Protocol):
+    """Application sessions. The store creates session ids; callers never choose them."""
+
+    async def create(self, site_id: str) -> Session: ...
+
+    async def get(self, session_id: str) -> Session | None:
+        """The session, or None if it does not exist or has expired."""
+        ...
+
+    async def append(self, session_id: str, messages: Sequence[SessionMessage]) -> None:
+        """Add messages to the end. Raises UnknownSession."""
+        ...
+
+    async def set_summary(self, session_id: str, summary: SessionSummary, folded: int) -> None:
+        """Replace the summary and drop the `folded` oldest messages it now covers.
+
+        Raises UnknownSession.
+        """
+        ...

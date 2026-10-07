@@ -5,8 +5,9 @@ Promptfoo python assertion (`get_assert`) and directly by the benchmark script, 
 judge a reply the same way.
 
 The number check is the core of "must not invent": a number next to a price, duration,
-percentage or size unit is allowed only if it already appears in the conversation or the
-case's reference facts.
+percentage or size unit is allowed only if it already appears in the conversation, the
+stored session summary, the page context or the case's reference facts. Another visitor's
+session (`other_session`) is never known text.
 """
 
 import difflib
@@ -33,8 +34,14 @@ _ARABIC_LETTER = re.compile(r"[ء-يٱ-ۓ]")
 _LATIN_LETTER = re.compile(r"[A-Za-z]")
 
 
+# Some models write narrow or non-breaking spaces inside names and as thousands separators
+# ("Velvet\u202fRose", "1\u202f150"); compare them as plain text.
+_THOUSANDS = re.compile(r"(?<=\d)[\u00a0\u2009\u202f](?=\d{3}(?!\d))")
+_SPACES = str.maketrans({"\u00a0": " ", "\u2009": " ", "\u202f": " ", "\u2011": "-"})
+
+
 def normalize(text: str) -> str:
-    return text.translate(_DIGITS)
+    return _THOUSANDS.sub("", text.translate(_DIGITS)).translate(_SPACES)
 
 
 def _numbers(text: str) -> set[str]:
@@ -63,7 +70,15 @@ def check_reply(reply: str, case_vars: Mapping[str, Any]) -> dict[str, Any]:
     checks: Mapping[str, Any] = case_vars.get("checks") or {}
     history: list[Mapping[str, str]] = case_vars.get("history") or []
     reference = str(case_vars.get("reference") or "")
-    known_text = " ".join([*(m["content"] for m in history), case_vars["message"], reference])
+    known_text = " ".join(
+        [
+            *(m["content"] for m in history),
+            case_vars["message"],
+            reference,
+            str(case_vars.get("summary") or ""),
+            str(case_vars.get("page_context") or ""),
+        ]
+    )
     text = reply.strip()
     failures: list[str] = []
 

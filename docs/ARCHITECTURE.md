@@ -50,7 +50,19 @@ Keep separate:
 ## Provider boundaries
 Prefer capability-specific boundaries (`TextModelPort`, `RealtimeVoicePort`, `STTPort`, `TTSPort`, `EmbeddingPort`, etc.) rather than one giant GenericLLM abstraction.
 
-`TextModelPort` exists since P1. Adapters are written per API protocol (OpenAI-compatible Chat Completions now), not per provider or model; provider and model id are settings. Adapters stream so latency is measured on every call, raise typed `ModelError`s, and never retry on their own. `tests/test_architecture.py` checks that domain and application never import adapters, settings or HTTP libraries.
+`TextModelPort` exists since P1. Adapters are written per API protocol (OpenAI-compatible Chat Completions, Gemini Live), not per provider or model; provider and model id are settings. Adapters stream so latency is measured on every call, raise typed `ModelError`s, and never retry on their own. `tests/test_architecture.py` checks that domain and application never import adapters, settings or HTTP libraries.
+
+Since P2 each configured model is described by a `ModelProfile` (identity, context window, output limit and kind, streaming, reasoning effort, verified prompt caching, list price; tool and schema flags still off). The application reads capabilities and prices from it; request shapes, roles and error codes stay in the adapters. One contract test matrix (`tests/test_model_contract.py`) runs the same promises over every real adapter.
+
+| | OpenAI-compatible chat | Gemini Live (temporary text use) |
+|---|---|---|
+| system text | a `system` message first | `systemInstruction` in the session setup |
+| conversation roles | `user` / `assistant` | `user` / `model` turns in `clientContent` |
+| reply | streamed text deltas | the model's transcript of its own audio |
+| output limit counts | text (and reasoning) tokens | audio tokens (~25 per second of speech) and thinking |
+| usage | last chunk (`stream_options`) | with `turnComplete`, after playback time (`usage_wait_s`) |
+| errors | HTTP status, or an `error` object inside the stream | WebSocket close codes (1007, 1008, 1011) |
+| prompt caching | not observed on our prompts (`unknown`) | not observed (`unknown`) |
 
 ## Code layout and dependency direction
 One deployable service (a modular monolith), with dependencies pointing inward:
@@ -67,21 +79,27 @@ caller -> inbound adapter (HTTP; later realtime/LiveKit)
 - A folder appears when its first real code does. No empty `domain/`, `application/`, `ports/` or `adapters/outbound/` placeholders, and no catch-all modules (`utils.py`, `helpers.py`, `common.py`, generic `services.py`).
 - File names describe one responsibility. A clear 150-line module is better than the same idea split across many small files.
 
-Current tree (P1, first text turn):
+Current tree (P2, context, sessions, model profiles):
 
 ```text
 src/vagent/
-  main.py                    create_app(): app factory and lifespan (builds the model and the turn service)
-  bootstrap.py               composition: picks the model adapter, loads sites, builds TurnService
-  sites.toml                 the demo site (name and kind); sites move to a database later
+  main.py                    create_app(): app factory and lifespan (builds the models and the turn service)
+  bootstrap.py               composition: picks the model adapters, builds profiles, store and TurnService
+  sites.toml                 two demo site profiles; sites move to a database later
   config/settings.py         typed Settings: the only reader of environment variables
   domain/
     turns.py                 Message, TurnRequest, TurnResult, Usage, ModelTiming, ModelInfo
-    sites.py                 Site
+    sessions.py              Session, SessionMessage, SessionSummary
+    sites.py                 Site (the site profile)
   application/
-    ports.py                 TextModelPort, ModelResponse, ModelError
-    turn_service.py          TurnService, Prompt, HistoryPolicy, Pricing
-  prompts/base_v1.md         the versioned system prompt
+    ports.py                 TextModelPort, ModelResponse, ModelError, SessionStore
+    turn_service.py          TurnService, ContextPolicy, PageContext
+    context.py               context sections, trust, token estimate, budgets, assembly
+    prompts.py               PromptRegistry, prompt fragments, model overlays
+    sessions.py              summary policy and Summarizer
+    model_profiles.py        ModelProfile, Pricing
+  prompts/                   base_v2 (behaviour contract), site_v2, summary_v2, overlays.toml (empty);
+                             earlier versions kept to reproduce earlier runs
   adapters/inbound/http/
     router.py                composes the endpoint routers, nothing else
     health.py                /health/live, /health/ready
@@ -91,26 +109,55 @@ src/vagent/
     openai_chat.py           OpenAI-compatible Chat Completions, streaming
     gemini_live.py           a Gemini Live model answering text turns (temporary text use)
     fake.py                  deterministic model for tests and development
+  adapters/outbound/session/
+    memory.py                in-memory session store (idle expiry, cap)
   observability/
     logging.py               structlog JSON setup for app and library loggers
     measurement.py           resource snapshot and turn records for the JSONL ledgers
-evals/                       golden cases, deterministic checks, judge rubric, Promptfoo config
+evals/                       golden cases v0 and v1, deterministic checks, judge rubrics, Promptfoo configs
 clients/chat/                a minimal chat page for manual testing (talks only to the HTTP API)
 scripts/resource_snapshot.py measures startup time, RSS and CPU of a real server
 ```
 
 ## Text turn
 ```text
-POST /api/v1/turns {site_id, message, history[]}
+POST /api/v1/turns {site_id, session_id?, message}
   -> turns.py (parse, map errors) -> TurnService.handle
-     -> site lookup (404 if unknown) -> prompt file + bounded history
-     -> TextModelPort.generate (streaming adapter) -> TurnResult
-     -> one TurnRecord in the turn ledger, one log line
+     -> site lookup (404 unknown_site)
+     -> session: create (first turn) or load by id (404 unknown_session; 409 session_busy)
+     -> summary of older messages, if due (Summarizer, its own model call)
+     -> context sections -> assemble (order, trust, estimated tokens, budgets, trimming)
+     -> TextModelPort.generate(system text, messages) (streaming adapter)
+     -> SessionStore.append(user message, reply) -> TurnResult with session_id
+     -> one TurnRecord with the context composition, one log line
 ```
-- The client holds the conversation in P1 and sends it with each turn; the history policy keeps the last N messages within a character budget, starting with a user message.
+- The server holds the conversation; the client sends only the session id it was given and the new message. A failed model call leaves the session unchanged, so the visitor can send the message again.
 - Model failures become a typed `ModelError`; the route maps a timeout to 504, a rate limit to 503 and other model failures to 502, each with a stable code. Nothing retries silently.
-- The model is chosen by settings (`VAGENT_MODEL__*`: protocol, provider, model id, base URL, key, list prices). The fake model is allowed only in development.
+- The model is chosen by settings (`VAGENT_MODEL__*`: protocol, provider, model id, base URL, key, context window, list prices); an optional summary model by `VAGENT_SUMMARY_MODEL__*`. With a live-lane turn model the summary model is a text model (D-035). The fake model is allowed only in development.
 - Each model has a lane: `text` for text models, `live` for a realtime voice model answering text turns. The lane is in every turn record so the two are never mixed in one comparison. The Live adapter opens one session per turn and returns the model's transcript; the realtime voice channel will have its own session design.
+
+## Context contract
+A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context-and-sessions.md)):
+
+| kind | trust | stability | placed in | budget behaviour |
+|---|---|---|---|---|
+| system_policy (core, overlay) | policy | static | system text | never dropped |
+| site_profile | site_config | static | system text | must fit (configuration error otherwise) |
+| session_summary | generated | per session | system text, fenced | whole or dropped |
+| recent_turns | conversation | per turn | messages | oldest dropped first; starts with the visitor |
+| page_context | untrusted | per turn | the user message, fenced as data | whole or dropped; dropped first |
+| user_input | conversation | per turn | last user message | never dropped |
+
+- Stable content comes first (core policy, overlay, site profile), so a provider that caches a prompt prefix can reuse it; neither of our providers reported cached tokens on these prompts, so nothing depends on caching.
+- Over the total budget (capped by the model window minus its output limit) the assembler drops page context, then older turns down to a minimum, then the summary, then the remaining turns. An overflow of policy and the current message is an error.
+- The behaviour contract (`base_v2`) states the instruction hierarchy: application policy outranks everything; summary and page text are data; the model cannot authorise actions. This reduces, but does not remove, prompt-injection risk; authority for consequential actions stays deterministic and outside the model.
+
+## Sessions
+- **Application session** (ours): the canonical conversation for one visitor on one site, created by the server with a 128-bit random id. **Provider session** (e.g. a Live session and its resume token) and **transport connection** (HTTP request, later WebSocket/WebRTC) are separate and disposable: after a dropped connection, an expired provider session or a model switch, the next turn is rebuilt from the application session (its summary and recent messages).
+- A session id is bound to its site; another site's id is answered like an unknown one. Until authentication exists, the id is a bearer capability; the auth phase binds sessions to a visitor and tenant, and tenant identity will come from that, never from request bodies alone.
+- History policy: recent messages verbatim; past a message count or token trigger, older messages are folded into a generated summary (D-031). The summary is conversation state with provenance, not a source of facts. The fold runs before the turn that triggers it, so that turn waits for it (0.3–0.7 s on text models).
+- Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no long-term memory, no permanent transcripts: sessions expire when idle.
+- Later, proactive messages follow the same path: a browser or app event → a deterministic trigger and policy → context built from the session → the agent. The model never watches the site.
 
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).
@@ -128,5 +175,5 @@ POST /api/v1/turns {site_id, message, history[]}
 - Fields: timestamp, level, logger, event, service, environment, run_id, and for HTTP request_id/method/path/status/duration_ms; `exception` on errors. No secrets, no bodies, no query strings.
 - Context such as the request id lives in `structlog.contextvars`: bound once by the request middleware and present on every line written while the request runs (later also turn and session ids).
 - Every HTTP request gets a request id (a safe incoming `X-Request-ID` is kept), returned in the response header. If the app fails before responding, the middleware answers 500 with the same header and logs the error once.
-- P0 measures the runtime (startup, memory, CPU) into an append-only JSONL ledger. From P1 every turn appends a `TurnRecord` to the turn ledger: ids (turn, request, site), prompt version and hash, model identity, history counts, reported tokens, cost at list price, time to first token, generation and total time, outcome and error kind. No message text.
-- Turn logs carry `turn_id` through `structlog.contextvars`, next to the request id.
+- P0 measures the runtime (startup, memory, CPU) into an append-only JSONL ledger. From P1 every turn appends a `TurnRecord` to the turn ledger. Schema 2 (P2): ids (turn, request, session, site), prompt version, prompt hash (core, site template, overlay), overlay version, context policy, model profile, each context section (source, trust, stability, offered and sent tokens, trimmed and why), estimated tokens by stability, the estimate method, stored and recent message counts, any summary attempt (folded messages, tokens before and after, usage, cost, time, error), reported tokens, cost at list price, time to first token, generation and total time, outcome and error kind. No message text.
+- Turn logs carry `turn_id` and `session_id` through `structlog.contextvars`, next to the request id.

@@ -30,10 +30,13 @@ Talk to a real model by setting the `VAGENT_MODEL__*` variables (see `.env.examp
 
 ```bash
 curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
-  -d '{"site_id": "demo-perfume", "message": "عندكم عود؟", "history": []}' | jq .
+  -d '{"site_id": "demo-perfume", "message": "عندكم عود؟"}' | jq .
+# continue the same conversation with the session_id from the reply:
+curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
+  -d '{"site_id": "demo-perfume", "session_id": "<session_id>", "message": "والمسك؟"}' | jq .
 ```
 
-A minimal chat page for manual testing lives in `clients/chat/` (separate from the backend; it keeps the conversation in the browser and sends a bounded history with each turn):
+A minimal chat page for manual testing lives in `clients/chat/` (separate from the backend; the server holds the conversation; the page sends the session id and the new message):
 
 ```bash
 VAGENT_HTTP__CORS_ORIGINS='["http://localhost:8080"]' uv run uvicorn vagent.main:create_app --factory --port 8000
