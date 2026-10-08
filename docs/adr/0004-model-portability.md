@@ -43,11 +43,11 @@ Both Live models were rerun on golden v1 with `site_v2`: 50/52 each, no call err
 
 | model (live lane, `site_v2`) | pass | first text p50 / p95 | whole reply p50 / p95 | reply length p50 | cost per turn |
 |---|---|---|---|---|---|
-| older Live model | 50/52 | 1.27 / 1.77 s | 2.5 / 4.6 s | 106 characters | $0.0047 |
+| older Live model | 50/52 | 1.15 / 1.52 s | 2.1 / 2.6 s | 106 characters | $0.0049 |
 | newer Live model | 50/52 | 1.04 / 1.39 s | 10.9 / 16.1 s | 141 characters | $0.0054 |
 
 - The base is the Live pair, not the text model: the text model's provider caps tokens per day (a full golden run plus probes reached it), the Live models do not at our volume, and the voice channel will use a Live model anyway.
-- The older model is primary: equal on golden v1, ahead on golden v0 (39/40 vs 37/40), shorter replies (the P1 finding that the newer one talks long still holds), and cheaper. The newer model reaches its first words about 0.2 s sooner and is the fallback; the voice phase re-checks the order on spoken quality and first-audio latency.
+- The older model is primary: equal on golden v1, ahead on golden v0 (39/40 vs 37/40), shorter replies (the P1 finding that the newer one talks long still holds), and cheaper. The newer model reaches its first words about 0.1 s sooner and is the fallback; the voice phase re-checks the order on spoken quality and first-audio latency.
 - Fallback is a configuration switch to the second model. Automatic failover would be an explicit, visible policy with its own decision, not a hidden retry.
 - Both remaining failures of the primary are a grounding gap (an invented power-bank capacity) and a reply with two questions; neither needs an overlay.
 - The older model counts about 1.5 times as many input tokens as the estimate (finding 6), so its context budgets are read against reported counts.
