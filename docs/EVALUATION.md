@@ -1,6 +1,6 @@
 # Evaluation contract
 
-How the agent's text turns are judged, from P1 on, with whichever model is configured. Quality and operational performance are reported separately, per prompt version and settings; there is no single universal score. Choosing among models is done outside this repository; the chosen model enters as a decision with its reason.
+How the agent's text turns are judged, from P1 on, with whichever model is configured. Quality and operational performance are reported separately, per prompt version and settings; there is no single universal score. Choosing among models is done outside this repository; the chosen model enters as a decision with its reason. Since P2 the configured base is a pair of Gemini Live models in the live lane, a primary and its fallback (D-037); golden runs cover both, and text-lane models are reported separately as comparisons.
 
 ## Golden sets
 - `evals/text/golden_v0.yaml`: the frozen P1 set (40 cases, one perfume shop). Each case has `case_id`, a title (`description`), `history`, the current `message`, `expected_behaviour`, `must`, `must_not`, optional `reference` facts, deterministic `checks`, and `metadata` (category, language, dialect, single/multi turn, review state).

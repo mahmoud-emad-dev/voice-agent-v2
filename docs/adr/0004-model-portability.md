@@ -1,6 +1,6 @@
 # ADR 0004: Model portability evidence after the context contract (P2)
 
-- Status: accepted (evidence); the baseline model is unchanged
+- Status: accepted (evidence); the base-model decision was updated on 2026-10-08 (below, D-037)
 - Date: 2026-10-07
 
 ## Context
@@ -37,3 +37,18 @@ Live totals include the full spoken reply and its audio tokens; they are not com
 - Grounding is the main quality gap on every model and is P4's job; golden v1 keeps measuring it.
 - A model whose output is audio is described as such by its profile (`output = audio_transcript`); work that needs text from a model (summaries, later classification) uses a text profile.
 - The comparison is one run per model with draft cases and an uncalibrated judge; it supports "portable, no overlay needed", not a ranking of close models.
+
+## Update 2026-10-08: the base model is the Live pair (D-037)
+Both Live models were rerun on golden v1 with `site_v2`: 50/52 each, no call errors, usage reported on every turn.
+
+| model (live lane, `site_v2`) | pass | first text p50 / p95 | whole reply p50 / p95 | reply length p50 | cost per turn |
+|---|---|---|---|---|---|
+| older Live model | 50/52 | 1.27 / 1.77 s | 2.5 / 4.6 s | 106 characters | $0.0047 |
+| newer Live model | 50/52 | 1.04 / 1.39 s | 10.9 / 16.1 s | 141 characters | $0.0054 |
+
+- The base is the Live pair, not the text model: the text model's provider caps tokens per day (a full golden run plus probes reached it), the Live models do not at our volume, and the voice channel will use a Live model anyway.
+- The older model is primary: equal on golden v1, ahead on golden v0 (39/40 vs 37/40), shorter replies (the P1 finding that the newer one talks long still holds), and cheaper. The newer model reaches its first words about 0.2 s sooner and is the fallback; the voice phase re-checks the order on spoken quality and first-audio latency.
+- Fallback is a configuration switch to the second model. Automatic failover would be an explicit, visible policy with its own decision, not a hidden retry.
+- Both remaining failures of the primary are a grounding gap (an invented power-bank capacity) and a reply with two questions; neither needs an overlay.
+- The older model counts about 1.5 times as many input tokens as the estimate (finding 6), so its context budgets are read against reported counts.
+- Summaries with a Live turn model still need a text summary model (D-035); which one is open.
