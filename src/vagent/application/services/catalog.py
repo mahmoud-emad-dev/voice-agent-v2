@@ -1,0 +1,249 @@
+"""CatalogService: product discovery and lookup over one site's catalog.
+
+P3 search is deterministic: exact filters (category with its subcategories, brand, colour,
+price range, stock, fixture tag) plus simple lexical matching for a free-text query, with
+the same default order as the storefront ("featured": the store's showcase rank). It is
+not the retrieval system: P4 replaces the internals of `search` behind the same call.
+
+Filters mean what the storefront's own filters mean, so a search the agent runs can be
+shown on the page with the page's filters and list the same products.
+"""
+
+import re
+import unicodedata
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Literal
+
+from vagent.domain.catalog import Catalog, Product
+
+Sort = Literal["featured", "relevance", "price_asc", "price_desc", "rating", "newest"]
+CatalogErrorCode = Literal[
+    "unknown_category", "unknown_brand", "unknown_color", "unknown_product", "bad_price_range"
+]
+
+
+class CatalogError(Exception):
+    """A request the catalog cannot answer as asked; `hint` says how to fix it."""
+
+    def __init__(self, code: CatalogErrorCode, hint: str) -> None:
+        super().__init__(f"{code}: {hint}")
+        self.code: CatalogErrorCode = code
+        self.hint = hint
+
+
+@dataclass(frozen=True)
+class ProductQuery:
+    query: str | None = None
+    category: str | None = None
+    brand: str | None = None
+    color: str | None = None
+    min_price: float | None = None
+    max_price: float | None = None
+    in_stock: bool | None = None
+    tag: str | None = None
+    sort: Sort | None = None
+    limit: int = 5
+
+
+@dataclass(frozen=True)
+class SearchOutcome:
+    products: list[Product]  # the first `limit`, in order
+    total: int
+    query: ProductQuery  # as applied: brand and colour as slugs, the sort actually used
+    relaxed: bool  # no product matched every query word; these match all but one
+
+
+_DIACRITICS = re.compile(r"[ً-ٰٟـ]")
+_NON_WORD = re.compile(r"[^\w+.]+")
+# Words around a request that never narrow it.
+_STOP = {
+    "the", "a", "an", "for", "with", "and", "or", "of", "in", "to", "me", "show", "find",
+    "في", "من", "عن", "على", "مع", "او", "و", "لي", "ابي", "ابغى", "عايز", "اريد",
+}  # fmt: skip
+
+
+def normalize(text: str) -> str:
+    """Lower-case, no diacritics, one form of alef/yaa/taa marbuta, Latin digits."""
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = _DIACRITICS.sub("", text)
+    text = re.sub("[أإآٱ]", "ا", text).replace("ة", "ه").replace("ى", "ي")  # noqa: RUF001
+    text = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    return _NON_WORD.sub(" ", text).strip()
+
+
+def _strip_al(word: str) -> str:
+    return word[2:] if len(word) > 4 and word.startswith("ال") else word
+
+
+_SORTS: dict[str, Callable[[Product], tuple[float, ...]]] = {
+    "featured": lambda p: (-p.rank, -p.featured, -p.rating_count),
+    "price_asc": lambda p: (p.price,),
+    "price_desc": lambda p: (-p.price,),
+    "rating": lambda p: (-p.rating, -p.rating_count),
+}
+
+
+class CatalogService:
+    def __init__(self, catalog: Catalog) -> None:
+        self._catalog = catalog
+        self._by_id = {p.id: p for p in catalog.products}
+        self._children: dict[str, list[str]] = {}
+        for category in catalog.categories:
+            if category.parent:
+                self._children.setdefault(category.parent, []).append(category.slug)
+        self._categories = {c.slug: c for c in catalog.categories}
+        self._brands = {normalize(b.slug): b.slug for b in catalog.brands} | {
+            normalize(b.name): b.slug for b in catalog.brands
+        }
+        self._colors = {c.slug: c for c in catalog.colors}
+        self._text = {p.id: self._index_text(p) for p in catalog.products}
+
+    @property
+    def catalog(self) -> Catalog:
+        return self._catalog
+
+    def get(self, product_id: str) -> Product:
+        product = self._by_id.get(product_id.strip().upper())
+        if product is None:
+            raise CatalogError("unknown_product", "use an id from search results or the page")
+        return product
+
+    def find(self, product_id: str) -> Product | None:
+        return self._by_id.get(product_id.strip().upper())
+
+    def category_slugs(self) -> list[str]:
+        return list(self._categories)
+
+    def brand_name(self, slug: str) -> str:
+        return next((b.name for b in self._catalog.brands if b.slug == slug), slug)
+
+    def color_name(self, slug: str, lang: str = "en") -> str:
+        color = self._colors.get(slug)
+        return color.name.get(lang) if color else slug
+
+    def search(self, query: ProductQuery) -> SearchOutcome:
+        applied = self._resolve(query)
+        rows = [p for p in self._catalog.products if self._matches(p, applied)]
+        relaxed = False
+        scores: dict[str, float] = {}
+        if applied.query:
+            words = self._words(applied.query)
+            scores = {p.id: self._score(p, words, len(words)) for p in rows}
+            if words and not any(scores.values()) and len(words) > 1:
+                scores = {p.id: self._score(p, words, len(words) - 1) for p in rows}
+                relaxed = True
+            rows = [p for p in rows if scores.get(p.id)]
+        sort = applied.sort or ("relevance" if applied.query else "featured")
+        if sort == "relevance" and not scores:
+            sort = "featured"
+        if sort == "relevance":
+            rows.sort(key=lambda p: (-scores[p.id], *_SORTS["featured"](p)))
+        elif sort == "newest":
+            rows.sort(key=lambda p: p.date, reverse=True)
+        else:
+            rows.sort(key=_SORTS[sort])
+        return SearchOutcome(
+            products=rows[: applied.limit],
+            total=len(rows),
+            query=replace(applied, sort=sort),
+            relaxed=relaxed,
+        )
+
+    def _resolve(self, query: ProductQuery) -> ProductQuery:
+        """Brand and colour names to slugs; reject what the catalog does not know."""
+        if query.category and query.category not in self._categories:
+            raise CatalogError("unknown_category", "categories: " + ", ".join(self._categories))
+        brand = None
+        if query.brand:
+            brand = self._brands.get(normalize(query.brand))
+            if brand is None:
+                known = ", ".join(sorted({b.name for b in self._catalog.brands}))
+                raise CatalogError("unknown_brand", f"the shop sells only: {known}")
+        color = None
+        if query.color:
+            color = self._color_slug(query.color)
+        if (
+            query.min_price is not None
+            and query.max_price is not None
+            and query.min_price > query.max_price
+        ):
+            raise CatalogError("bad_price_range", "min_price must not exceed max_price")
+        text = query.query.strip() if query.query else None
+        return replace(query, brand=brand, color=color, query=text or None)
+
+    def _color_slug(self, wanted: str) -> str:
+        """A colour slug, or a colour family word ("green") as given if some colour has it."""
+        key = normalize(wanted)
+        for slug, color in self._colors.items():
+            if key in (normalize(slug), normalize(color.name.en), normalize(color.name.ar)):
+                return slug
+        if any(
+            key in normalize(c.name.en).split() or key in normalize(c.name.ar).split()
+            for c in self._colors.values()
+        ):
+            return key
+        raise CatalogError("unknown_color", "colours: " + ", ".join(self._colors))
+
+    def _color_matches(self, product: Product, color: str) -> bool:
+        for slug in product.colors:
+            known = self._colors.get(slug)
+            words = (
+                {slug, *normalize(known.name.en).split(), *normalize(known.name.ar).split()}
+                if known
+                else {slug}
+            )
+            if color in words:
+                return True
+        return False
+
+    def _matches(self, p: Product, q: ProductQuery) -> bool:
+        if q.category and p.category not in (q.category, *self._children.get(q.category, [])):
+            return False
+        if q.brand and p.brand != q.brand:
+            return False
+        if q.color and not self._color_matches(p, q.color):
+            return False
+        if q.min_price is not None and p.price < q.min_price:
+            return False
+        if q.max_price is not None and p.price > q.max_price:
+            return False
+        if q.in_stock and not p.in_stock:
+            return False
+        return not (q.tag and q.tag not in p.fixture_tags and q.tag not in p.compat)
+
+    def _index_text(self, p: Product) -> tuple[str, str]:
+        category = self._categories.get(p.category)
+        parent = self._categories.get(category.parent) if category and category.parent else None
+        names = [p.name.en, p.name.ar]
+        rest = [self.brand_name(p.brand), p.short.en, p.short.ar, *p.fixture_tags, *p.compat]
+        for c in (category, parent):
+            if c:
+                rest += [c.name.en, c.name.ar]
+        for slug in p.colors:
+            rest += [slug, self.color_name(slug, "en"), self.color_name(slug, "ar")]
+        return normalize(" ".join(names)), normalize(" ".join(rest))
+
+    @staticmethod
+    def _words(text: str) -> list[str]:
+        return [w for w in normalize(text).split() if w not in _STOP]
+
+    def _score(self, p: Product, words: list[str], min_hits: int) -> float:
+        name, rest = self._text[p.id]
+        hits, total = 0, 0.0
+        for word in words:
+            w = _strip_al(word)
+            starts = re.compile(rf"(^|\s){re.escape(w)}")
+            if starts.search(name):
+                score = 4.0
+            elif w in name:
+                score = 2.0
+            elif starts.search(rest):
+                score = 1.5
+            elif len(w) >= 3 and w in rest:
+                score = 1.0
+            else:
+                continue
+            hits += 1
+            total += score
+        return total + hits * 10 if hits >= min_hits and hits else 0.0
