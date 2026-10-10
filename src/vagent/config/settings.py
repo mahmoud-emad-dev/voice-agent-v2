@@ -55,9 +55,10 @@ class ModelSettings(BaseModel):
     # "automatic_prefix" only when verified for this provider and model.
     prompt_caching: Literal["none", "automatic_prefix", "unknown"] = "unknown"
     timeout_s: float = Field(default=20, gt=0)
-    # Live models report usage at turnComplete, which can come seconds after the reply
-    # (after playback time); a longer wait gets the usage at the cost of a longer turn.
-    usage_wait_s: float = Field(default=3.0, ge=0)
+    # Live models report usage at turnComplete, 3-7 s after the reply (after playback
+    # time). The reply never waits for it: usage is collected in the background for at
+    # most this long and written to the turn record when it arrives.
+    usage_wait_s: float = Field(default=12.0, ge=0)
     # Sent only when set, to providers that support it (e.g. "low", "none").
     reasoning_effort: str | None = None
     price_input_per_m: float = Field(default=0, ge=0)

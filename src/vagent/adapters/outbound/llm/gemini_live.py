@@ -16,8 +16,10 @@ setup (model, system instruction) -> the bounded history and the user message as
   `maxOutputTokens` counts them all: a cap sized for text cuts a spoken reply off mid-sentence.
 - Transcript chunks arrive at about the pace of speech, so the full reply takes seconds.
   Time to first token is the first transcript text; the reply is complete at
-  `generationComplete`. Usage comes with `turnComplete`, which can follow seconds later
-  while the server waits for playback, so usage is awaited only for a short grace period.
+  `generationComplete`. Usage comes with `turnComplete`, which follows 3-7 s later while
+  the server waits for playback time. The reply is returned at `generationComplete`; the
+  socket stays open in the background for at most `usage_wait_s` to collect the usage
+  (`ModelResponse.late_usage`), so the visitor never waits for billing data.
 - Errors arrive as WebSocket close codes: 1007 invalid request, 1008 policy or auth,
   1011 internal error or quota ("exceeded your current quota").
 """
@@ -26,6 +28,7 @@ import asyncio
 import json
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect
@@ -46,7 +49,7 @@ class GeminiLiveTextModel:
         api_key: str,
         max_output_tokens: int,
         timeout_s: float,
-        usage_grace_s: float = 3.0,
+        usage_wait_s: float = 12.0,
     ) -> None:
         self.info = ModelInfo(route=route, protocol="gemini_live", model_id=model_id, lane="live")
         self._url = url
@@ -54,7 +57,7 @@ class GeminiLiveTextModel:
         self._headers = {"x-goog-api-key": api_key}
         self._max_output_tokens = max_output_tokens
         self._timeout_s = timeout_s
-        self._usage_grace_s = usage_grace_s
+        self._usage_wait_s = usage_wait_s
 
     async def aclose(self) -> None:
         return None  # a session per turn: nothing stays open between turns
@@ -62,21 +65,21 @@ class GeminiLiveTextModel:
     async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
         model_id = self.info.model_id
         started = time.perf_counter()
+        session: ClientConnection | None = None
         try:
-            async with (
-                asyncio.timeout(self._timeout_s),
-                connect(
+            async with asyncio.timeout(self._timeout_s):
+                session = await connect(
                     self._url,
                     additional_headers=self._headers,
                     open_timeout=self._timeout_s,
                     max_size=None,  # audio frames can exceed the 1 MiB default
-                ) as session,
-            ):
+                )
                 await self._open(session, model_id, system)
                 connected = time.perf_counter()
                 await session.send(json.dumps(_client_content(messages), ensure_ascii=False))
-                return await self._read_reply(session, model_id, started, connected)
+                response = await self._read_reply(session, model_id, started, connected)
         except TimeoutError as error:
+            await _close(session)
             raise ModelError("timeout", f"no complete answer in {self._timeout_s}s") from error
         except ConnectionClosed as error:
             code = error.rcvd.code if error.rcvd else None
@@ -90,7 +93,17 @@ class GeminiLiveTextModel:
                 error_kind_for_status(status), f"handshake {status}", status=status
             ) from error
         except (InvalidHandshake, OSError) as error:
+            await _close(session)
             raise ModelError("unavailable", type(error).__name__) from error
+        except BaseException:
+            await _close(session)
+            raise
+        if response.usage is not None:
+            await _close(session)
+            return response
+        # The socket now belongs to the background usage reader, which closes it.
+        late = asyncio.ensure_future(self._late_usage(session))
+        return replace(response, late_usage=late)
 
     async def _open(self, session: ClientConnection, model_id: str, system: str) -> None:
         setup = {
@@ -109,32 +122,21 @@ class GeminiLiveTextModel:
     async def _read_reply(
         self, session: ClientConnection, model_id: str, started: float, connected: float
     ) -> ModelResponse:
+        """Read until the reply is complete; usage is kept only if it came with it."""
         parts: list[str] = []
         first: float | None = None
-        complete: float | None = None
         usage: dict[str, Any] | None = None
         while True:
-            if complete is None:
-                raw = await session.recv()
-            else:
-                # The reply is complete; wait briefly for usage, which comes with turnComplete.
-                remaining = self._usage_grace_s - (time.perf_counter() - complete)
-                try:
-                    raw = await asyncio.wait_for(session.recv(), max(remaining, 0))
-                except TimeoutError:
-                    break
-            message = _decode(raw)
+            message = _decode(await session.recv())
             content = message.get("serverContent") or {}
             text = (content.get("outputTranscription") or {}).get("text")
             if text:
                 first = first or time.perf_counter()
                 parts.append(text)
             usage = message.get("usageMetadata") or usage
-            if content.get("generationComplete") or content.get("interrupted"):
-                complete = complete or time.perf_counter()
-            if content.get("turnComplete"):
-                complete = complete or time.perf_counter()
+            if any(content.get(k) for k in ("generationComplete", "interrupted", "turnComplete")):
                 break
+        complete = time.perf_counter()
 
         reply = "".join(parts).strip()
         if not reply:
@@ -151,6 +153,26 @@ class GeminiLiveTextModel:
             reported_model=model_id,
             finish_reason="stop",
         )
+
+    async def _late_usage(self, session: ClientConnection) -> Usage | None:
+        """Wait (bounded) for the usage that comes with turnComplete; never raises."""
+        try:
+            async with asyncio.timeout(self._usage_wait_s):
+                while True:
+                    message = _decode(await session.recv())
+                    if message.get("usageMetadata"):
+                        return _usage(message["usageMetadata"])
+                    if (message.get("serverContent") or {}).get("turnComplete"):
+                        return None
+        except TimeoutError, ConnectionClosed, ModelError:
+            return None
+        finally:
+            await _close(session)
+
+
+async def _close(session: ClientConnection | None) -> None:
+    if session is not None:
+        await session.close()
 
 
 def _client_content(messages: Sequence[Message]) -> dict[str, Any]:

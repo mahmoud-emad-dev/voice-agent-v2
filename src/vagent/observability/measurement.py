@@ -76,11 +76,13 @@ class TurnRecord(BaseModel):
     Schema 2 (P2) adds the session and the context composition: the policy that built it,
     each section with its source, trust and estimated tokens, the estimate method (so the
     estimate can be compared with the tokens the provider reports) and any summary made.
+    Schema 3 (P3) says where the usage came from: with the reply (`provider`), after it
+    (`provider_late`, written once it arrived) or not at all (`missing`, with the reason).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[2] = 2
+    schema_version: Literal[3] = 3
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str
@@ -115,6 +117,8 @@ class TurnRecord(BaseModel):
     output_tokens: int | None = None
     cached_input_tokens: int | None = None
     cost_usd: float | None = None
+    usage_source: Literal["provider", "provider_late", "missing"] | None = None
+    usage_missing_reason: str | None = None
     ttft_ms: float | None = None
     generation_ms: float | None = None
     model_ms: float | None = None

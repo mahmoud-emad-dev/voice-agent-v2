@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -355,3 +356,44 @@ async def test_the_model_context_window_caps_the_context_budget() -> None:
     recent = next(s for s in record.sections if s.name == "recent")
     assert recent.trimmed == "over total budget" and recent.messages == 4  # of 8
     assert record.estimated_input_tokens <= 1300
+
+
+class LateUsageModel(FakeTextModel):
+    """Like a Live model: usage arrives after the reply, late or never."""
+
+    def __init__(self, usage_after_s: float | None) -> None:
+        super().__init__()
+        self._after = usage_after_s
+
+    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
+        response = await super().generate(system, messages)
+
+        async def late() -> Usage | None:
+            await asyncio.sleep(self._after if self._after is not None else 0.2)
+            return Usage(input_tokens=900, output_tokens=300) if self._after is not None else None
+
+        return replace(response, usage=None, late_usage=asyncio.ensure_future(late()))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("usage_after_s", [0.2, None])
+async def test_late_usage_never_holds_the_reply_and_the_record_says_why(
+    usage_after_s: float | None,
+) -> None:
+    records = list[TurnRecord]()
+    service = make_service(LateUsageModel(usage_after_s), records)
+
+    started = asyncio.get_running_loop().time()
+    result = await service.handle(TurnRequest(site_id="demo-perfume", message="أهلاً"))
+    replied_s = asyncio.get_running_loop().time() - started
+    assert replied_s < 0.1 and result.usage is None and records == []
+
+    await service.aclose()  # the record is written once the usage arrived or the wait ended
+    [record] = records
+    assert record.outcome == "ok" and record.turn_ms is not None and record.turn_ms < 100
+    if usage_after_s is None:
+        assert record.usage_source == "missing" and record.usage_missing_reason
+        assert record.cost_usd is None
+    else:
+        assert record.usage_source == "provider_late" and record.input_tokens == 900
+        assert record.cost_usd is not None and record.cost_usd > 0

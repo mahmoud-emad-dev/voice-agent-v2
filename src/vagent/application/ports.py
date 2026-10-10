@@ -6,7 +6,7 @@ only ModelResponse and ModelError. The session store is in memory now and moves 
 database later behind the same port.
 """
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -35,6 +35,10 @@ class ModelResponse:
     timing: ModelTiming
     reported_model: str | None = None
     finish_reason: str | None = None
+    # Usage the provider sends only after the reply is complete (Live: after playback
+    # time). The reply is not held for it: the caller awaits it after answering, and it
+    # resolves to None if it does not come within the adapter's bound.
+    late_usage: Awaitable[Usage | None] | None = None
 
 
 class TextModelPort(Protocol):

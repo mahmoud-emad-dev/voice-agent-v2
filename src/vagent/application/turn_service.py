@@ -7,11 +7,12 @@ Cascade voice will call this service directly; realtime voice gets its own coord
 shares the same domain contracts, context rules and measurement records.
 """
 
+import asyncio
 import hashlib
 import json
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 
@@ -36,7 +37,7 @@ from vagent.application.prompts import PromptRegistry
 from vagent.application.sessions import Summarizer
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
-from vagent.domain.turns import TurnRequest, TurnResult
+from vagent.domain.turns import TurnRequest, TurnResult, Usage
 from vagent.observability.measurement import SectionRecord, SummaryRecord, TurnRecord
 
 logger = structlog.stdlib.get_logger("vagent.turns")
@@ -109,6 +110,13 @@ class TurnService:
         # One process holds the sessions (in-memory store), so a set is enough to keep two
         # turns of one session from interleaving their appends.
         self._running: set[str] = set()
+        # Records waiting for usage that arrives after the reply (see _record_late).
+        self._pending: set[asyncio.Future[None]] = set()
+
+    async def aclose(self) -> None:
+        """Let records still waiting for late usage finish (each wait is bounded)."""
+        if self._pending:
+            await asyncio.gather(*self._pending, return_exceptions=True)
 
     async def handle(self, request: TurnRequest, page: PageContext | None = None) -> TurnResult:
         site = self._sites.get(request.site_id)
@@ -195,7 +203,14 @@ class TurnService:
         )
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)
-        self._record(_completed(record, response, result, _ms_since(started)))
+        completed = _completed(record, response, result, _ms_since(started))
+        if response.usage is None and response.late_usage is not None:
+            # The visitor has the reply now; the record follows when the usage arrives.
+            task = asyncio.ensure_future(self._record_late(completed, response.late_usage))
+            self._pending.add(task)
+            task.add_done_callback(self._pending.discard)
+        else:
+            self._record(completed)
         logger.info(
             "turn completed",
             route=result.model.route,
@@ -207,6 +222,20 @@ class TurnService:
             output_tokens=result.usage.output_tokens if result.usage else None,
         )
         return result
+
+    async def _record_late(self, record: TurnRecord, late_usage: Awaitable[Usage | None]) -> None:
+        usage = await late_usage
+        if usage is None:
+            update: dict[str, object] = {"usage_missing_reason": "not reported after the reply"}
+        else:
+            update = {
+                "usage_source": "provider_late",
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+                "cost_usd": self._profile.pricing.cost_usd(usage),
+            }
+        self._record(record.model_copy(update=update))
 
     def _sections(
         self, site: Site, session: Session, request: TurnRequest, page: PageContext | None
@@ -276,6 +305,8 @@ def _completed(
     return record.model_copy(
         update={
             "outcome": "ok",
+            "usage_source": "provider" if usage else "missing",
+            "usage_missing_reason": None if usage or response.late_usage else "not reported",
             "reported_model": response.reported_model,
             "finish_reason": response.finish_reason,
             "input_tokens": usage.input_tokens if usage else None,

@@ -1,6 +1,8 @@
 """The Live adapter against a local WebSocket server that speaks the Live message shapes."""
 
+import asyncio
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -49,7 +51,7 @@ async def live_server(handler: Handler) -> AsyncIterator[tuple[str, list[dict[st
         yield f"ws://127.0.0.1:{port}", seen
 
 
-def make_model(url: str, grace: float = 1.0) -> GeminiLiveTextModel:
+def make_model(url: str, usage_wait: float = 1.0) -> GeminiLiveTextModel:
     return GeminiLiveTextModel(
         route="provider-g",
         model_id="live-a",
@@ -57,7 +59,7 @@ def make_model(url: str, grace: float = 1.0) -> GeminiLiveTextModel:
         api_key="test-key",
         max_output_tokens=300,
         timeout_s=5,
-        usage_grace_s=grace,
+        usage_wait_s=usage_wait,
     )
 
 
@@ -69,10 +71,13 @@ async def test_reply_is_the_transcript_with_usage_and_timing() -> None:
     async with live_server(handler) as (url, seen):
         response = await make_model(url).generate("system prompt", MESSAGES)
 
+        assert response.late_usage is not None
+        usage = await response.late_usage
+
     assert response.text == "التاني سعره 480 جنيه."
     assert response.reported_model == "live-a"
-    assert response.usage is not None
-    assert (response.usage.input_tokens, response.usage.output_tokens) == (120, 50)
+    assert usage is not None
+    assert (usage.input_tokens, usage.output_tokens) == (120, 50)
     assert response.timing.ttft_ms is not None and response.timing.connect_ms is not None
     [sent] = seen
     assert sent["key"] == "test-key"
@@ -84,15 +89,36 @@ async def test_reply_is_the_transcript_with_usage_and_timing() -> None:
 
 
 @pytest.mark.anyio
-async def test_a_reply_without_usage_returns_after_the_grace_period() -> None:
+@pytest.mark.parametrize("usage_after_s", [0.3, None])
+async def test_the_reply_returns_at_generation_complete_not_at_late_usage(
+    usage_after_s: float | None,
+) -> None:
+    """Live sends usage with turnComplete, seconds after the reply: the reply never waits."""
+
     async def handler(session: ServerConnection, *_: Any) -> None:
         await reply(session, "أهلاً", usage=False)
+        if usage_after_s is not None:
+            await asyncio.sleep(usage_after_s)
+            meta = {"promptTokenCount": 90, "responseTokenCount": 30}
+            await session.send(
+                json.dumps({"serverContent": {"turnComplete": True}, "usageMetadata": meta})
+            )
         await session.wait_closed()
 
     async with live_server(handler) as (url, _):
-        response = await make_model(url, grace=0.1).generate("system", MESSAGES)
+        started = time.perf_counter()
+        response = await make_model(url, usage_wait=0.6).generate("system", MESSAGES)
+        replied_s = time.perf_counter() - started
+        assert response.late_usage is not None
+        usage = await response.late_usage
+        waited_s = time.perf_counter() - started
 
     assert response.text == "أهلاً" and response.usage is None
+    assert replied_s < 0.25
+    if usage_after_s is None:
+        assert usage is None and waited_s >= 0.6  # bounded by the wait, then given up
+    else:
+        assert usage is not None and usage.input_tokens == 90
 
 
 @pytest.mark.anyio

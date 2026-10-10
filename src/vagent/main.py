@@ -43,6 +43,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         finally:
             # Stop advertising readiness before anything is released.
             app.state.ready = False
+            await app.state.turn_service.aclose()
             await text_model.aclose()
             if summary_model:
                 await summary_model.aclose()
