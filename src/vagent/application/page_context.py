@@ -1,0 +1,141 @@
+"""Compact page context: the visitor's screen as a few lines of model-readable text.
+
+The browser sends a PageState (ids, positions, filters, a short trail of recent actions).
+The renderer turns it into text the model can resolve "the second one", "the green one" or
+"the cheaper one" from, at a measured token cost:
+
+- visible products are enriched from the catalog (name, price, colours, stock), so the
+  browser's own names and prices never reach the model as facts; an id the catalog does
+  not know keeps its shown name, marked as unverified;
+- at most `max_items` visible products are listed (screen order);
+- nothing else from the page is sent: no DOM, HTML, descriptions or full product data.
+  Full facts come from `get_product`.
+
+Formats (`page.format`), measured in P3 (docs/EVALUATION.md):
+- lines_v1: one line per visible product with id, short name, price, colours, stock.
+- lines_min: positions, ids and names only.
+- json_v1: the PageState as JSON, unenriched (the naive baseline).
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from vagent.application.context import estimate_tokens
+from vagent.application.services.catalog import CatalogService
+from vagent.domain.page import PageState, VisibleItem
+
+PageFormat = Literal["lines_v1", "lines_min", "json_v1"]
+NAME_CHARS = 40
+
+
+@dataclass(frozen=True)
+class PagePolicy:
+    format: PageFormat
+    max_items: int
+
+
+DEFAULT_PAGE_POLICY = PagePolicy(format="lines_v1", max_items=8)
+
+
+@dataclass(frozen=True)
+class RenderedPage:
+    text: str
+    format: PageFormat
+    tokens: int
+    visible_ids: list[str]  # the ids listed, in screen order
+    bytes: int
+
+
+def render_page(
+    page: PageState, catalog: CatalogService | None, fmt: PageFormat, max_items: int
+) -> RenderedPage:
+    visible = sorted(page.visible, key=lambda item: item.position)[:max_items]
+    if fmt == "json_v1":
+        text = page.model_copy(update={"visible": visible}).model_dump_json(exclude_defaults=True)
+    else:
+        text = "\n".join(_lines(page, visible, catalog, rich=fmt == "lines_v1"))
+    return RenderedPage(
+        text=text,
+        format=fmt,
+        tokens=estimate_tokens(text),
+        visible_ids=[item.id for item in visible],
+        bytes=len(text.encode()),
+    )
+
+
+def _lines(
+    page: PageState, visible: list[VisibleItem], catalog: CatalogService | None, *, rich: bool
+) -> list[str]:
+    lines = [f"view: {page.view} {page.route}"]
+    listing = []
+    if page.category:
+        listing.append(f"category {page.category}")
+    if page.query:
+        listing.append(f'search "{page.query}"')
+    filters = _filters(page)
+    if filters:
+        listing.append("filters " + ", ".join(filters))
+    if page.sort:
+        listing.append(f"sort {page.sort}")
+    if page.total is not None:
+        listing.append(f"{page.total} results")
+    if listing:
+        lines.append(" · ".join(listing))
+    if visible:
+        more = len(page.visible) - len(visible)
+        suffix = f" (+{more} more below)" if more > 0 else ""
+        lines.append(f"visible products, screen order{suffix}:")
+        lines += [_item_line(item, catalog, rich) for item in visible]
+    if page.product:
+        lines.append("product page open: " + _product_line(page, catalog))
+    if page.highlighted:
+        lines.append("highlighted: " + ", ".join(page.highlighted))
+    if page.cart_count is not None:
+        lines.append(f"cart: {page.cart_count} items")
+    if page.recent:
+        lines.append("recent: " + " → ".join(page.recent))
+    return lines
+
+
+def _filters(page: PageState) -> list[str]:
+    f = page.filters
+    out = [f"brand={'|'.join(f.brand)}"] if f.brand else []
+    if f.color:
+        out.append(f"color={'|'.join(f.color)}")
+    if f.min_price is not None:
+        out.append(f"min_price={f.min_price:g}")
+    if f.max_price is not None:
+        out.append(f"max_price={f.max_price:g}")
+    if f.in_stock:
+        out.append("in_stock")
+    if f.on_sale:
+        out.append("on_sale")
+    return out
+
+
+def _item_line(item: VisibleItem, catalog: CatalogService | None, rich: bool) -> str:
+    product = catalog.find(item.id) if catalog else None
+    if product is None or catalog is None:
+        shown = (item.name or "?")[:NAME_CHARS]
+        return f"{item.position}. {item.id} {shown} (not in catalog)"
+    line = f"{item.position}. {item.id} {product.name.en[:NAME_CHARS]}"
+    if not rich:
+        return line
+    parts = [f"{product.price:g} SAR"]
+    if product.on_sale:
+        parts[0] += f" (was {product.regular_price:g})"
+    if product.colors:
+        parts.append("/".join(catalog.color_name(c) for c in product.colors[:4]))
+    if not product.in_stock:
+        parts.append("out of stock")
+    return line + " | " + " | ".join(parts)
+
+
+def _product_line(page: PageState, catalog: CatalogService | None) -> str:
+    assert page.product is not None
+    product = catalog.find(page.product.id) if catalog else None
+    name = product.name.en[:NAME_CHARS] if product else "(not in catalog)"
+    line = f"{page.product.id} {name}"
+    if page.product.selected:
+        line += " | selected " + ", ".join(f"{k}={v}" for k, v in page.product.selected.items())
+    return line

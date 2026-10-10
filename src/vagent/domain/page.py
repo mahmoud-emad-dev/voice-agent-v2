@@ -1,0 +1,68 @@
+"""PageState: what the visitor is meaningfully seeing on the site, as the widget reports it.
+
+The widget builds it from the host page's bridge and sends it with a turn when it changed.
+It comes from the browser, so it is untrusted description: ids and positions say what is on
+screen, but names, prices and stock in it are never facts the agent may rely on (the
+catalog is). Every field is bounded so a hostile page cannot grow the context.
+
+Product ids are the store's SKUs, the same in the browser, the catalog and the tools.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+PageView = Literal[
+    "home", "listing", "search", "product", "compare", "cart", "policy", "faq", "other"
+]
+# A SKU, e.g. "NB-PH-001".
+ProductId = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")]
+ShortText = Annotated[str, Field(max_length=80)]
+
+
+class VisibleItem(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    position: int = Field(ge=1, le=200)  # screen order: "the second one" is position 2
+    id: ProductId
+    name: str | None = Field(default=None, max_length=120)  # as shown; used only for unknown ids
+
+
+class PageFilters(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    brand: list[ShortText] = Field(default=[], max_length=10)
+    color: list[ShortText] = Field(default=[], max_length=10)
+    min_price: float | None = Field(default=None, ge=0)
+    max_price: float | None = Field(default=None, ge=0)
+    in_stock: bool = False
+    on_sale: bool = False
+
+
+class OpenProduct(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: ProductId
+    # Chosen options, e.g. {"storage": "256"}.
+    selected: dict[ShortText, ShortText] = Field(default={}, max_length=4)
+
+
+class PageState(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    v: Literal[1] = 1
+    view: PageView
+    route: str = Field(max_length=200)
+    lang: Literal["ar", "en"] = "ar"
+    category: str | None = Field(default=None, max_length=60)
+    query: str | None = Field(default=None, max_length=120)
+    filters: PageFilters = PageFilters()
+    sort: str | None = Field(default=None, max_length=30)
+    total: int | None = Field(default=None, ge=0)  # products matching the listing
+    visible: list[VisibleItem] = Field(default=[], max_length=60)
+    product: OpenProduct | None = None
+    highlighted: list[ProductId] = Field(default=[], max_length=8)
+    cart_count: int | None = Field(default=None, ge=0)
+    # The last few things the visitor did on the page, already compressed by the widget
+    # ("category smartphones", "sort price_asc", "opened NB-PH-001").
+    recent: list[ShortText] = Field(default=[], max_length=6)
