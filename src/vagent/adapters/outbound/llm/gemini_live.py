@@ -20,6 +20,11 @@ setup (model, system instruction) -> the bounded history and the user message as
   the server waits for playback time. The reply is returned at `generationComplete`; the
   socket stays open in the background for at most `usage_wait_s` to collect the usage
   (`ModelResponse.late_usage`), so the visitor never waits for billing data.
+- Tools are declared in the setup with `behavior: BLOCKING`, so the model waits for the
+  result and answers in the same turn (probed on 3.8 and 4 Live: the call comes ~0.3 s
+  after the message). A `toolCall` message is answered with `toolResponse` on the same
+  socket. The tool set cannot change mid-session, so past the round limit the handler's
+  limit replies are the only brake.
 - Errors arrive as WebSocket close codes: 1007 invalid request, 1008 policy or auth,
   1011 internal error or quota ("exceeded your current quota").
 """
@@ -27,7 +32,7 @@ setup (model, system instruction) -> the bounded history and the user message as
 import asyncio
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -40,6 +45,8 @@ from vagent.application.ports import (
     ModelErrorKind,
     ModelResponse,
     TextSink,
+    ToolCall,
+    ToolDeclaration,
     ToolHandler,
 )
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
@@ -76,8 +83,6 @@ class GeminiLiveTextModel:
         tools: ToolHandler | None = None,
         on_text: TextSink | None = None,
     ) -> ModelResponse:
-        if tools is not None:
-            raise ModelError("rejected", "tool calling is not wired for this adapter yet")
         model_id = self.info.model_id
         started = time.perf_counter()
         session: ClientConnection | None = None
@@ -89,10 +94,12 @@ class GeminiLiveTextModel:
                     open_timeout=self._timeout_s,
                     max_size=None,  # audio frames can exceed the 1 MiB default
                 )
-                await self._open(session, model_id, system)
+                await self._open(session, model_id, system, tools)
                 connected = time.perf_counter()
                 await session.send(json.dumps(_client_content(messages), ensure_ascii=False))
-                response = await self._read_reply(session, model_id, started, connected, on_text)
+                response = await self._read_reply(
+                    session, model_id, started, connected, tools, on_text
+                )
         except TimeoutError as error:
             await _close(session)
             raise ModelError("timeout", f"no complete answer in {self._timeout_s}s") from error
@@ -120,8 +127,10 @@ class GeminiLiveTextModel:
         late = asyncio.ensure_future(self._late_usage(session))
         return replace(response, late_usage=late)
 
-    async def _open(self, session: ClientConnection, model_id: str, system: str) -> None:
-        setup = {
+    async def _open(
+        self, session: ClientConnection, model_id: str, system: str, tools: ToolHandler | None
+    ) -> None:
+        setup: dict[str, Any] = {
             "model": f"models/{model_id}",
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
@@ -130,6 +139,8 @@ class GeminiLiveTextModel:
             "systemInstruction": {"parts": [{"text": system}]},
             "outputAudioTranscription": {},
         }
+        if tools is not None:
+            setup["tools"] = [{"functionDeclarations": [_function(d) for d in tools.declarations]}]
         await session.send(json.dumps({"setup": setup}, ensure_ascii=False))
         if "setupComplete" not in _decode(await session.recv()):
             raise ModelError("malformed", "the session did not confirm the setup")
@@ -140,14 +151,37 @@ class GeminiLiveTextModel:
         model_id: str,
         started: float,
         connected: float,
+        tools: ToolHandler | None,
         on_text: TextSink | None,
     ) -> ModelResponse:
         """Read until the reply is complete; usage is kept only if it came with it."""
         parts: list[str] = []
         first: float | None = None
         usage: dict[str, Any] | None = None
+        rounds = 0
+        waiting = False  # tool results sent, the answer not started yet
         while True:
             message = _decode(await session.recv())
+            if "toolCall" in message:
+                if tools is None:
+                    raise ModelError("malformed", "tool call in a session without tools")
+                calls = [
+                    ToolCall(
+                        c.get("id") or f"call_{rounds}_{i}", c.get("name", ""), c.get("args") or {}
+                    )
+                    for i, c in enumerate(message["toolCall"].get("functionCalls") or [])
+                ]
+                replies = await tools(calls)
+                rounds, waiting = rounds + 1, True
+                responses = [
+                    {"id": r.call_id, "name": r.name, "response": dict(r.content)} for r in replies
+                ]
+                await session.send(
+                    json.dumps(
+                        {"toolResponse": {"functionResponses": responses}}, ensure_ascii=False
+                    )
+                )
+                continue
             content = message.get("serverContent") or {}
             text = (content.get("outputTranscription") or {}).get("text")
             if text:
@@ -155,8 +189,14 @@ class GeminiLiveTextModel:
                 parts.append(text)
                 if on_text:
                     on_text(text)
+                waiting = False
             usage = message.get("usageMetadata") or usage
-            if any(content.get(k) for k in ("generationComplete", "interrupted", "turnComplete")):
+            done = any(
+                content.get(k) for k in ("generationComplete", "interrupted", "turnComplete")
+            )
+            # A turn can close right after a call (non-blocking behaviour); the answer
+            # then comes in a new generation, so keep reading.
+            if done and not waiting:
                 break
         complete = time.perf_counter()
 
@@ -174,6 +214,7 @@ class GeminiLiveTextModel:
             ),
             reported_model=model_id,
             finish_reason="stop",
+            model_calls=rounds + 1,
         )
 
     async def _late_usage(self, session: ClientConnection) -> Usage | None:
@@ -195,6 +236,30 @@ class GeminiLiveTextModel:
 async def _close(session: ClientConnection | None) -> None:
     if session is not None:
         await session.close()
+
+
+def _function(declaration: ToolDeclaration) -> dict[str, Any]:
+    # BLOCKING: the model waits for our response and answers in the same turn. Without
+    # it (non-blocking default) the turn ends at the call and a second generation follows.
+    return {
+        "name": declaration.name,
+        "description": declaration.description,
+        "parameters": _gemini_schema(declaration.parameters),
+        "behavior": "BLOCKING",
+    }
+
+
+def _gemini_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """JSON Schema types in the API's upper-case enum (OBJECT, STRING...), recursively."""
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "type":
+            out[key] = str(value).upper()
+        elif key == "properties":
+            out[key] = {name: _gemini_schema(prop) for name, prop in value.items()}
+        else:
+            out[key] = value
+    return out
 
 
 def _client_content(messages: Sequence[Message]) -> dict[str, Any]:

@@ -10,8 +10,9 @@ from typing import Any
 import pytest
 from websockets.asyncio.server import ServerConnection, serve
 
+from tests.test_openai_chat import StubTools
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
-from vagent.application.ports import ModelError
+from vagent.application.ports import ModelError, ToolCall
 from vagent.domain.turns import Message
 
 Handler = Callable[[ServerConnection, dict[str, Any], dict[str, Any]], Awaitable[None]]
@@ -142,3 +143,31 @@ async def test_close_codes_become_typed_errors_without_a_retry(
 
     assert error.value.kind == kind
     assert len(seen) == 1  # no hidden retry
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("turn_closes_at_call", [False, True])
+async def test_tool_calls_are_answered_on_the_same_socket(turn_closes_at_call: bool) -> None:
+    """BLOCKING keeps one turn; a turn that closes at the call (non-blocking) still works."""
+    responses: list[dict[str, Any]] = []
+
+    async def handler(session: ServerConnection, *_: Any) -> None:
+        call = {"id": "fc_1", "name": "get_cart", "args": {}}
+        await session.send(json.dumps({"toolCall": {"functionCalls": [call]}}))
+        if turn_closes_at_call:
+            await session.send(json.dumps({"serverContent": {"turnComplete": True}}))
+        responses.append(json.loads(await session.recv())["toolResponse"])
+        await reply(session, "Two items.")
+
+    tools = StubTools()
+    async with live_server(handler) as (url, seen):
+        response = await make_model(url).generate("sys", MESSAGES, tools=tools)
+
+    assert response.text == "Two items." and response.model_calls == 2
+    assert tools.seen == [[ToolCall("fc_1", "get_cart", {})]]
+    assert responses == [
+        {"functionResponses": [{"id": "fc_1", "name": "get_cart", "response": {"count": 2}}]}
+    ]
+    (declaration,) = seen[0]["setup"]["tools"][0]["functionDeclarations"]
+    assert declaration["behavior"] == "BLOCKING"
+    assert declaration["parameters"] == {"type": "OBJECT", "properties": {}}
