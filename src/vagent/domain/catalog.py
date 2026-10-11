@@ -133,3 +133,6 @@ class PolicyBook(BaseModel):
 
     schema_: Literal[1] = Field(alias="schema")
     policies: list[Policy]
+
+    def get(self, policy_id: str) -> Policy | None:
+        return next((p for p in self.policies if p.id == policy_id), None)

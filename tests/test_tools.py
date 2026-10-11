@@ -1,0 +1,233 @@
+"""ToolRunner and the shop tools: each failure layer gets its own status, never a crash."""
+
+import asyncio
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from pydantic import BaseModel
+
+from vagent.application.ports import ToolCall
+from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
+from vagent.application.tools.shop import SHOP_TOOLS, SearchProductsArgs, site_vocab
+from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
+from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
+from vagent.domain.cart import Cart, CartLine
+from vagent.domain.catalog import PolicyBook
+from vagent.domain.sessions import Session
+
+CATALOG = load_catalogs(load_sites())["demo-electronics"]
+POLICIES = PolicyBook.model_validate_json(
+    (FIXTURE_DIR / "demo-electronics" / "policies.json").read_text(encoding="utf-8")
+)
+VOCAB = site_vocab(CATALOG, POLICIES)
+pytestmark = pytest.mark.anyio
+
+
+def session(cart: Cart | None = None) -> Session:
+    return Session(
+        session_id="s" * 16,
+        site_id="demo-electronics",
+        created_at=datetime.now(UTC),
+        cart=cart or Cart(),
+    )
+
+
+def tools(
+    registry: ToolRegistry = SHOP_TOOLS, *, max_rounds: int = 3, catalog: bool = True, **kw: Any
+) -> TurnTools:
+    ctx = ToolContext(
+        site_id="demo-electronics",
+        session=kw.get("sess") or session(),
+        lang="en",
+        catalog=CATALOG if catalog else None,
+        policies=POLICIES if catalog else None,
+    )
+    return ToolRunner(registry, max_rounds=max_rounds).for_turn(ctx, VOCAB)
+
+
+async def call(
+    t: TurnTools, name: str, args: dict[str, Any] | str, cid: str = "c1"
+) -> dict[str, Any]:
+    (reply,) = await t([ToolCall(cid, name, args)])
+    return dict(reply.content)
+
+
+def test_declarations_are_flat_with_site_enums() -> None:
+    decls = {d.name: d.parameters for d in tools().declarations}
+    search = decls["search_products"]
+
+    assert set(decls) == {"search_products", "get_product", "get_policy", "get_cart"}
+    assert "required" not in search  # every search field is optional
+    assert "laptops" in search["properties"]["category"]["enum"]
+    assert search["properties"]["sort"]["enum"][:2] == ["featured", "price_asc"]
+    assert search["properties"]["limit"] == {
+        "type": "integer", "description": "Products to return.", "minimum": 1, "maximum": 10
+    }  # fmt: skip
+    assert decls["get_policy"]["required"] == ["topic"]
+    assert "anyOf" not in str(decls) and "title" not in str(decls)
+
+
+def test_without_catalog_only_catalog_free_tools_are_offered() -> None:
+    assert [d.name for d in tools(catalog=False).declarations] == ["get_cart"]
+
+
+async def test_search_returns_compact_products_and_the_filters_applied() -> None:
+    t = tools()
+    content = await call(
+        t,
+        "search_products",
+        {"category": "smartphones", "brand": "Samsung", "max_price": 2500, "sort": "price_asc"},
+    )
+
+    assert content["applied"] == {
+        "category": "smartphones", "brand": "samsung", "max_price": 2500, "sort": "price_asc"
+    }  # fmt: skip
+    prices = [p["price"] for p in content["products"]]
+    assert prices == sorted(prices) and all(p <= 2500 for p in prices)
+    assert set(content["products"][0]) <= {"id", "name", "price", "was", "colors", "key", "stock"}
+    assert t.executions[0].status == "ok"
+    assert t.executions[0].args == {
+        "category": "smartphones",
+        "brand": "Samsung",
+        "max_price": 2500.0,
+        "sort": "price_asc",
+        "limit": 5,
+    }
+
+
+async def test_nulls_for_optional_fields_mean_not_given() -> None:
+    content = await call(
+        tools(), "search_products", {"query": "earbuds", "brand": None, "sort": None}
+    )
+    assert content["total"] > 0
+
+
+async def test_no_results_tell_the_model_not_to_invent() -> None:
+    content = await call(tools(), "search_products", {"category": "laptops", "max_price": 10})
+    assert content["total"] == 0 and "do not suggest" in content["note"]
+
+
+@pytest.mark.parametrize(
+    ("args", "wanted"),
+    [
+        ({"colour": "red"}, "colour: Extra inputs are not permitted"),
+        ({"sort": "cheapest"}, "sort: Input should be"),
+        ({"limit": "many"}, "limit: Input should be a valid integer"),
+        ("{not json", "arguments are not valid JSON"),
+    ],
+)
+async def test_structural_errors_are_invalid_args(args: dict[str, Any] | str, wanted: str) -> None:
+    t = tools()
+    content = await call(t, "search_products", args)
+
+    assert content["error"] == "invalid_arguments" and wanted in content["hint"]
+    assert t.executions[0].status == "invalid_args" and t.executions[0].args is None
+
+
+async def test_missing_required_argument() -> None:
+    content = await call(tools(), "get_product", {})
+    assert "product_id: Field required" in content["hint"]
+
+
+async def test_service_refusals_carry_a_hint() -> None:
+    t = tools()
+    brand = await call(t, "search_products", {"brand": "Lenovo"}, "c1")
+    product = await call(t, "get_product", {"product_id": "NB-XX-999"}, "c2")
+
+    assert brand["error"] == "unknown_brand" and "Samsung" in brand["hint"]
+    assert product["error"] == "unknown_product"
+    assert [e.status for e in t.executions] == ["rejected", "not_found"]
+
+
+async def test_unknown_tool() -> None:
+    t = tools()
+    content = await call(t, "delete_everything", {})
+    assert content["error"] == "unknown_tool" and t.executions[0].status == "unknown_tool"
+
+
+async def test_a_tool_the_site_cannot_serve_is_unknown_to_its_model() -> None:
+    content = await call(tools(catalog=False), "search_products", {})
+    assert content["error"] == "unknown_tool"
+
+
+async def test_get_product_gives_full_facts() -> None:
+    content = await call(tools(), "get_product", {"product_id": "nb-ph-001"})
+    assert (
+        content["id"] == "NB-PH-001" and content["price"] == 4699 and content["price_max"] == 6199
+    )
+    assert (
+        content["options"] == {"storage": ["256", "512", "1024"]}
+        and content["warranty_months"] == 24
+    )
+
+
+async def test_get_policy_and_cart() -> None:
+    line = CartLine(
+        product_id="NB-PH-001", sku="NB-PH-001-256", name="Galaxy", quantity=2, unit_price=10
+    )
+    t = tools(sess=session(Cart(lines=(line,))))
+    policy = await call(t, "get_policy", {"topic": "shipping"}, "c1")
+    unknown = await call(t, "get_policy", {"topic": "jobs"}, "c2")
+    cart = await call(t, "get_cart", {}, "c3")
+
+    assert "299" in policy["summary"] and policy["sections"]
+    assert unknown["error"] == "unknown_topic"
+    assert cart == {
+        "items": [{"product_id": "NB-PH-001", "name": "Galaxy", "quantity": 2, "unit_price": 10.0}],
+        "count": 2,
+        "subtotal": 20.0,
+    }
+
+
+async def test_duplicate_calls_return_the_earlier_result_without_running_again() -> None:
+    t = tools()
+    first = await call(t, "search_products", {"query": "earbuds"}, "c1")
+    same_args = await call(t, "search_products", {"query": "earbuds"}, "c2")
+    same_id = await call(t, "search_products", {"query": "laptop"}, "c1")
+
+    assert same_args["products"] == first["products"] and "note" in same_args
+    assert same_id["products"] == first["products"]  # a provider re-sending call c1
+    assert [e.status for e in t.executions] == ["ok", "duplicate", "duplicate"]
+
+
+class _NoArgs(BaseModel):
+    pass
+
+
+def _spec(handler: Any, timeout_s: float = 2.0) -> ToolRegistry:
+    return ToolRegistry(
+        (ToolSpec("t", "test", _NoArgs, "read", "catalog", handler, timeout_s=timeout_s),)
+    )
+
+
+async def test_timeouts_and_crashes_are_contained() -> None:
+    async def slow(args: _NoArgs, ctx: ToolContext) -> ToolOutput:
+        await asyncio.sleep(1)
+        raise AssertionError
+
+    async def broken(args: _NoArgs, ctx: ToolContext) -> ToolOutput:
+        raise RuntimeError("secret internal detail")
+
+    timed_out = await call(tools(_spec(slow, timeout_s=0.01)), "t", {})
+    crashed = await call(tools(_spec(broken)), "t", {})
+
+    assert timed_out["error"] == "timeout"
+    assert crashed == {"error": "internal_error", "hint": "the tool failed; do not retry"}
+
+
+async def test_round_limit_then_hard_stop() -> None:
+    t = tools(max_rounds=1)
+    await call(t, "get_cart", {}, "c1")
+    assert t.exhausted
+    limited = await call(t, "get_cart", {}, "c2")
+
+    assert limited["error"] == "tool_limit"
+    with pytest.raises(ToolLoopLimit):
+        await call(t, "get_cart", {}, "c3")
+
+
+def test_search_args_reject_unknown_fields_and_keep_defaults() -> None:
+    assert SearchProductsArgs().limit == 5
+    with pytest.raises(ValueError, match="Extra inputs"):
+        SearchProductsArgs.model_validate({"page": 2})

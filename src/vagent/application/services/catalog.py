@@ -19,12 +19,17 @@ from vagent.domain.catalog import Catalog, Product
 
 Sort = Literal["featured", "relevance", "price_asc", "price_desc", "rating", "newest"]
 CatalogErrorCode = Literal[
-    "unknown_category", "unknown_brand", "unknown_color", "unknown_product", "bad_price_range"
+    "unknown_category",
+    "unknown_brand",
+    "unknown_color",
+    "unknown_product",
+    "unknown_topic",  # a policy topic the shop has no policy for
+    "bad_price_range",
 ]
 
 
 class CatalogError(Exception):
-    """A request the catalog cannot answer as asked; `hint` says how to fix it."""
+    """A request the shop's data cannot answer as asked; `hint` says how to fix it."""
 
     def __init__(self, code: CatalogErrorCode, hint: str) -> None:
         super().__init__(f"{code}: {hint}")

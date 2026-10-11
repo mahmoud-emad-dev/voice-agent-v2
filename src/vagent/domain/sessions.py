@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.domain.cart import Cart
 from vagent.domain.page import PageState
 from vagent.domain.turns import Message
 
@@ -48,3 +49,5 @@ class Session(BaseModel):
     summary: SessionSummary | None = None
     # The last page state the widget sent: it sends a new one only when the page changed.
     page: PageState | None = None
+    # The fake shop cart of this visit (P3): changed only by confirmed effects.
+    cart: Cart = Cart()

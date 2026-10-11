@@ -1,0 +1,361 @@
+"""The shop's tools: argument models, model-facing descriptions, compact results, handlers.
+
+Descriptions are prompt text: they say when to use a tool, when not to, and what tricky
+arguments mean. They are versioned with the registry hash and tuned only from tool_v0
+failures (evals/tools).
+
+Results are small typed objects: enough to answer, cite and refer to the products returned,
+nothing the page or the database needs (no image paths, slugs, ranks or descriptions).
+"""
+
+from collections.abc import Sequence
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
+from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
+from vagent.domain.catalog import PolicyBook, Product
+
+Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
+
+
+class _Args(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+# ---- search_products ------------------------------------------------------------------
+
+
+class SearchProductsArgs(_Args):
+    query: str | None = Field(
+        default=None,
+        max_length=100,
+        description=(
+            "Other words about the product: type, model name or feature, e.g. "
+            '"noise cancelling", "iPhone 15", "mechanical keyboard". Leave out words '
+            "already given as category, brand, color, price or use."
+        ),
+    )
+    category: str | None = Field(default=None, json_schema_extra={"vocab": "category"})
+    brand: str | None = Field(default=None, max_length=40, description="One brand name.")
+    color: str | None = Field(default=None, max_length=30, description="One color, in English.")
+    min_price: float | None = Field(
+        default=None, ge=0, description="Lowest price in the shop currency (for 'over X')."
+    )
+    max_price: float | None = Field(
+        default=None, ge=0, description="Highest price in the shop currency (for 'under X')."
+    )
+    use: str | None = Field(
+        default=None,
+        json_schema_extra={"vocab": "use"},
+        description="An intended use or style the visitor named (shop's own labels).",
+    )
+    in_stock: bool | None = Field(default=None, description="true only if they ask for it.")
+    sort: Sort | None = Field(
+        default=None,
+        description="Only when the visitor asks for an order (cheapest first, best rated...).",
+    )
+    limit: int = Field(default=5, ge=1, le=10, description="Products to return.")
+
+
+class ProductBrief(BaseModel):
+    """One product in a result list: what is needed to name, compare and refer to it."""
+
+    id: str
+    name: str
+    price: float
+    was: float | None = None  # regular price when on sale
+    colors: list[str] | None = None
+    key: str | None = None  # two short identifying specs
+    stock: Literal["out_of_stock", "backorder"] | None = None  # only when not in stock
+
+
+class SearchProductsResult(BaseModel):
+    applied: dict[str, str | float | bool]  # the filters and order actually used
+    total: int
+    products: list[ProductBrief]  # the first `limit`, in this order
+    note: str | None = None
+
+
+async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
+    catalog = _catalog(ctx)
+    outcome = catalog.search(
+        ProductQuery(
+            query=args.query,
+            category=args.category,
+            brand=args.brand,
+            color=args.color,
+            min_price=args.min_price,
+            max_price=args.max_price,
+            in_stock=args.in_stock,
+            tag=args.use,
+            sort=args.sort,
+            limit=args.limit,
+        )
+    )
+    q = outcome.query
+    applied = {
+        k: v
+        for k, v in {
+            "query": q.query,
+            "category": q.category,
+            "brand": q.brand,
+            "color": q.color,
+            "min_price": q.min_price,
+            "max_price": q.max_price,
+            "use": q.tag,
+            "in_stock": q.in_stock,
+            "sort": q.sort,
+        }.items()
+        if v is not None
+    }
+    note = None
+    if outcome.relaxed:
+        note = "no product matched every word of the query; these match all but one"
+    elif not outcome.total:
+        note = "nothing matches: say so; do not suggest products that were not returned"
+    return ToolOutput(
+        SearchProductsResult(
+            applied=applied,
+            total=outcome.total,
+            products=[_brief(p, catalog) for p in outcome.products],
+            note=note,
+        )
+    )
+
+
+def _brief(p: Product, catalog: CatalogService) -> ProductBrief:
+    return ProductBrief(
+        id=p.id,
+        name=p.name.en,
+        price=p.price,
+        was=p.regular_price if p.on_sale else None,
+        colors=[catalog.color_name(c) for c in p.colors[:4]] or None,
+        key=", ".join(p.key_specs[:2]) or None,
+        stock=_stock(p.stock_status),
+    )
+
+
+Unavailable = Literal["out_of_stock", "backorder"]
+_UNAVAILABLE: dict[str, Unavailable] = {"outofstock": "out_of_stock", "onbackorder": "backorder"}
+
+
+def _stock(status: str) -> Unavailable | None:
+    return _UNAVAILABLE.get(status)
+
+
+# ---- get_product ----------------------------------------------------------------------
+
+
+class GetProductArgs(_Args):
+    product_id: str = Field(
+        min_length=1,
+        max_length=40,
+        description="The product id from search results or the page context, e.g. NB-PH-001.",
+    )
+
+
+class VariantBrief(BaseModel):
+    options: dict[str, str]
+    price: float
+    stock: Literal["out_of_stock", "backorder"] | None = None
+
+
+class ProductDetails(BaseModel):
+    id: str
+    name: str
+    brand: str
+    category: str
+    price: float
+    price_max: float | None = None  # when variants differ in price
+    was: float | None = None
+    stock: Literal["in_stock", "out_of_stock", "backorder"]
+    colors: list[str] | None = None
+    options: dict[str, list[str]] | None = None
+    variants: list[VariantBrief] | None = None
+    summary: str
+    features: list[str]
+    specs: dict[str, str]
+    warranty_months: int
+    rating: float
+    rating_count: int
+
+
+async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
+    catalog = _catalog(ctx)
+    p = catalog.get(args.product_id)
+    return ToolOutput(
+        ProductDetails(
+            id=p.id,
+            name=p.name.en,
+            brand=catalog.brand_name(p.brand),
+            category=p.category,
+            price=p.price,
+            price_max=p.price_max if p.price_max != p.price else None,
+            was=p.regular_price if p.on_sale else None,
+            stock=_stock(p.stock_status) or "in_stock",
+            colors=[catalog.color_name(c) for c in p.colors] or None,
+            options=p.options or None,
+            variants=[
+                VariantBrief(options=v.options, price=v.price, stock=_stock(v.stock_status))
+                for v in p.variants[:12]
+            ]
+            or None,
+            summary=p.short.get(ctx.lang),
+            features=p.features[:6],
+            specs=p.specs,
+            warranty_months=p.warranty_months,
+            rating=p.rating,
+            rating_count=p.rating_count,
+        )
+    )
+
+
+# ---- get_policy -----------------------------------------------------------------------
+
+
+class GetPolicyArgs(_Args):
+    topic: str = Field(json_schema_extra={"vocab": "policy"}, max_length=40)
+
+
+class PolicyResult(BaseModel):
+    topic: str
+    title: str
+    summary: str
+    sections: dict[str, str]  # heading -> text
+
+
+async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
+    assert ctx.policies is not None  # the runner checks `requires`
+    policy = ctx.policies.get(args.topic)
+    if policy is None:
+        topics = ", ".join(p.id for p in ctx.policies.policies)
+        raise CatalogError("unknown_topic", f"topics: {topics}")
+    lang = ctx.lang
+    return ToolOutput(
+        PolicyResult(
+            topic=policy.id,
+            title=policy.title.get(lang),
+            summary=policy.summary.get(lang),
+            sections={s.h.get(lang): s.p.get(lang) for s in policy.sections},
+        )
+    )
+
+
+# ---- get_cart -------------------------------------------------------------------------
+
+
+class GetCartArgs(_Args):
+    pass
+
+
+class CartLineBrief(BaseModel):
+    product_id: str
+    name: str
+    options: dict[str, str] | None = None
+    quantity: int
+    unit_price: float
+
+
+class CartResult(BaseModel):
+    items: list[CartLineBrief]
+    count: int
+    subtotal: float
+
+
+async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
+    cart = ctx.session.cart
+    return ToolOutput(
+        CartResult(
+            items=[
+                CartLineBrief(
+                    product_id=line.product_id,
+                    name=line.name,
+                    options=line.options or None,
+                    quantity=line.quantity,
+                    unit_price=line.unit_price,
+                )
+                for line in cart.lines
+            ],
+            count=cart.count,
+            subtotal=cart.subtotal,
+        )
+    )
+
+
+def _catalog(ctx: ToolContext) -> CatalogService:
+    assert ctx.catalog is not None  # the runner checks `requires`
+    return ctx.catalog
+
+
+SHOP_TOOLS = ToolRegistry(
+    (
+        ToolSpec(
+            name="search_products",
+            description=(
+                "Find products in this shop's catalog: discovering, filtering, comparing or "
+                "ranking them by what the visitor asks for (type, brand, color, price range, "
+                "use, order). Returns matching products with ids and prices. Set only the "
+                "fields the visitor actually gave; leave the rest out. Do not use it when "
+                "the product is already identified (by id on the page or in an earlier "
+                "result) and only its details are needed: use get_product."
+            ),
+            args=SearchProductsArgs,
+            authority="read",
+            group="catalog",
+            handler=search_products,
+            requires=frozenset({"catalog"}),
+        ),
+        ToolSpec(
+            name="get_product",
+            description=(
+                "Full facts about one product the visitor means: price per variant, stock, "
+                "colors, options, specs, features, warranty. Use the id from the page "
+                'context or an earlier result ("the second one" is the second visible '
+                "product). Do not use it to search."
+            ),
+            args=GetProductArgs,
+            authority="read",
+            group="catalog",
+            handler=get_product,
+            requires=frozenset({"catalog"}),
+        ),
+        ToolSpec(
+            name="get_policy",
+            description=(
+                "The shop's own policy on one topic: delivery and fees, returns, warranty, "
+                "payment methods, orders, privacy. Use it before stating any policy fact."
+            ),
+            args=GetPolicyArgs,
+            authority="read",
+            group="policy",
+            handler=get_policy,
+            requires=frozenset({"policies"}),
+        ),
+        ToolSpec(
+            name="get_cart",
+            description=(
+                "What is in the visitor's cart now (items, quantities, subtotal). Use it "
+                "when they ask about their cart."
+            ),
+            args=GetCartArgs,
+            authority="read",
+            group="cart",
+            handler=get_cart,
+        ),
+    )
+)
+
+
+def site_vocab(
+    catalog: CatalogService | None, policies: PolicyBook | None
+) -> dict[str, Sequence[str]]:
+    """The site's own values for enum arguments (categories, uses, policy topics)."""
+    vocab: dict[str, Sequence[str]] = {}
+    if catalog:
+        vocab["category"] = catalog.category_slugs()
+        vocab["use"] = sorted({t for p in catalog.catalog.products for t in p.fixture_tags})
+    if policies:
+        vocab["policy"] = [p.id for p in policies.policies]
+    return vocab
