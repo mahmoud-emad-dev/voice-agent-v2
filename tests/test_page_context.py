@@ -2,8 +2,12 @@ import pytest
 from pydantic import ValidationError
 
 from tests.test_catalog import service
+from tests.test_turn_service import make_service
+from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.page_context import render_page
 from vagent.domain.page import PageState
+from vagent.domain.turns import TurnRequest
+from vagent.observability.measurement import TurnRecord
 
 LISTING = PageState(
     view="listing",
@@ -61,3 +65,23 @@ def test_formats_trade_detail_for_tokens() -> None:
 def test_page_state_from_the_browser_is_bounded(bad: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         PageState.model_validate(bad)
+
+
+@pytest.mark.anyio
+async def test_the_page_is_sent_once_and_reused_from_the_session() -> None:
+    model, records = FakeTextModel(), list[TurnRecord]()
+    turns = make_service(model, records)
+
+    first = await turns.handle(
+        TurnRequest(site_id="demo-electronics", message="التاني بكم؟", page=LISTING)
+    )
+    await turns.handle(
+        TurnRequest(site_id="demo-electronics", session_id=first.session_id, message="والأول؟")
+    )
+
+    sent = [call[1][-1].content for call in model.calls]
+    assert all("<page_context>" in text and "NB-PH-004 Google Pixel 8" in text for text in sent)
+    assert [r.page_source for r in records] == ["request", "session"]
+    assert records[0].page_ids == ["NB-PH-002", "NB-PH-004", "NB-ZZ-999"]
+    assert records[0].page_tokens == records[1].page_tokens
+    assert records[0].page_format == "lines_v1"

@@ -21,7 +21,7 @@ from vagent.application.turn_service import (
     TurnService,
     UnknownSite,
 )
-from vagent.bootstrap import load_sites
+from vagent.bootstrap import load_catalogs, load_sites
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.turns import Message, TurnRequest, Usage
 from vagent.observability.measurement import TurnRecord
@@ -33,6 +33,7 @@ BUDGET = ContextBudget(
 )
 POLICY = SummaryPolicy(max_messages=10, trigger_tokens=1200, keep_recent_messages=6)
 PRICING = Pricing(input_per_m=0.15, output_per_m=0.60)
+CATALOGS = load_catalogs(load_sites())
 
 
 def profile(model: FakeTextModel, context_window: int = 32768) -> ModelProfile:
@@ -84,6 +85,7 @@ def make_service(
         sessions=store,
         summarizer=summarizer,
         record=records.append,
+        catalogs=CATALOGS,
     )
 
 

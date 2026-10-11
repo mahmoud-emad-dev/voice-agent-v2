@@ -26,6 +26,12 @@ from vagent.application.context import (
     assemble,
 )
 from vagent.application.model_profiles import ModelProfile
+from vagent.application.page_context import (
+    DEFAULT_PAGE_POLICY,
+    PagePolicy,
+    RenderedPage,
+    render_page,
+)
 from vagent.application.ports import (
     ModelError,
     ModelResponse,
@@ -34,6 +40,7 @@ from vagent.application.ports import (
     UnknownSession,
 )
 from vagent.application.prompts import PromptRegistry
+from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
@@ -78,7 +85,10 @@ class SessionBusy(Exception):
 
 @dataclass(frozen=True)
 class PageContext:
-    """Text from the page the visitor is on. Always untrusted data; no request field yet."""
+    """Text from the page the visitor is on, always untrusted data.
+
+    Normally rendered from the request's PageState; evaluations can pass page text directly.
+    """
 
     text: str
     source: str
@@ -96,6 +106,8 @@ class TurnService:
         sessions: SessionStore,
         summarizer: Summarizer,
         record: Callable[[TurnRecord], None],
+        catalogs: Mapping[str, CatalogService] | None = None,
+        page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -107,6 +119,8 @@ class TurnService:
         self._sessions = sessions
         self._summarizer = summarizer
         self._record = record
+        self._catalogs = catalogs or {}
+        self._page_policy = page_policy
         # One process holds the sessions (in-memory store), so a set is enough to keep two
         # turns of one session from interleaving their appends.
         self._running: set[str] = set()
@@ -154,6 +168,11 @@ class TurnService:
     ) -> TurnResult:
         started = time.perf_counter()
         stored_messages = len(session.messages)
+        rendered, page_source = None, "none"
+        if page is None:
+            page, rendered, page_source = await self._page(site, session, request)
+        else:
+            page_source = "text"
         session, summary = await self._summarizer.compress(session)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
@@ -179,6 +198,7 @@ class TurnService:
             message_chars=len(request.message),
             summary=SummaryRecord(**asdict(summary)) if summary else None,
             **_context_fields(context),
+            **_page_fields(page_source, rendered),
         )
 
         try:
@@ -222,6 +242,24 @@ class TurnService:
             output_tokens=result.usage.output_tokens if result.usage else None,
         )
         return result
+
+    async def _page(
+        self, site: Site, session: Session, request: TurnRequest
+    ) -> tuple[PageContext | None, RenderedPage | None, str]:
+        """The visitor's page: sent with this turn, or the last one the session holds."""
+        state, source = request.page, "request"
+        if state is not None:
+            await self._sessions.set_page(session.session_id, state)
+        else:
+            state, source = session.page, "session"
+        if state is None:
+            return None, None, "none"
+        policy = self._page_policy
+        rendered = render_page(
+            state, self._catalogs.get(site.site_id), policy.format, policy.max_items
+        )
+        text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
+        return text, rendered, source
 
     async def _record_late(self, record: TurnRecord, late_usage: Awaitable[Usage | None]) -> None:
         usage = await late_usage
@@ -295,6 +333,19 @@ def _context_fields(context: AssembledContext) -> dict[str, object]:
         "session_tokens": context.tokens_by_stability["per_session"],
         "turn_tokens": context.tokens_by_stability["per_turn"],
         "sections": [SectionRecord(**asdict(section)) for section in context.sections],
+    }
+
+
+def _page_fields(source: str, rendered: RenderedPage | None) -> dict[str, object]:
+    if rendered is None:
+        return {"page_source": source}
+    return {
+        "page_source": source,
+        "page_format": rendered.format,
+        "page_tokens": rendered.tokens,
+        "page_bytes": rendered.bytes,
+        "page_items": len(rendered.visible_ids),
+        "page_ids": rendered.visible_ids,
     }
 
 

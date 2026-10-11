@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.domain.page import PageState
+
 Role = Literal["user", "assistant"]
 
 MAX_MESSAGE_CHARS = 2000
@@ -32,6 +34,9 @@ class TurnRequest(BaseModel):
     # Absent on the first turn: the server creates the session and returns its id.
     session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    # What the visitor sees, when it changed since the last turn; otherwise the session's
+    # last page state is used. Untrusted description (see domain/page.py).
+    page: PageState | None = None
 
 
 class Usage(BaseModel):

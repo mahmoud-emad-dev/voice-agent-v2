@@ -89,6 +89,14 @@ class ContextSettings(BaseModel):
     page_budget_tokens: int = Field(default=600, gt=0)
 
 
+class PageSettings(BaseModel):
+    """How the visitor's page state is shown to the model (application/page_context.py)."""
+
+    format: Literal["lines_v1", "lines_min", "json_v1"] = "lines_v1"
+    # Visible products listed, in screen order; the rest are counted, not listed.
+    max_items: int = Field(default=8, ge=0, le=30)
+
+
 class SessionSettings(BaseModel):
     """Server-held conversations (in memory) and when older messages become a summary.
 
@@ -121,6 +129,7 @@ class Settings(BaseSettings):
     turns: TurnSettings = TurnSettings()
     context: ContextSettings = ContextSettings()
     sessions: SessionSettings = SessionSettings()
+    page: PageSettings = PageSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

@@ -76,7 +76,8 @@ class TurnRecord(BaseModel):
     Schema 2 (P2) adds the session and the context composition: the policy that built it,
     each section with its source, trust and estimated tokens, the estimate method (so the
     estimate can be compared with the tokens the provider reports) and any summary made.
-    Schema 3 (P3) says where the usage came from: with the reply (`provider`), after it
+    Schema 3 (P3) adds the page context (source, format, size, visible ids) and says where
+    the usage came from: with the reply (`provider`), after it
     (`provider_late`, written once it arrived) or not at all (`missing`, with the reason).
     """
 
@@ -110,6 +111,14 @@ class TurnRecord(BaseModel):
     turn_tokens: int
     sections: list[SectionRecord]
     summary: SummaryRecord | None = None
+    # The visitor's page: sent with the turn (request), reused from the session, given as
+    # evaluation text, or none; its rendered size and the product ids listed.
+    page_source: Literal["request", "session", "text", "none"] = "none"
+    page_format: str | None = None
+    page_tokens: int | None = None
+    page_bytes: int | None = None
+    page_items: int | None = None
+    page_ids: list[str] = []
     outcome: Literal["ok", "error", "pending"] = "pending"
     error_kind: str | None = None
     finish_reason: str | None = None

@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Sequence
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
+from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
@@ -74,4 +75,8 @@ class SessionStore(Protocol):
 
         Raises UnknownSession.
         """
+        ...
+
+    async def set_page(self, session_id: str, page: PageState) -> None:
+        """Remember the visitor's latest page state. Raises UnknownSession."""
         ...

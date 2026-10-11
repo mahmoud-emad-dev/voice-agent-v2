@@ -13,6 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.domain.page import PageState
 from vagent.domain.turns import Message
 
 # Every turn becomes the same record, whatever channel it came from; voice transcripts get
@@ -45,3 +46,5 @@ class Session(BaseModel):
     # Messages not yet folded into the summary, oldest first.
     messages: tuple[SessionMessage, ...] = ()
     summary: SessionSummary | None = None
+    # The last page state the widget sent: it sends a new one only when the page changed.
+    page: PageState | None = None

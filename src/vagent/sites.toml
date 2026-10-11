@@ -29,3 +29,4 @@ capabilities = [
   "help the visitor narrow down what to look for in the shop",
 ]
 constraints = ["cannot see the catalog, prices, stock, orders or policies yet"]
+catalog = "demo-electronics"

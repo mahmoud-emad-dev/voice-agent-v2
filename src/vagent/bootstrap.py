@@ -13,11 +13,14 @@ from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
+from vagent.application.page_context import PagePolicy
 from vagent.application.ports import SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
 from vagent.application.turn_service import ContextPolicy, TurnService
 from vagent.config import ContextSettings, ModelSettings, Settings
+from vagent.domain.catalog import Catalog
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
 from vagent.observability.measurement import append_record
@@ -25,11 +28,25 @@ from vagent.observability.measurement import append_record
 PACKAGE_DIR = Path(__file__).parent
 PROMPT_DIR = PACKAGE_DIR / "prompts"
 SITES_FILE = PACKAGE_DIR / "sites.toml"
+FIXTURE_DIR = PACKAGE_DIR / "fixtures"
 
 
 def load_sites(path: Path = SITES_FILE) -> dict[str, Site]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     return {site_id: Site(site_id=site_id, **fields) for site_id, fields in data.items()}
+
+
+def load_catalogs(sites: dict[str, Site]) -> dict[str, CatalogService]:
+    """Each site's catalog service, for sites that have a catalog fixture."""
+    return {
+        site_id: CatalogService(
+            Catalog.model_validate_json(
+                (FIXTURE_DIR / site.catalog / "catalog.json").read_text(encoding="utf-8")
+            )
+        )
+        for site_id, site in sites.items()
+        if site.catalog
+    }
 
 
 def build_model(model: ModelSettings) -> TextModelPort:
@@ -131,9 +148,10 @@ def build_turn_service(
         ),
         sessions,
     )
+    sites = load_sites()
     return TurnService(
         model,
-        sites=load_sites(),
+        sites=sites,
         prompts=PromptRegistry(
             PROMPT_DIR, core=settings.turns.prompt_version, site=settings.turns.site_prompt_version
         ),
@@ -142,4 +160,6 @@ def build_turn_service(
         sessions=sessions,
         summarizer=summarizer,
         record=partial(append_record, settings.observability.turn_ledger_path),
+        catalogs=load_catalogs(sites),
+        page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
     )
