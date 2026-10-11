@@ -343,6 +343,7 @@ SHOP_TOOLS = ToolRegistry(
             authority="read",
             group="cart",
             handler=get_cart,
+            requires=frozenset({"catalog"}),  # no shop data, no cart
         ),
     )
 )

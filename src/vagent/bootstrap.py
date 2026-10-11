@@ -18,9 +18,11 @@ from vagent.application.ports import SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.runner import ToolRunner
+from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.turn_service import ContextPolicy, TurnService
 from vagent.config import ContextSettings, ModelSettings, Settings
-from vagent.domain.catalog import Catalog
+from vagent.domain.catalog import Catalog, PolicyBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
 from vagent.observability.measurement import append_record
@@ -47,6 +49,16 @@ def load_catalogs(sites: dict[str, Site]) -> dict[str, CatalogService]:
         for site_id, site in sites.items()
         if site.catalog
     }
+
+
+def load_policies(sites: dict[str, Site]) -> dict[str, PolicyBook]:
+    """Each site's policy book, for sites whose catalog fixture has one."""
+    books = {}
+    for site_id, site in sites.items():
+        path = FIXTURE_DIR / str(site.catalog) / "policies.json"
+        if site.catalog and path.exists():
+            books[site_id] = PolicyBook.model_validate_json(path.read_text(encoding="utf-8"))
+    return books
 
 
 def build_model(model: ModelSettings) -> TextModelPort:
@@ -100,6 +112,7 @@ def build_profile(info: ModelInfo, model: ModelSettings) -> ModelProfile:
         streaming=True,  # every adapter streams, so time to first token is always measured
         reasoning_effort=model.reasoning_effort,
         prompt_caching=model.prompt_caching,
+        tools=model.tools,
         pricing=Pricing(
             input_per_m=model.price_input_per_m,
             output_per_m=model.price_output_per_m,
@@ -161,5 +174,7 @@ def build_turn_service(
         summarizer=summarizer,
         record=partial(append_record, settings.observability.turn_ledger_path),
         catalogs=load_catalogs(sites),
+        policies=load_policies(sites),
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
+        tools=ToolRunner(SHOP_TOOLS, max_rounds=settings.tools.max_rounds),
     )

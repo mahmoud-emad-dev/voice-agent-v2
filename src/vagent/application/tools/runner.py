@@ -80,6 +80,9 @@ class TurnTools:
     declarations: Sequence[ToolDeclaration]
     executions: list[ToolExecution] = field(default_factory=list)
     rounds: int = 0
+    # perf_counter start and end of each round: when the model's calls arrived and when
+    # the replies were ready to go back.
+    spans: list[tuple[float, float]] = field(default_factory=list)
     _done: dict[str, dict[str, Any]] = field(default_factory=dict)  # call key -> reply
 
     @property
@@ -90,7 +93,10 @@ class TurnTools:
         self.rounds += 1
         if self.rounds > self.max_rounds + 1:
             raise ToolLoopLimit(f"tool calls after {self.max_rounds} rounds and a limit reply")
-        return [ToolReply(c.id, c.name, await self._one(c)) for c in calls]
+        started = time.perf_counter()
+        replies = [ToolReply(c.id, c.name, await self._one(c)) for c in calls]
+        self.spans.append((started, time.perf_counter()))
+        return replies
 
     async def _one(self, call: ToolCall) -> dict[str, Any]:
         started = time.perf_counter()

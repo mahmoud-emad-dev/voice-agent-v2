@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -11,9 +12,11 @@ from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, Pricing
-from vagent.application.ports import ModelError, ModelResponse, UnknownSession
+from vagent.application.ports import ModelError, ModelResponse, ToolCall, UnknownSession
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.runner import ToolRunner
+from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.turn_service import (
     ContextPolicy,
     PageContext,
@@ -21,7 +24,7 @@ from vagent.application.turn_service import (
     TurnService,
     UnknownSite,
 )
-from vagent.bootstrap import load_catalogs, load_sites
+from vagent.bootstrap import load_catalogs, load_policies, load_sites
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.turns import Message, TurnRequest, Usage
 from vagent.observability.measurement import TurnRecord
@@ -36,7 +39,7 @@ PRICING = Pricing(input_per_m=0.15, output_per_m=0.60)
 CATALOGS = load_catalogs(load_sites())
 
 
-def profile(model: FakeTextModel, context_window: int = 32768) -> ModelProfile:
+def profile(model: FakeTextModel, context_window: int = 32768, tools: bool = False) -> ModelProfile:
     return ModelProfile(
         route=model.info.route,
         protocol=model.info.protocol,
@@ -49,15 +52,16 @@ def profile(model: FakeTextModel, context_window: int = 32768) -> ModelProfile:
         reasoning_effort=None,
         prompt_caching="unknown",
         pricing=PRICING,
+        tools=tools,
     )
 
 
 class SlowModel(FakeTextModel):
     """Answers after other turns had a chance to run, to interleave sessions."""
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
+    async def generate(self, system: str, messages: Sequence[Message], **kw: Any) -> ModelResponse:
         await asyncio.sleep(0.01)
-        return await super().generate(system, messages)
+        return await super().generate(system, messages, **kw)
 
 
 def make_service(
@@ -70,6 +74,8 @@ def make_service(
     recent_max: int = 10,
     prompts: PromptRegistry = PROMPTS_REGISTRY,
     context_window: int = 32768,
+    tools: bool = False,
+    max_rounds: int = 3,
 ) -> TurnService:
     if store is None:
         store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
@@ -80,12 +86,14 @@ def make_service(
         model,
         sites=load_sites(),
         prompts=prompts,
-        profile=profile(model, context_window),
+        profile=profile(model, context_window, tools),
         context=ContextPolicy("ctx_v1", recent_max_messages=recent_max, budget=BUDGET),
         sessions=store,
         summarizer=summarizer,
         record=records.append,
         catalogs=CATALOGS,
+        policies=load_policies(load_sites()),
+        tools=ToolRunner(SHOP_TOOLS, max_rounds=max_rounds),
     )
 
 
@@ -367,8 +375,8 @@ class LateUsageModel(FakeTextModel):
         super().__init__()
         self._after = usage_after_s
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
-        response = await super().generate(system, messages)
+    async def generate(self, system: str, messages: Sequence[Message], **kw: Any) -> ModelResponse:
+        response = await super().generate(system, messages, **kw)
 
         async def late() -> Usage | None:
             await asyncio.sleep(self._after if self._after is not None else 0.2)
@@ -399,3 +407,58 @@ async def test_late_usage_never_holds_the_reply_and_the_record_says_why(
     else:
         assert record.usage_source == "provider_late" and record.input_tokens == 900
         assert record.cost_usd is not None and record.cost_usd > 0
+
+
+SEARCH = ToolCall("call-1", "search_products", {"category": "laptops", "sort": "price_asc"})
+
+
+@pytest.mark.anyio
+async def test_a_tool_turn_runs_the_tool_and_records_the_breakdown() -> None:
+    records: list[TurnRecord] = []
+    model = FakeTextModel(scripts=[[[SEARCH], "Cheapest laptop is ..."]])
+    service = make_service(model, records, tools=True)
+
+    result = await service.handle(
+        TurnRequest(site_id="demo-electronics", message="cheapest laptop?")
+    )
+
+    (replies,) = model.tool_replies
+    assert replies[0].content["applied"] == {"category": "laptops", "sort": "price_asc"}
+    assert result.reply == "Cheapest laptop is ..."
+    assert [(t.name, t.status) for t in result.tools] == [("search_products", "ok")]
+    (record,) = records
+    assert record.schema_version == 4 and record.tools_version and record.tool_schema_tokens
+    assert record.tool_rounds == 1 and record.model_calls == 2
+    (call,) = record.tool_calls
+    assert call.args == {"category": "laptops", "sort": "price_asc", "limit": 5}
+    assert call.status == "ok" and call.result_tokens > 0
+    assert record.tool_decision_ms is not None and record.tool_exec_ms is not None
+    assert record.model_resume_ms is not None
+
+
+@pytest.mark.anyio
+async def test_tools_are_offered_only_to_a_tool_profile_on_a_site_with_data() -> None:
+    records: list[TurnRecord] = []
+    no_profile = make_service(FakeTextModel(), records, tools=False)
+    no_data = make_service(FakeTextModel(), records, tools=True)
+
+    await no_profile.handle(TurnRequest(site_id="demo-electronics", message="hi"))
+    await no_data.handle(TurnRequest(site_id="demo-perfume", message="hi"))
+
+    assert records[0].tools_version is None and records[1].tools_version is None
+    assert records[1].tool_rounds == 0
+
+
+@pytest.mark.anyio
+async def test_a_model_that_never_stops_calling_tools_ends_the_turn() -> None:
+    records: list[TurnRecord] = []
+    cart = ToolCall("c", "get_cart", {})
+    model = FakeTextModel(scripts=[[[cart], [cart], [cart], "never"]])
+    service = make_service(model, records, tools=True, max_rounds=1)
+
+    with pytest.raises(ModelError, match="did not stop calling tools"):
+        await service.handle(TurnRequest(site_id="demo-electronics", message="cart?"))
+
+    (record,) = records
+    assert record.outcome == "error" and record.error_kind == "tool_loop"
+    assert [c.status for c in record.tool_calls] == ["ok", "loop_limit"]

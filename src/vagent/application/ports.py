@@ -7,7 +7,7 @@ ToolCall, ToolReply). The session store is in memory now and moves to a
 database later behind the same port.
 """
 
-from collections.abc import Awaitable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
@@ -37,6 +37,7 @@ class ModelResponse:
     timing: ModelTiming
     reported_model: str | None = None
     finish_reason: str | None = None
+    model_calls: int = 1  # provider requests this reply took (more with tool rounds)
     # Usage the provider sends only after the reply is complete (Live: after playback
     # time). The reply is not held for it: the caller awaits it after answering, and it
     # resolves to None if it does not come within the adapter's bound.
@@ -88,12 +89,27 @@ class ToolHandler(Protocol):
     async def __call__(self, calls: Sequence[ToolCall]) -> Sequence[ToolReply]: ...
 
 
+# Receives the visible reply text as it streams.
+TextSink = Callable[[str], None]
+
+
 class TextModelPort(Protocol):
     @property
     def info(self) -> ModelInfo: ...
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
-        """Generate one reply. Raises ModelError; never retries on its own."""
+    async def generate(
+        self,
+        system: str,
+        messages: Sequence[Message],
+        *,
+        tools: ToolHandler | None = None,
+        on_text: TextSink | None = None,
+    ) -> ModelResponse:
+        """Generate one reply, calling `tools` as often as the model asks for them.
+
+        `on_text` receives the visible reply as it streams. Raises ModelError and never
+        retries on its own; exceptions raised by `tools` propagate unchanged.
+        """
         ...
 
     async def aclose(self) -> None: ...

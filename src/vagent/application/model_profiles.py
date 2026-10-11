@@ -54,8 +54,8 @@ class ModelProfile:
     reasoning_effort: str | None
     prompt_caching: PromptCaching
     pricing: Pricing
-    # Capabilities later phases will use (tools in P3, schema-constrained output). No
-    # profile enables them yet, so nothing can depend on them by accident.
+    # The model is offered the site's tools (set per model in settings, once its adapter
+    # speaks the provider's tool protocol). Schema-constrained output is not used yet.
     tools: bool = False
     structured_output: bool = False
 

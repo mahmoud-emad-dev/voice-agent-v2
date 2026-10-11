@@ -59,6 +59,8 @@ class ModelSettings(BaseModel):
     # time). The reply never waits for it: usage is collected in the background for at
     # most this long and written to the turn record when it arrives.
     usage_wait_s: float = Field(default=12.0, ge=0)
+    # The model may call the site's tools (only once its adapter and evals support it).
+    tools: bool = False
     # Sent only when set, to providers that support it (e.g. "low", "none").
     reasoning_effort: str | None = None
     price_input_per_m: float = Field(default=0, ge=0)
@@ -97,6 +99,14 @@ class PageSettings(BaseModel):
     max_items: int = Field(default=8, ge=0, le=30)
 
 
+class ToolSettings(BaseModel):
+    """The model -> tool -> model loop (application/tools/runner.py)."""
+
+    # Tool rounds per turn; one round is every call the model makes at once. Past it the
+    # model is told to answer, and a further call ends the turn.
+    max_rounds: int = Field(default=3, ge=1, le=6)
+
+
 class SessionSettings(BaseModel):
     """Server-held conversations (in memory) and when older messages become a summary.
 
@@ -130,6 +140,7 @@ class Settings(BaseSettings):
     context: ContextSettings = ContextSettings()
     sessions: SessionSettings = SessionSettings()
     page: PageSettings = PageSettings()
+    tools: ToolSettings = ToolSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

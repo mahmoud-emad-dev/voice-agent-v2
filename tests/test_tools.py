@@ -68,8 +68,8 @@ def test_declarations_are_flat_with_site_enums() -> None:
     assert "anyOf" not in str(decls) and "title" not in str(decls)
 
 
-def test_without_catalog_only_catalog_free_tools_are_offered() -> None:
-    assert [d.name for d in tools(catalog=False).declarations] == ["get_cart"]
+def test_without_shop_data_no_tools_are_offered() -> None:
+    assert tools(catalog=False).declarations == []
 
 
 async def test_search_returns_compact_products_and_the_filters_applied() -> None:

@@ -27,7 +27,6 @@ from pydantic import BaseModel
 from vagent.application.ports import ToolDeclaration
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
-from vagent.domain.page import PageState
 from vagent.domain.sessions import Session
 
 Authority = Literal["read", "ui", "proposal"]
@@ -44,10 +43,6 @@ class ToolContext:
     lang: Literal["ar", "en"]  # the language for localized fields in results
     catalog: CatalogService | None = None
     policies: PolicyBook | None = None
-
-    @property
-    def page(self) -> PageState | None:
-        return self.session.page
 
     def has(self, data: SiteData) -> bool:
         return {"catalog": self.catalog, "policies": self.policies}[data] is not None

@@ -20,7 +20,13 @@ from typing import Any
 
 import httpx2
 
-from vagent.application.ports import ModelError, ModelErrorKind, ModelResponse
+from vagent.application.ports import (
+    ModelError,
+    ModelErrorKind,
+    ModelResponse,
+    TextSink,
+    ToolHandler,
+)
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
 _ERROR_DETAIL_CHARS = 300
@@ -69,7 +75,16 @@ class OpenAIChatModel:
             transport=transport,
         )
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
+    async def generate(
+        self,
+        system: str,
+        messages: Sequence[Message],
+        *,
+        tools: ToolHandler | None = None,
+        on_text: TextSink | None = None,
+    ) -> ModelResponse:
+        if tools is not None:
+            raise ModelError("rejected", "tool calling is not wired for this adapter yet")
         body = self._params | {
             "messages": [
                 {"role": "system", "content": system},
@@ -81,7 +96,7 @@ class OpenAIChatModel:
             # One deadline for the whole answer; per-read timeouts alone would let a
             # slowly dripping stream run far past it.
             async with asyncio.timeout(self._timeout_s):
-                return await self._stream(body, started)
+                return await self._stream(body, started, on_text)
         except TimeoutError as error:
             raise ModelError("timeout", f"no complete answer in {self._timeout_s}s") from error
         except httpx2.TimeoutException as error:
@@ -89,7 +104,9 @@ class OpenAIChatModel:
         except httpx2.TransportError as error:
             raise ModelError("unavailable", type(error).__name__) from error
 
-    async def _stream(self, body: dict[str, Any], started: float) -> ModelResponse:
+    async def _stream(
+        self, body: dict[str, Any], started: float, on_text: TextSink | None
+    ) -> ModelResponse:
         parts: list[str] = []
         first: float | None = None
         usage: dict[str, Any] | None = None
@@ -117,6 +134,8 @@ class OpenAIChatModel:
                     if text:
                         first = first or time.perf_counter()
                         parts.append(text)
+                        if on_text:
+                            on_text(text)
 
         last = time.perf_counter()
         reply = "".join(parts).strip()

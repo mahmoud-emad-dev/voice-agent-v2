@@ -2,7 +2,8 @@
 
 request -> site -> session (created, or loaded by id) -> summary of older messages if due
 -> context sections (policy, site profile, summary, recent turns, page, user input)
--> assembled context -> model -> session append -> result, ledger record, log.
+-> assembled context -> model (with the site's tools: model -> ToolRunner -> model, bounded)
+-> session append -> result, ledger record, log.
 Cascade voice will call this service directly; realtime voice gets its own coordinator but
 shares the same domain contracts, context rules and measurement records.
 """
@@ -10,11 +11,13 @@ shares the same domain contracts, context rules and measurement records.
 import asyncio
 import hashlib
 import json
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from typing import Literal
 
 import structlog
 
@@ -24,6 +27,7 @@ from vagent.application.context import (
     ContextBudget,
     ContextSection,
     assemble,
+    estimate_tokens,
 )
 from vagent.application.model_profiles import ModelProfile
 from vagent.application.page_context import (
@@ -42,10 +46,19 @@ from vagent.application.ports import (
 from vagent.application.prompts import PromptRegistry
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer
+from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
+from vagent.application.tools.shop import site_vocab
+from vagent.application.tools.spec import ToolContext
+from vagent.domain.catalog import PolicyBook
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
-from vagent.domain.turns import TurnRequest, TurnResult, Usage
-from vagent.observability.measurement import SectionRecord, SummaryRecord, TurnRecord
+from vagent.domain.turns import ToolUse, TurnRequest, TurnResult, Usage
+from vagent.observability.measurement import (
+    SectionRecord,
+    SummaryRecord,
+    ToolCallRecord,
+    TurnRecord,
+)
 
 logger = structlog.stdlib.get_logger("vagent.turns")
 
@@ -107,7 +120,9 @@ class TurnService:
         summarizer: Summarizer,
         record: Callable[[TurnRecord], None],
         catalogs: Mapping[str, CatalogService] | None = None,
+        policies: Mapping[str, PolicyBook] | None = None,
         page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
+        tools: ToolRunner | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -120,7 +135,10 @@ class TurnService:
         self._summarizer = summarizer
         self._record = record
         self._catalogs = catalogs or {}
+        self._policies = policies or {}
         self._page_policy = page_policy
+        # Tools are offered only to a model whose profile says it can call them.
+        self._tools = tools if profile.tools else None
         # One process holds the sessions (in-memory store), so a set is enough to keep two
         # turns of one session from interleaving their appends.
         self._running: set[str] = set()
@@ -177,6 +195,7 @@ class TurnService:
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
         context = assemble(self._sections(site, session, request, page), self._context.budget)
+        tools = self._turn_tools(site, session, request)
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
@@ -199,18 +218,34 @@ class TurnService:
             summary=SummaryRecord(**asdict(summary)) if summary else None,
             **_context_fields(context),
             **_page_fields(page_source, rendered),
+            **self._tool_set_fields(site, tools),
         )
 
+        text_at: list[float] = []
+        model_started = time.perf_counter()
         try:
-            response = await self._model.generate(context.system, context.messages)
-        except ModelError as error:
+            response = await self._model.generate(
+                context.system,
+                context.messages,
+                tools=tools,
+                on_text=lambda _: text_at.append(time.perf_counter()),
+            )
+        except (ModelError, ToolLoopLimit) as error:
             # Failed calls are measured too: the error rate is a metric, not noise. The
             # session is left as it was, so the visitor can simply send the message again.
+            kind = error.kind if isinstance(error, ModelError) else "tool_loop"
             failed = record.model_copy(
-                update={"outcome": "error", "error_kind": error.kind, "turn_ms": _ms_since(started)}
+                update={
+                    "outcome": "error",
+                    "error_kind": kind,
+                    "turn_ms": _ms_since(started),
+                    **_tool_fields(tools, model_started, text_at),
+                }
             )
             self._record(failed)
-            logger.warning("turn failed", error_kind=error.kind, status=error.status)
+            logger.warning("turn failed", error_kind=kind)
+            if isinstance(error, ToolLoopLimit):
+                raise ModelError("malformed", "the model did not stop calling tools") from error
             raise
 
         now = datetime.now(UTC)
@@ -223,7 +258,11 @@ class TurnService:
         )
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)
-        completed = _completed(record, response, result, _ms_since(started))
+        if tools:
+            result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
+        completed = _completed(record, response, result, _ms_since(started)).model_copy(
+            update=_tool_fields(tools, model_started, text_at)
+        )
         if response.usage is None and response.late_usage is not None:
             # The visitor has the reply now; the record follows when the usage arrives.
             task = asyncio.ensure_future(self._record_late(completed, response.late_usage))
@@ -242,6 +281,30 @@ class TurnService:
             output_tokens=result.usage.output_tokens if result.usage else None,
         )
         return result
+
+    def _turn_tools(self, site: Site, session: Session, request: TurnRequest) -> TurnTools | None:
+        if self._tools is None:
+            return None
+        catalog, policies = self._catalogs.get(site.site_id), self._policies.get(site.site_id)
+        context = ToolContext(
+            site_id=site.site_id,
+            session=session,
+            lang=_language(request.message, site.primary_language),
+            catalog=catalog,
+            policies=policies,
+        )
+        tools = self._tools.for_turn(context, site_vocab(catalog, policies))
+        return tools if tools.declarations else None
+
+    def _tool_set_fields(self, site: Site, tools: TurnTools | None) -> dict[str, object]:
+        if tools is None or self._tools is None:
+            return {}
+        vocab = site_vocab(self._catalogs.get(site.site_id), self._policies.get(site.site_id))
+        schema = json.dumps([asdict(d) for d in tools.declarations], ensure_ascii=False)
+        return {
+            "tools_version": self._tools.registry.version(vocab),
+            "tool_schema_tokens": estimate_tokens(schema),
+        }
 
     async def _page(
         self, site: Site, session: Session, request: TurnRequest
@@ -349,6 +412,45 @@ def _page_fields(source: str, rendered: RenderedPage | None) -> dict[str, object
     }
 
 
+def _tool_fields(
+    tools: TurnTools | None, model_started: float, text_at: list[float]
+) -> dict[str, object]:
+    """Tool calls and the latency breakdown of a tool turn (see TurnRecord)."""
+    if tools is None or not tools.spans:
+        return {}
+    first_call, last_reply = tools.spans[0][0], tools.spans[-1][1]
+    resumed = next((t for t in text_at if t >= last_reply), None)
+    return {
+        "tool_rounds": tools.rounds,
+        "tool_calls": [
+            ToolCallRecord(
+                round=e.round,
+                call_id=e.call_id,
+                name=e.name,
+                status=e.status,
+                args=e.args,
+                error=e.error,
+                ms=e.ms,
+                result_tokens=e.result_tokens,
+            )
+            for e in tools.executions
+        ],
+        "tool_decision_ms": _ms(model_started, first_call),
+        "tool_exec_ms": round(sum(end - start for start, end in tools.spans) * 1000, 1),
+        "model_resume_ms": _ms(last_reply, resumed) if resumed else None,
+    }
+
+
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+
+def _language(message: str, default: Literal["ar", "en"]) -> Literal["ar", "en"]:
+    """The language of the visitor's message, for localized fields in tool results."""
+    if _ARABIC.search(message):
+        return "ar"
+    return "en" if re.search(r"[A-Za-z]", message) else default
+
+
 def _completed(
     record: TurnRecord, response: ModelResponse, result: TurnResult, turn_ms: float
 ) -> TurnRecord:
@@ -370,9 +472,14 @@ def _completed(
             "connect_ms": response.timing.connect_ms,
             "turn_ms": turn_ms,
             "reply_chars": len(response.text),
+            "model_calls": response.model_calls,
         }
     )
 
 
 def _ms_since(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 1)
+
+
+def _ms(start: float, end: float) -> float:
+    return round((end - start) * 1000, 1)

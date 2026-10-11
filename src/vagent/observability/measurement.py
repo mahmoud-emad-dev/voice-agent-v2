@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -70,6 +70,22 @@ class SummaryRecord(BaseModel):
     error_kind: str | None = None
 
 
+class ToolCallRecord(BaseModel):
+    """One tool call of a turn. Validated arguments are kept (they are short filter values
+    derived from the visitor's words); results are not, only their size."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    round: int
+    call_id: str
+    name: str
+    status: str
+    args: dict[str, Any] | None
+    error: str | None
+    ms: float
+    result_tokens: int
+
+
 class TurnRecord(BaseModel):
     """One line per text turn, successful or not. Counts, ids and timings only: no message text.
 
@@ -79,11 +95,15 @@ class TurnRecord(BaseModel):
     Schema 3 (P3) adds the page context (source, format, size, visible ids) and says where
     the usage came from: with the reply (`provider`), after it
     (`provider_late`, written once it arrived) or not at all (`missing`, with the reason).
+    Schema 4 (P3) adds tools: the tool set offered (version, schema tokens), every call,
+    and the latency breakdown of a tool turn (all in ms from the model call's start):
+    `tool_decision_ms` until the first calls arrived, `tool_exec_ms` spent running them,
+    `model_resume_ms` from the last results until the next visible text.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[3] = 3
+    schema_version: Literal[4] = 4
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str
@@ -119,6 +139,14 @@ class TurnRecord(BaseModel):
     page_bytes: int | None = None
     page_items: int | None = None
     page_ids: list[str] = []
+    tools_version: str | None = None  # None: no tools offered
+    tool_schema_tokens: int | None = None
+    tool_rounds: int = 0
+    tool_calls: list[ToolCallRecord] = []
+    tool_decision_ms: float | None = None
+    tool_exec_ms: float | None = None
+    model_resume_ms: float | None = None
+    model_calls: int | None = None
     outcome: Literal["ok", "error", "pending"] = "pending"
     error_kind: str | None = None
     finish_reason: str | None = None

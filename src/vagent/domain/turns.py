@@ -73,6 +73,13 @@ class ModelInfo(BaseModel):
     reported_model: str | None = None  # what the provider says answered (it may reroute)
 
 
+class ToolUse(BaseModel):
+    """A tool the turn used and how it ended (see application/tools/runner.py)."""
+
+    name: str
+    status: str
+
+
 class TurnResult(BaseModel):
     turn_id: str
     session_id: str
@@ -84,3 +91,4 @@ class TurnResult(BaseModel):
     usage: Usage | None
     cost_usd: float | None  # None when the provider reported no usage
     timing: ModelTiming
+    tools: list[ToolUse] = []

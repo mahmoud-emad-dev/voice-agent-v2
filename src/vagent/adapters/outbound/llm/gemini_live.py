@@ -35,7 +35,13 @@ from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from vagent.adapters.outbound.llm.openai_chat import error_kind_for_status
-from vagent.application.ports import ModelError, ModelErrorKind, ModelResponse
+from vagent.application.ports import (
+    ModelError,
+    ModelErrorKind,
+    ModelResponse,
+    TextSink,
+    ToolHandler,
+)
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
 
@@ -62,7 +68,16 @@ class GeminiLiveTextModel:
     async def aclose(self) -> None:
         return None  # a session per turn: nothing stays open between turns
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
+    async def generate(
+        self,
+        system: str,
+        messages: Sequence[Message],
+        *,
+        tools: ToolHandler | None = None,
+        on_text: TextSink | None = None,
+    ) -> ModelResponse:
+        if tools is not None:
+            raise ModelError("rejected", "tool calling is not wired for this adapter yet")
         model_id = self.info.model_id
         started = time.perf_counter()
         session: ClientConnection | None = None
@@ -77,7 +92,7 @@ class GeminiLiveTextModel:
                 await self._open(session, model_id, system)
                 connected = time.perf_counter()
                 await session.send(json.dumps(_client_content(messages), ensure_ascii=False))
-                response = await self._read_reply(session, model_id, started, connected)
+                response = await self._read_reply(session, model_id, started, connected, on_text)
         except TimeoutError as error:
             await _close(session)
             raise ModelError("timeout", f"no complete answer in {self._timeout_s}s") from error
@@ -120,7 +135,12 @@ class GeminiLiveTextModel:
             raise ModelError("malformed", "the session did not confirm the setup")
 
     async def _read_reply(
-        self, session: ClientConnection, model_id: str, started: float, connected: float
+        self,
+        session: ClientConnection,
+        model_id: str,
+        started: float,
+        connected: float,
+        on_text: TextSink | None,
     ) -> ModelResponse:
         """Read until the reply is complete; usage is kept only if it came with it."""
         parts: list[str] = []
@@ -133,6 +153,8 @@ class GeminiLiveTextModel:
             if text:
                 first = first or time.perf_counter()
                 parts.append(text)
+                if on_text:
+                    on_text(text)
             usage = message.get("usageMetadata") or usage
             if any(content.get(k) for k in ("generationComplete", "interrupted", "turnComplete")):
                 break
