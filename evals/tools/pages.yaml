@@ -1,0 +1,26 @@
+# Page states for tool_v0 cases: what the widget would report for the demo electronics store
+# (fixture products, positions in screen order). Untrusted browser data by contract; the
+# server renders it with catalog facts (application/page_context.py).
+phones:
+  {view: listing, route: /c/smartphones, lang: ar, category: smartphones, sort: featured, total: 10, cart_count: 0,
+   visible: [{position: 1, id: NB-PH-009}, {position: 2, id: NB-PH-001}, {position: 3, id: NB-PH-002},
+             {position: 4, id: NB-PH-007}, {position: 5, id: NB-PH-004}, {position: 6, id: NB-PH-006},
+             {position: 7, id: NB-PH-005}, {position: 8, id: NB-PH-008}],
+   recent: [category smartphones]}
+headphones:
+  {view: listing, route: /c/headphones, lang: en, category: headphones, sort: featured, total: 7,
+   visible: [{position: 1, id: NB-HP-001}, {position: 2, id: NB-HP-002}, {position: 3, id: NB-HP-004},
+             {position: 4, id: NB-HP-006}, {position: 5, id: NB-HP-007}, {position: 6, id: NB-HP-003}]}
+watches:
+  {view: listing, route: /c/smartwatches, lang: ar, category: smartwatches, total: 2,
+   visible: [{position: 1, id: NB-SW-002}, {position: 2, id: NB-SW-001}]}
+earbuds_highlighted:
+  {view: listing, route: /c/earbuds, lang: ar, category: earbuds, total: 13,
+   visible: [{position: 1, id: NB-EB-002}, {position: 2, id: NB-EB-001}, {position: 3, id: NB-EB-013},
+             {position: 4, id: NB-EB-007}],
+   highlighted: [NB-EB-001], recent: [category earbuds, agent highlighted NB-EB-001]}
+s23_page:
+  {view: product, route: /p/samsung-galaxy-s23-ultra, lang: ar, product: {id: NB-PH-001, selected: {storage: "256"}},
+   cart_count: 1, recent: [category smartphones, opened NB-PH-001]}
+home:
+  {view: home, route: /, lang: ar, cart_count: 0}

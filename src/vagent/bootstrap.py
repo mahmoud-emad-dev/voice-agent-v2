@@ -4,6 +4,7 @@ Switching the model is a settings change; nothing in the application layer chang
 """
 
 import tomllib
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -25,7 +26,7 @@ from vagent.config import ContextSettings, ModelSettings, Settings
 from vagent.domain.catalog import Catalog, PolicyBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
-from vagent.observability.measurement import append_record
+from vagent.observability.measurement import TurnRecord, append_record
 
 PACKAGE_DIR = Path(__file__).parent
 PROMPT_DIR = PACKAGE_DIR / "prompts"
@@ -142,8 +143,10 @@ def build_turn_service(
     *,
     summary_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
+    record: Callable[[TurnRecord], None] | None = None,
 ) -> TurnService:
-    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store."""
+    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store;
+    `record` (turn records) to appending to the configured turn ledger."""
     if sessions is None:
         sessions = InMemorySessionStore(
             idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
@@ -172,7 +175,7 @@ def build_turn_service(
         context=context_policy(settings.context),
         sessions=sessions,
         summarizer=summarizer,
-        record=partial(append_record, settings.observability.turn_ledger_path),
+        record=record or partial(append_record, settings.observability.turn_ledger_path),
         catalogs=load_catalogs(sites),
         policies=load_policies(sites),
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
