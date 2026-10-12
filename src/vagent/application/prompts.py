@@ -76,7 +76,12 @@ class PromptRegistry:
         parts = [self.core.sha, self.site.sha, overlay.sha if overlay else ""]
         return _sha("|".join(parts))
 
-    def render_site(self, site: Site) -> str:
+    def render_site(self, site: Site, *, tools: bool = False) -> str:
+        """The site profile; with `tools`, the capabilities and limits of a tool turn."""
+        capabilities = site.capabilities + (site.tool_capabilities if tools else [])
+        constraints = site.constraints
+        if tools and site.tool_constraints is not None:
+            constraints = site.tool_constraints
         dialect = ""
         if site.dialect:
             dialect = f" Most visitors write {_DIALECTS[site.dialect]} Arabic."
@@ -89,8 +94,8 @@ class PromptRegistry:
             primary_language={"ar": "Arabic", "en": "English"}[site.primary_language],
             dialect_line=dialect,
             tone=site.tone,
-            capabilities="; ".join(site.capabilities),
-            constraints="; ".join(site.constraints) or "none",
+            capabilities="; ".join(capabilities),
+            constraints="; ".join(constraints) or "none",
         ).strip()
 
 

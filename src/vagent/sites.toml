@@ -30,3 +30,9 @@ capabilities = [
 ]
 constraints = ["cannot see the catalog, prices, stock, orders or policies yet"]
 catalog = "demo-electronics"
+tool_capabilities = [
+  "find and compare the shop's products with their prices, stock, options and specs",
+  "answer from the shop's policies (delivery, returns, warranty, payment, orders)",
+  "tell the visitor what is in their cart",
+]
+tool_constraints = ["cannot place orders, take payment or change the cart"]

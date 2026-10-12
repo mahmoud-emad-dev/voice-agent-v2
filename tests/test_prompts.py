@@ -39,6 +39,17 @@ def test_every_site_profile_renders_completely() -> None:
         assert site.name in text and site.currency in text and "$" not in text
 
 
+def test_with_tools_the_site_profile_says_what_the_tools_can_do() -> None:
+    site = load_sites()["demo-electronics"]
+    prompts = registry()
+
+    without, with_tools = prompts.render_site(site), prompts.render_site(site, tools=True)
+
+    assert "cannot see the catalog" in without and "compare the shop's products" not in without
+    assert "cannot see the catalog" not in with_tools
+    assert "compare the shop's products" in with_tools and "cannot place orders" in with_tools
+
+
 def test_no_overlay_exists_by_default() -> None:
     prompts = registry()
 

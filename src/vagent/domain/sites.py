@@ -24,5 +24,9 @@ class Site(BaseModel):
     tone: str = Field(min_length=1, max_length=300)
     capabilities: list[str] = Field(min_length=1, max_length=10)
     constraints: list[str] = Field(default=[], max_length=10)
+    # When the model is offered the site's tools: what it can do in addition, and the
+    # constraints that replace `constraints` (None: the same constraints).
+    tool_capabilities: list[str] = Field(default=[], max_length=10)
+    tool_constraints: list[str] | None = Field(default=None, max_length=10)
     # The site's catalog fixture (fixtures/<name>); None: the agent has no shop data here.
     catalog: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$")

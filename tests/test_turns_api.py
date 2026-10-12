@@ -36,7 +36,7 @@ def test_a_conversation_over_http_keeps_its_history_on_the_server(tmp_path: Path
     assert first.status_code == second.status_code == 200
     result = second.json()
     assert result["reply"] == "[fake] والتاني؟" and result["session_id"] == session_id
-    assert result["recent_messages"] == 2 and result["prompt_version"] == "base_v2"
+    assert result["recent_messages"] == 2 and result["prompt_version"] == "base_v3"
     # The client sent only the new message; the server supplied the earlier turn.
     assert [m.content for m in model.calls[1][1]][:2] == [
         "عايز برفان رجالي",

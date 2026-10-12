@@ -194,8 +194,9 @@ class TurnService:
         session, summary = await self._summarizer.compress(session)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
-        context = assemble(self._sections(site, session, request, page), self._context.budget)
         tools = self._turn_tools(site, session, request)
+        sections = self._sections(site, session, request, page, tools=tools is not None)
+        context = assemble(sections, self._context.budget)
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
@@ -339,7 +340,13 @@ class TurnService:
         self._record(record.model_copy(update=update))
 
     def _sections(
-        self, site: Site, session: Session, request: TurnRequest, page: PageContext | None
+        self,
+        site: Site,
+        session: Session,
+        request: TurnRequest,
+        page: PageContext | None,
+        *,
+        tools: bool,
     ) -> list[ContextSection]:
         prompts, overlay, summary = self._prompts, self._overlay, session.summary
         sections = [ContextSection("system_policy", "core", prompts.core.source, prompts.core.text)]
@@ -349,7 +356,9 @@ class TurnService:
             )
         site_source = f"site:{site.site_id}|{prompts.site.source}"
         sections.append(
-            ContextSection("site_profile", "site", site_source, prompts.render_site(site))
+            ContextSection(
+                "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
+            )
         )
         if summary:
             sections.append(
