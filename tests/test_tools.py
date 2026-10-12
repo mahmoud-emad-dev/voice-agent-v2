@@ -231,3 +231,15 @@ def test_search_args_reject_unknown_fields_and_keep_defaults() -> None:
     assert SearchProductsArgs().limit == 5
     with pytest.raises(ValueError, match="Extra inputs"):
         SearchProductsArgs.model_validate({"page": 2})
+
+
+async def test_ok_calls_emit_verified_events_and_failures_none() -> None:
+    t = tools()
+    await call(t, "search_products", {"category": "smartwatches"}, "c1")
+    await call(t, "get_product", {"product_id": "NB-XX-1"}, "c2")
+    await call(t, "get_product", {"product_id": "NB-SW-001"}, "c3")
+
+    found, viewed = t.events
+    assert found.kind == "products_found" and found.total == 2
+    assert found.search.category == "smartwatches" and found.search.sort == "featured"
+    assert viewed.kind == "product_viewed" and viewed.product_id == "NB-SW-001"

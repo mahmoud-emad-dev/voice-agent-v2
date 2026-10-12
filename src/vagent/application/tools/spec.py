@@ -27,6 +27,7 @@ from pydantic import BaseModel
 from vagent.application.ports import ToolDeclaration
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
+from vagent.domain.events import DomainEvent
 from vagent.domain.sessions import Session
 
 Authority = Literal["read", "ui", "proposal"]
@@ -50,9 +51,11 @@ class ToolContext:
 
 @dataclass(frozen=True)
 class ToolOutput:
-    """A verified result: `result` is what the model reads (compact, typed)."""
+    """A verified result: `result` is what the model reads (compact, typed); `events` are
+    the facts it establishes, which drive the page (InteractionDispatcher)."""
 
     result: BaseModel
+    events: tuple[DomainEvent, ...] = ()
 
 
 Handler = Callable[[Any, ToolContext], Awaitable[ToolOutput]]

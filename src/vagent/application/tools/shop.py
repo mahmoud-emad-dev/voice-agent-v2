@@ -16,6 +16,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
+from vagent.domain.events import (
+    CartViewed,
+    PolicyViewed,
+    ProductsFound,
+    ProductViewed,
+    SearchFilters,
+)
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
 
@@ -115,13 +122,19 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         note = "no product matched every word of the query; these match all but one"
     elif not outcome.total:
         note = "nothing matches: say so; do not suggest products that were not returned"
+    found = ProductsFound(
+        search=SearchFilters.model_validate(applied),
+        product_ids=[p.id for p in outcome.products],
+        total=outcome.total,
+    )
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
             total=outcome.total,
             products=[_brief(p, catalog) for p in outcome.products],
             note=note,
-        )
+        ),
+        (found,),
     )
 
 
@@ -208,7 +221,8 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             warranty_months=p.warranty_months,
             rating=p.rating,
             rating_count=p.rating_count,
-        )
+        ),
+        (ProductViewed(product_id=p.id),),
     )
 
 
@@ -239,7 +253,8 @@ async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
             title=policy.title.get(lang),
             summary=policy.summary.get(lang),
             sections={s.h.get(lang): s.p.get(lang) for s in policy.sections},
-        )
+        ),
+        (PolicyViewed(topic=policy.id),),
     )
 
 
@@ -280,7 +295,8 @@ async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
             ],
             count=cart.count,
             subtotal=cart.subtotal,
-        )
+        ),
+        (CartViewed(count=cart.count),),
     )
 
 

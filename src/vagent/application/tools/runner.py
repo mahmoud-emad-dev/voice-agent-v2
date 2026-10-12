@@ -21,7 +21,7 @@ Statuses, kept apart so evaluation can count them separately:
 import asyncio
 import json
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -32,6 +32,7 @@ from vagent.application.context import estimate_tokens
 from vagent.application.ports import ToolCall, ToolDeclaration, ToolReply
 from vagent.application.services.catalog import CatalogError
 from vagent.application.tools.spec import SiteData, ToolContext, ToolRegistry
+from vagent.domain.events import DomainEvent
 
 logger = structlog.stdlib.get_logger("vagent.tools")
 
@@ -51,6 +52,9 @@ _SITE_DATA: tuple[SiteData, ...] = ("catalog", "policies")
 _MAX_ERRORS = 4  # validation errors shown to the model per call
 
 
+_Executed = tuple[ToolStatus, dict[str, Any] | None, dict[str, Any], tuple[DomainEvent, ...]]
+
+
 class ToolLoopLimit(Exception):
     """The model kept calling tools after it was told the limit was reached."""
 
@@ -68,6 +72,7 @@ class ToolExecution:
     ms: float
     result_tokens: int
     started: float  # perf_counter, for the turn's latency breakdown
+    events: tuple[DomainEvent, ...] = ()  # verified facts of an ok call
 
 
 @dataclass
@@ -83,6 +88,8 @@ class TurnTools:
     # perf_counter start and end of each round: when the model's calls arrived and when
     # the replies were ready to go back.
     spans: list[tuple[float, float]] = field(default_factory=list)
+    # Called with each call's events as soon as it ran (e.g. to update the page mid-turn).
+    on_events: list[Callable[[tuple[DomainEvent, ...]], object]] = field(default_factory=list)
     _done: dict[str, dict[str, Any]] = field(default_factory=dict)  # call key -> reply
 
     @property
@@ -100,7 +107,7 @@ class TurnTools:
 
     async def _one(self, call: ToolCall) -> dict[str, Any]:
         started = time.perf_counter()
-        status, args, content = await self._execute(call)
+        status, args, content, events = await self._execute(call)
         error = None if status == "ok" else str(content.get("hint") or content.get("error"))
         tokens = estimate_tokens(json.dumps(content, ensure_ascii=False))
         self.executions.append(
@@ -114,49 +121,54 @@ class TurnTools:
                 ms=round((time.perf_counter() - started) * 1000, 2),
                 result_tokens=tokens,
                 started=started,
+                events=events,
             )
         )
+        for listener in self.on_events:
+            listener(events)
         if status not in ("ok", "duplicate"):
             logger.info("tool call failed", tool=call.name, status=status, error=error)
         return content
 
-    async def _execute(
-        self, call: ToolCall
-    ) -> tuple[ToolStatus, dict[str, Any] | None, dict[str, Any]]:
+    @property
+    def events(self) -> list[DomainEvent]:
+        return [event for e in self.executions for event in e.events]
+
+    async def _execute(self, call: ToolCall) -> _Executed:
         if self.rounds > self.max_rounds:
             hint = "tool limit for this message reached: answer now with what you have"
-            return "loop_limit", None, _error("tool_limit", hint)
+            return "loop_limit", None, _error("tool_limit", hint), ()
         spec = self.registry.get(call.name)
         if spec is None or call.name not in {d.name for d in self.declarations}:
-            return "unknown_tool", None, _error("unknown_tool", "use only the tools offered")
+            return "unknown_tool", None, _error("unknown_tool", "use only the tools offered"), ()
         missing = [d for d in spec.requires if not self.context.has(d)]
         if missing:
-            return "unavailable", None, _error("unavailable", "this shop has no such data")
+            return "unavailable", None, _error("unavailable", "this shop has no such data"), ()
         try:
             raw = _arguments(call.arguments)
             args = spec.args.model_validate(raw)
         except (ValueError, ValidationError) as invalid:
-            return "invalid_args", None, _error("invalid_arguments", _describe(invalid))
+            return "invalid_args", None, _error("invalid_arguments", _describe(invalid)), ()
         validated = args.model_dump(exclude_none=True)
         key = f"{spec.name}:{json.dumps(validated, sort_keys=True, ensure_ascii=False)}"
         if call.id in self._done or key in self._done:
             earlier = self._done.get(call.id) or self._done[key]
             note = {"note": "same call as earlier in this message; this is its result"}
-            return "duplicate", validated, earlier | note
+            return "duplicate", validated, earlier | note, ()
         try:
             async with asyncio.timeout(spec.timeout_s):
                 output = await spec.handler(args, self.context)
         except TimeoutError:
-            return "timeout", validated, _error("timeout", "the shop did not answer in time")
+            return "timeout", validated, _error("timeout", "the shop did not answer in time"), ()
         except CatalogError as refused:
             status: ToolStatus = "not_found" if refused.code == "unknown_product" else "rejected"
-            return status, validated, _error(refused.code, refused.hint)
+            return status, validated, _error(refused.code, refused.hint), ()
         except Exception:
             logger.exception("tool handler failed", tool=spec.name)
-            return "error", validated, _error("internal_error", "the tool failed; do not retry")
+            return "error", validated, _error("internal_error", "the tool failed; do not retry"), ()
         content = output.result.model_dump(mode="json", exclude_none=True)
         self._done[call.id] = self._done[key] = content
-        return "ok", validated, content
+        return "ok", validated, content, output.events
 
 
 class ToolRunner:
