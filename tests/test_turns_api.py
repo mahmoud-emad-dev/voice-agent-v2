@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from vagent.adapters.outbound.llm.fake import FakeTextModel
-from vagent.application.ports import ModelErrorKind
+from vagent.application.ports import ModelErrorKind, ToolCall
 from vagent.config import Settings
 from vagent.main import create_app
 
@@ -120,3 +120,53 @@ def test_only_configured_browser_origins_may_call_the_api(
 
     granted = response.headers.get("access-control-allow-origin") == "http://localhost:8080"
     assert granted is allowed
+
+
+def sse_events(text: str) -> list[tuple[str, dict[str, Any]]]:
+    events = []
+    for block in text.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines())
+        events.append((fields["event"], json.loads(fields["data"])))
+    return events
+
+
+def test_a_streamed_tool_turn_sends_activity_page_commands_and_text_in_order(
+    tmp_path: Path,
+) -> None:
+    search = ToolCall("c1", "search_products", {"category": "smartwatches", "sort": "price_asc"})
+    model = FakeTextModel(scripts=[[[search], "Samsung Galaxy Watch (46 mm) is 718 SAR."]])
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "t.jsonl"},
+        model={"tools": True},
+    )
+    with TestClient(create_app(settings, model)) as client:
+        response = client.post(
+            "/api/v1/turns/stream", json={"site_id": "demo-electronics", "message": "cheapest?"}
+        )
+
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = sse_events(response.text)
+    kinds = [kind for kind, _ in events]
+    assert kinds[:4] == ["turn_started", "tool_started", "tool_finished", "ui_commands"]
+    assert kinds[-1] == "assistant_done"
+    ui = [data for kind, data in events if kind == "ui_commands"]
+    assert [(u["seq"], u["commands"][0]["type"]) for u in ui] == [
+        (0, "show_products"),
+        (1, "highlight_products"),
+    ]
+    # The highlight comes while the text streams, once the name has appeared.
+    first_text = kinds.index("assistant_text_delta")
+    assert first_text < kinds.index("ui_commands", 4) < len(kinds) - 1
+    done = events[-1][1]["result"]
+    assert done["reply"].startswith("Samsung") and len(done["ui"]) == 2
+
+
+def test_stream_errors_arrive_as_an_error_event(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        response = client.post("/api/v1/turns/stream", json={"site_id": "nope", "message": "hi"})
+
+    assert response.status_code == 200
+    assert sse_events(response.text) == [
+        ("error", {"type": "error", "code": "unknown_site", "retryable": False})
+    ]

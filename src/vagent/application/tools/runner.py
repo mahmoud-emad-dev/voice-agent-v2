@@ -88,8 +88,10 @@ class TurnTools:
     # perf_counter start and end of each round: when the model's calls arrived and when
     # the replies were ready to go back.
     spans: list[tuple[float, float]] = field(default_factory=list)
-    # Called with each call's events as soon as it ran (e.g. to update the page mid-turn).
-    on_events: list[Callable[[tuple[DomainEvent, ...]], object]] = field(default_factory=list)
+    # Observers: told when a call starts and when it has run (with its verified events), so
+    # the page and the visitor's screen can follow the turn while it is still running.
+    on_started: list[Callable[[ToolCall], object]] = field(default_factory=list)
+    on_finished: list[Callable[[ToolExecution], object]] = field(default_factory=list)
     _done: dict[str, dict[str, Any]] = field(default_factory=dict)  # call key -> reply
 
     @property
@@ -106,26 +108,27 @@ class TurnTools:
         return replies
 
     async def _one(self, call: ToolCall) -> dict[str, Any]:
+        for listener in self.on_started:
+            listener(call)
         started = time.perf_counter()
         status, args, content, events = await self._execute(call)
         error = None if status == "ok" else str(content.get("hint") or content.get("error"))
         tokens = estimate_tokens(json.dumps(content, ensure_ascii=False))
-        self.executions.append(
-            ToolExecution(
-                round=self.rounds,
-                call_id=call.id,
-                name=call.name,
-                status=status,
-                args=args,
-                error=error[:200] if error else None,
-                ms=round((time.perf_counter() - started) * 1000, 2),
-                result_tokens=tokens,
-                started=started,
-                events=events,
-            )
+        execution = ToolExecution(
+            round=self.rounds,
+            call_id=call.id,
+            name=call.name,
+            status=status,
+            args=args,
+            error=error[:200] if error else None,
+            ms=round((time.perf_counter() - started) * 1000, 2),
+            result_tokens=tokens,
+            started=started,
+            events=events,
         )
-        for listener in self.on_events:
-            listener(events)
+        self.executions.append(execution)
+        for observer in self.on_finished:
+            observer(execution)
         if status not in ("ok", "duplicate"):
             logger.info("tool call failed", tool=call.name, status=status, error=error)
         return content

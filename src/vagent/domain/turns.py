@@ -95,3 +95,63 @@ class TurnResult(BaseModel):
     tools: list[ToolUse] = []
     # Allow-listed page commands derived from this turn's verified events, in order.
     ui: list[UICommand] = []
+
+
+# ---- streamed turn events (SSE) -------------------------------------------------------
+# A turn can be followed while it runs: these are the events a client receives, in order.
+# Small and typed; the widget ignores event types it does not know and rejects unknown
+# UI command types.
+
+
+class _TurnEvent(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class TurnStarted(_TurnEvent):
+    type: Literal["turn_started"] = "turn_started"
+    turn_id: str
+    session_id: str
+
+
+class ToolStarted(_TurnEvent):
+    """A tool call began ("Searching..."). No arguments: the visitor sees activity only."""
+
+    type: Literal["tool_started"] = "tool_started"
+    name: str
+    call_id: str
+
+
+class ToolFinished(_TurnEvent):
+    type: Literal["tool_finished"] = "tool_finished"
+    name: str
+    call_id: str
+    status: str
+
+
+class UICommands(_TurnEvent):
+    """Page commands; `seq` numbers the first one (the next ones follow) for acks."""
+
+    type: Literal["ui_commands"] = "ui_commands"
+    seq: int
+    commands: list[UICommand]
+
+
+class TextDelta(_TurnEvent):
+    type: Literal["assistant_text_delta"] = "assistant_text_delta"
+    text: str
+
+
+class TurnDone(_TurnEvent):
+    type: Literal["assistant_done"] = "assistant_done"
+    result: TurnResult
+
+
+class TurnFailed(_TurnEvent):
+    type: Literal["error"] = "error"
+    code: str
+    retryable: bool
+
+
+TurnEvent = (
+    TurnStarted | ToolStarted | ToolFinished | UICommands | TextDelta | TurnDone | TurnFailed
+)

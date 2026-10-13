@@ -47,7 +47,7 @@ from vagent.application.ports import (
 from vagent.application.prompts import PromptRegistry
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer
-from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
+from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.catalog import PolicyBook
@@ -55,7 +55,19 @@ from vagent.domain.events import DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
-from vagent.domain.turns import ToolUse, TurnRequest, TurnResult, Usage
+from vagent.domain.turns import (
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+    ToolUse,
+    TurnDone,
+    TurnEvent,
+    TurnRequest,
+    TurnResult,
+    TurnStarted,
+    UICommands,
+    Usage,
+)
 from vagent.domain.ui_commands import (
     HighlightProducts,
     ShowProductPreview,
@@ -161,7 +173,15 @@ class TurnService:
         if self._pending:
             await asyncio.gather(*self._pending, return_exceptions=True)
 
-    async def handle(self, request: TurnRequest, page: PageContext | None = None) -> TurnResult:
+    async def handle(
+        self,
+        request: TurnRequest,
+        page: PageContext | None = None,
+        *,
+        emit: Callable[[TurnEvent], object] | None = None,
+    ) -> TurnResult:
+        """Run one turn. `emit`, if given, receives the turn's events as they happen
+        (tool activity, page commands, reply text), ending with TurnDone."""
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
@@ -174,7 +194,11 @@ class TurnService:
             with structlog.contextvars.bound_contextvars(
                 turn_id=turn_id, session_id=session.session_id
             ):
-                return await self._run(turn_id, site, session, request, page)
+                send = emit or _ignore
+                send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
+                result = await self._run(turn_id, site, session, request, page, send)
+                send(TurnDone(result=result))
+                return result
         finally:
             self._running.discard(session.session_id)
 
@@ -194,6 +218,7 @@ class TurnService:
         session: Session,
         request: TurnRequest,
         page: PageContext | None,
+        emit: Callable[[TurnEvent], object],
     ) -> TurnResult:
         started = time.perf_counter()
         stored_messages = len(session.messages)
@@ -235,13 +260,21 @@ class TurnService:
         )
 
         text_at: list[float] = []
+        streamed: list[str] = []
+
+        def on_text(delta: str) -> None:
+            text_at.append(time.perf_counter())
+            streamed.append(delta)
+            emit(TextDelta(text=delta))
+            if dispatcher:  # highlight a product as soon as the reply names it
+                _send_ui(emit, dispatcher, dispatcher.on_reply("".join(streamed)))
+
+        if tools:
+            _observe(tools, dispatcher, emit)
         model_started = time.perf_counter()
         try:
             response = await self._model.generate(
-                context.system,
-                context.messages,
-                tools=tools,
-                on_text=lambda _: text_at.append(time.perf_counter()),
+                context.system, context.messages, tools=tools, on_text=on_text
             )
         except (ModelError, ToolLoopLimit) as error:
             # Failed calls are measured too: the error rate is a metric, not noise. The
@@ -274,7 +307,7 @@ class TurnService:
         if tools:
             result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
         if dispatcher:
-            dispatcher.on_reply(response.text)
+            _send_ui(emit, dispatcher, dispatcher.on_reply(response.text))
             result.ui = list(dispatcher.commands)
         completed = _completed(record, response, result, _ms_since(started)).model_copy(
             update=_tool_fields(tools, model_started, text_at) | _ui_fields(tools, result)
@@ -319,9 +352,7 @@ class TurnService:
         catalog = self._catalogs.get(site.site_id)
         if tools is None or catalog is None:
             return None
-        dispatcher = InteractionDispatcher(catalog=catalog, currency=site.currency, page=page)
-        tools.on_events.append(dispatcher.on_events)
-        return dispatcher
+        return InteractionDispatcher(catalog=catalog, currency=site.currency, page=page)
 
     def _tool_set_fields(self, site: Site, tools: TurnTools | None) -> dict[str, object]:
         if tools is None or self._tools is None:
@@ -474,6 +505,36 @@ def _tool_fields(
         "tool_exec_ms": round(sum(end - start for start, end in tools.spans) * 1000, 1),
         "model_resume_ms": _ms(last_reply, resumed) if resumed else None,
     }
+
+
+def _ignore(event: TurnEvent) -> None:
+    return None
+
+
+def _observe(
+    tools: TurnTools,
+    dispatcher: InteractionDispatcher | None,
+    emit: Callable[[TurnEvent], object],
+) -> None:
+    """Stream tool activity, and the page commands each verified result gives."""
+    tools.on_started.append(lambda call: emit(ToolStarted(name=call.name, call_id=call.id)))
+
+    def finished(execution: ToolExecution) -> None:
+        emit(ToolFinished(name=execution.name, call_id=execution.call_id, status=execution.status))
+        if dispatcher:
+            _send_ui(emit, dispatcher, dispatcher.on_events(execution.events))
+
+    tools.on_finished.append(finished)
+
+
+def _send_ui(
+    emit: Callable[[TurnEvent], object],
+    dispatcher: InteractionDispatcher,
+    commands: list[UICommand],
+) -> None:
+    if commands:
+        seq = len(dispatcher.commands) - len(commands)
+        emit(UICommands(seq=seq, commands=commands))
 
 
 def _ui_fields(tools: TurnTools | None, result: TurnResult) -> dict[str, object]:
