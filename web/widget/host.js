@@ -1,0 +1,100 @@
+// The host page, as the widget sees it (docs/HOST-CONTRACT.md).
+//
+// A site that embeds the widget implements `window.AgentHost`; the widget only calls these
+// methods and never touches the host's DOM except to read element positions for its own
+// highlight. Sites built on the Nabd demo store expose `window.NabdPage` instead; the
+// adapter below maps it onto the same contract, so the widget has one code path.
+//
+// AgentHost {
+//   version: 1
+//   getPage(): Promise<PageState>            what the visitor sees (shape: server PageState)
+//   onChange(callback): void                 called after every page change
+//   showSearch(search): Promise<{ok, product_ids?: string[], error?}>
+//   locate(productId, {reveal}): Promise<Element|null>   the element to frame; never scrolls
+//   openProduct(productId): Promise<{ok}>
+//   openCart(): Promise<{ok}>
+//   mount?(element): void                    optional slot for the launcher
+// }
+
+const SORT_TO_SERVER = { "price-asc": "price_asc", "price-desc": "price_desc" };
+const SORT_TO_STORE = { price_asc: "price-asc", price_desc: "price-desc" };
+const VIEWS = new Set(["home", "listing", "search", "product", "compare", "cart", "policy", "faq"]);
+
+export function findHost() {
+  if (window.AgentHost?.version === 1) return window.AgentHost;
+  if (window.NabdPage) return nabdHost(window.NabdPage);
+  return null;
+}
+
+function nabdHost(nabd) {
+  return {
+    version: 1,
+    async getPage() {
+      return toPageState(nabd._last || (await nabd.getContext()));
+    },
+    onChange(callback) {
+      document.addEventListener("nabd:context", (e) => callback(toPageState(e.detail)));
+    },
+    async showSearch(search) {
+      const query = [search.query, search.use].filter(Boolean).join(" ") || undefined;
+      const result = await nabd.actions.applyFilters({
+        replace: true,
+        category: search.category ?? undefined,
+        q: query,
+        brand: search.brand ? [search.brand] : [],
+        color: search.color ? [search.color] : [],
+        min_price: search.min_price ?? undefined,
+        max_price: search.max_price ?? undefined,
+        in_stock: search.in_stock ?? undefined,
+        sort: SORT_TO_STORE[search.sort] ?? search.sort ?? undefined,
+      });
+      if (!result.ok) return { ok: false, error: result.error };
+      return { ok: true, product_ids: (result.visible || []).map((v) => v.sku) };
+    },
+    locate: (productId, options) => nabd.locate(productId, options),
+    openProduct: (productId) => nabd.actions.openProduct(productId),
+    openCart: () => nabd.actions.navigate("/cart"),
+    mount: nabd.mount ? (el) => nabd.mount(el) : undefined,
+  };
+}
+
+// The store's context -> the server's PageState (ids are SKUs; only bounded, useful fields).
+function toPageState(ctx) {
+  const f = ctx.filters || {};
+  const state = {
+    v: 1,
+    view: VIEWS.has(ctx.view) ? ctx.view : "other",
+    route: String(ctx.route || "/").slice(0, 200),
+    lang: ctx.lang === "en" ? "en" : "ar",
+    category: ctx.category || null,
+    query: ctx.query ? String(ctx.query).slice(0, 120) : null,
+    filters: {
+      brand: (f.brand || []).slice(0, 10),
+      color: (f.color || []).slice(0, 10),
+      min_price: f.min_price ?? null,
+      max_price: f.max_price ?? null,
+      in_stock: !!f.in_stock,
+      on_sale: !!f.on_sale,
+    },
+    sort: f.sort ? SORT_TO_SERVER[f.sort] || f.sort : null,
+    total: Number.isInteger(ctx.total) ? ctx.total : null,
+    visible: (ctx.visible || [])
+      .filter((v) => v.sku)
+      .slice(0, 60)
+      .map((v, i) => ({ position: v.position || i + 1, id: v.sku })),
+    product: ctx.product?.sku
+      ? { id: ctx.product.sku, selected: pickStrings(ctx.product.selected) }
+      : null,
+    cart_count: ctx.cart?.items_count ?? null,
+  };
+  if (state.view === "product") state.visible = []; // rails on a product page are not "the list"
+  return state;
+}
+
+function pickStrings(obj) {
+  const out = {};
+  for (const [k, v] of Object.entries(obj || {}).slice(0, 4)) {
+    if (v != null) out[String(k).slice(0, 80)] = String(v).slice(0, 80);
+  }
+  return out;
+}

@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from vagent import __version__
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
@@ -59,10 +60,13 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.http.cors_origins,
-            allow_methods=["POST"],
+            allow_methods=["GET", "POST"],
             allow_headers=["Content-Type", "X-Request-ID"],
             expose_headers=["X-Request-ID"],
         )
     app.add_middleware(RequestLoggingMiddleware)
     app.include_router(router)
+    widget_dir = settings.http.widget_dir
+    if widget_dir and widget_dir.is_dir():
+        app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
     return app

@@ -27,6 +27,9 @@ class HttpSettings(BaseModel):
     # Browser origins allowed to call the API (e.g. the chat client in development).
     # Empty means no cross-origin access.
     cors_origins: list[str] = []
+    # The embeddable widget's files, served at /widget/ when the folder exists (sites load
+    # <api>/widget/widget.js). None: not served by this process.
+    widget_dir: Path | None = Path("web/widget")
 
 
 class ObservabilitySettings(BaseModel):
