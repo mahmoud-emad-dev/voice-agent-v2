@@ -13,7 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from vagent.domain.turns import Usage
+from vagent.domain.turns import UIAck, Usage
 
 
 class ResourceSnapshot(BaseModel):
@@ -185,6 +185,20 @@ class TurnRecord(BaseModel):
     connect_ms: float | None = None
     turn_ms: float | None = None
     reply_chars: int | None = None
+
+
+class UIAckRecord(BaseModel):
+    """The widget's report on a turn's page commands: executed, failed, rejected, stale."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["ui_ack"] = "ui_ack"
+    at: datetime
+    turn_id: str
+    session_id: str
+    site_id: str
+    acks: list[UIAck]
 
 
 def append_record(path: Path, record: BaseModel) -> None:

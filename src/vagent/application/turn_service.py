@@ -65,6 +65,7 @@ from vagent.domain.turns import (
     TurnRequest,
     TurnResult,
     TurnStarted,
+    UIAckRequest,
     UICommands,
     Usage,
 )
@@ -80,6 +81,7 @@ from vagent.observability.measurement import (
     SummaryRecord,
     ToolCallRecord,
     TurnRecord,
+    UIAckRecord,
     UICommandRecord,
 )
 
@@ -146,6 +148,7 @@ class TurnService:
         policies: Mapping[str, PolicyBook] | None = None,
         page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
         tools: ToolRunner | None = None,
+        record_acks: Callable[[UIAckRecord], None] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -157,6 +160,7 @@ class TurnService:
         self._sessions = sessions
         self._summarizer = summarizer
         self._record = record
+        self._record_acks = record_acks or (lambda _: None)
         self._catalogs = catalogs or {}
         self._policies = policies or {}
         self._page_policy = page_policy
@@ -201,6 +205,21 @@ class TurnService:
                 return result
         finally:
             self._running.discard(session.session_id)
+
+    async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
+        """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
+        session = await self._sessions.get(request.session_id)
+        if session is None or session.site_id != request.site_id:
+            raise UnknownSession(request.session_id)
+        self._record_acks(
+            UIAckRecord(
+                at=datetime.now(UTC),
+                turn_id=turn_id,
+                session_id=session.session_id,
+                site_id=session.site_id,
+                acks=request.acks,
+            )
+        )
 
     async def _session(self, request: TurnRequest) -> Session:
         if request.session_id is None:

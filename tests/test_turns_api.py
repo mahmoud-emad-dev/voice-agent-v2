@@ -170,3 +170,25 @@ def test_stream_errors_arrive_as_an_error_event(tmp_path: Path) -> None:
     assert sse_events(response.text) == [
         ("error", {"type": "error", "code": "unknown_site", "retryable": False})
     ]
+
+
+def test_ui_acks_are_recorded_for_a_known_session_only(tmp_path: Path) -> None:
+    acks = [{"seq": 0, "type": "show_products", "status": "done", "ms": 42.0}]
+    with make_client(tmp_path) as client:
+        turn = client.post("/api/v1/turns", json={"site_id": "demo-electronics", "message": "hi"})
+        session_id, turn_id = turn.json()["session_id"], turn.json()["turn_id"]
+        ok = client.post(
+            f"/api/v1/turns/{turn_id}/ui-acks",
+            json={"site_id": "demo-electronics", "session_id": session_id, "acks": acks},
+        )
+        other_site = client.post(
+            f"/api/v1/turns/{turn_id}/ui-acks",
+            json={"site_id": "demo-perfume", "session_id": session_id, "acks": acks},
+        )
+
+    assert ok.status_code == 204 and other_site.status_code == 404
+    ack = ledger(tmp_path)[-1]
+    assert ack["kind"] == "ui_ack" and ack["turn_id"] == turn_id
+    assert ack["acks"] == [
+        {"seq": 0, "type": "show_products", "status": "done", "detail": None, "ms": 42.0}
+    ]

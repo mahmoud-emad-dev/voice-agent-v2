@@ -4,18 +4,20 @@ POST /api/v1/turns          one JSON result when the turn is complete.
 POST /api/v1/turns/stream   the same turn as Server-Sent Events while it runs (see
                             domain/turns.py, "streamed turn events"); errors arrive as an
                             `error` event. If the client goes away, the turn is cancelled.
+POST /api/v1/turns/{turn_id}/ui-acks   the widget's report on the turn's page commands.
 """
 
 import asyncio
 from collections.abc import AsyncIterator
+from typing import Annotated
 
 import structlog
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Path, Request, status
 from fastapi.responses import StreamingResponse
 
 from vagent.application.ports import ModelError, UnknownSession
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
-from vagent.domain.turns import TurnEvent, TurnFailed, TurnRequest, TurnResult
+from vagent.domain.turns import TurnEvent, TurnFailed, TurnRequest, TurnResult, UIAckRequest
 
 logger = structlog.stdlib.get_logger("vagent.http")
 
@@ -52,6 +54,21 @@ async def create_turn(body: TurnRequest, request: Request) -> TurnResult:
     except ModelError as error:
         code, name = _MODEL_ERRORS.get(error.kind, (status.HTTP_502_BAD_GATEWAY, "model_error"))
         raise HTTPException(code, {"code": name, "kind": error.kind}) from error
+
+
+@router.post(
+    "/turns/{turn_id}/ui-acks",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"description": "unknown or expired session"}},
+)
+async def ui_acks(
+    turn_id: Annotated[str, Path(pattern=r"^[a-f0-9]{16}$")], body: UIAckRequest, request: Request
+) -> None:
+    service: TurnService = request.app.state.turn_service
+    try:
+        await service.record_ui_acks(turn_id, body)
+    except UnknownSession as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
 
 
 # Stream error codes: what the client should do. Retryable ones may be sent again as is.

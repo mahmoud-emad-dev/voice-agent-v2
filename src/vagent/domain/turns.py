@@ -155,3 +155,25 @@ class TurnFailed(_TurnEvent):
 TurnEvent = (
     TurnStarted | ToolStarted | ToolFinished | UICommands | TextDelta | TurnDone | TurnFailed
 )
+
+
+class UIAck(BaseModel):
+    """What the widget did with one page command (by its `seq` in the turn)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    seq: int = Field(ge=0, le=100)
+    type: str = Field(max_length=40)
+    # done: executed; failed: the host could not (e.g. product not on the page);
+    # rejected: unknown type or invalid; stale: a newer turn had already started.
+    status: Literal["done", "failed", "rejected", "stale"]
+    detail: str | None = Field(default=None, max_length=120)
+    ms: float | None = Field(default=None, ge=0)  # from receipt to done, in the browser
+
+
+class UIAckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    acks: list[UIAck] = Field(min_length=1, max_length=20)
