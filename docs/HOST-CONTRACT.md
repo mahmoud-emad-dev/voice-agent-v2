@@ -1,0 +1,63 @@
+# Host contract: embedding the agent widget
+
+The widget is one module script. A site loads it and implements a small page API; the
+widget never edits the site's DOM. It reads what the visitor sees, asks the page to show
+things through that API, and draws its own highlight around elements the page locates.
+
+```html
+<script type="module" src="https://AGENT/widget/widget.js"
+        data-api="https://AGENT" data-site="SITE_ID"></script>
+```
+
+The agent's origin must list the site's origin in `VAGENT_HTTP__CORS_ORIGINS`, because
+module scripts and the API calls are cross-origin.
+
+## `window.AgentHost` (version 1)
+
+| member | what the widget expects |
+|---|---|
+| `version` | `1` |
+| `getPage()` | `Promise<PageState>`: what the visitor sees now (shape below) |
+| `onChange(callback)` | call `callback(PageState)` after every page change (navigation, filters, cart) |
+| `showSearch(search)` | show a search: `{query?, category?, brand?, color?, min_price?, max_price?, in_stock?, use?, sort?}`; resolve `{ok, product_ids?}` with the ids now listed, or `{ok: false, error}` |
+| `locate(productId, {reveal})` | `Promise<Element \| null>`: the element that represents the product (its card, or the product area on its own page). With `reveal`, render it first if it is further down the current listing. Never scroll; the widget does |
+| `openProduct(productId)` | open the product's page; `{ok}` |
+| `openCart()` | show the cart; `{ok}` |
+| `mount(element)` | optional: place the widget's element in a slot of your own |
+
+`PageState` is the server's page contract (`src/vagent/domain/page.py`): `view`
+(`home`, `listing`, `search`, `product`, `compare`, `cart`, `policy`, `faq`, `other`),
+`route`, `lang`, `category`, `query`, `filters`, `sort`, `total`, `visible` (screen order,
+`{position, id}`), `product` (`{id, selected}`), `cart_count`. Product ids are the shop's
+SKUs, the same ones the catalog and the tools use. The page state is untrusted
+description: the server enriches visible ids with catalog facts and never treats names or
+prices from the browser as true.
+
+Sites built on the Nabd demo store expose `window.NabdPage` instead; the widget adapts it to
+the same contract (`web/widget/host.js`).
+
+## What the widget does with the agent's commands
+
+The agent's server sends only these semantic commands, derived from verified tool results
+(never written by the model). Unknown types are rejected and reported.
+
+| command | widget action |
+|---|---|
+| `show_products` | `showSearch(search)`, so the page shows the same filters, order and products the agent used |
+| `highlight_products` | `locate(id, {reveal: true})` for each id, scroll the first into view, draw numbered rings; replaced by the next highlight, removed when the element leaves the page, at the next message, or after a few seconds |
+| `show_product_preview` | a card in the conversation (photo, name, price, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
+| `open_cart` | `openCart()` |
+
+After each turn the widget reports what happened to every command (`done`, `failed`,
+`rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.
+
+## Page state the widget adds
+
+`highlighted` (the ids it is highlighting) and `recent` (a short trail such as
+`category earbuds`, `sort price_asc`, `opened NB-PH-001`). The state is sent with a message
+only when it changed since the last one.
+
+## Test host
+
+`web/test-host/` is a minimal page implementing this contract over the catalog fixture. The
+browser tests (`tests/test_browser_e2e.py`) run the widget on it.
