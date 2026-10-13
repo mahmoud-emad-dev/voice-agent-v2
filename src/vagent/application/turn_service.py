@@ -29,6 +29,7 @@ from vagent.application.context import (
     assemble,
     estimate_tokens,
 )
+from vagent.application.interaction import InteractionDispatcher
 from vagent.application.model_profiles import ModelProfile
 from vagent.application.page_context import (
     DEFAULT_PAGE_POLICY,
@@ -50,14 +51,24 @@ from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.catalog import PolicyBook
+from vagent.domain.events import DomainEvent, ProductsFound, ProductViewed
+from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import ToolUse, TurnRequest, TurnResult, Usage
+from vagent.domain.ui_commands import (
+    HighlightProducts,
+    ShowProductPreview,
+    ShowProducts,
+    UICommand,
+)
 from vagent.observability.measurement import (
+    EventRecord,
     SectionRecord,
     SummaryRecord,
     ToolCallRecord,
     TurnRecord,
+    UICommandRecord,
 )
 
 logger = structlog.stdlib.get_logger("vagent.turns")
@@ -195,6 +206,7 @@ class TurnService:
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
         tools = self._turn_tools(site, session, request)
+        dispatcher = self._dispatcher(site, request.page or session.page, tools)
         sections = self._sections(site, session, request, page, tools=tools is not None)
         context = assemble(sections, self._context.budget)
         record = TurnRecord(
@@ -261,8 +273,11 @@ class TurnService:
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)
         if tools:
             result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
+        if dispatcher:
+            dispatcher.on_reply(response.text)
+            result.ui = list(dispatcher.commands)
         completed = _completed(record, response, result, _ms_since(started)).model_copy(
-            update=_tool_fields(tools, model_started, text_at)
+            update=_tool_fields(tools, model_started, text_at) | _ui_fields(tools, result)
         )
         if response.usage is None and response.late_usage is not None:
             # The visitor has the reply now; the record follows when the usage arrives.
@@ -296,6 +311,17 @@ class TurnService:
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None
+
+    def _dispatcher(
+        self, site: Site, page: PageState | None, tools: TurnTools | None
+    ) -> InteractionDispatcher | None:
+        """The turn's InteractionDispatcher, fed by every tool call's verified events."""
+        catalog = self._catalogs.get(site.site_id)
+        if tools is None or catalog is None:
+            return None
+        dispatcher = InteractionDispatcher(catalog=catalog, currency=site.currency, page=page)
+        tools.on_events.append(dispatcher.on_events)
+        return dispatcher
 
     def _tool_set_fields(self, site: Site, tools: TurnTools | None) -> dict[str, object]:
         if tools is None or self._tools is None:
@@ -448,6 +474,35 @@ def _tool_fields(
         "tool_exec_ms": round(sum(end - start for start, end in tools.spans) * 1000, 1),
         "model_resume_ms": _ms(last_reply, resumed) if resumed else None,
     }
+
+
+def _ui_fields(tools: TurnTools | None, result: TurnResult) -> dict[str, object]:
+    """The turn's verified events and the UI commands derived from them (ids only)."""
+    if tools is None:
+        return {}
+    return {
+        "events": [_event_record(e) for e in tools.events],
+        "ui_commands": [
+            UICommandRecord(type=c.type, product_ids=_command_ids(c)) for c in result.ui
+        ],
+    }
+
+
+def _event_record(event: DomainEvent) -> EventRecord:
+    match event:
+        case ProductsFound():
+            return EventRecord(kind=event.kind, product_ids=event.product_ids)
+        case ProductViewed():
+            return EventRecord(kind=event.kind, product_ids=[event.product_id])
+    return EventRecord(kind=event.kind)
+
+
+def _command_ids(command: UICommand) -> list[str]:
+    if isinstance(command, (ShowProducts, HighlightProducts)):
+        return list(command.product_ids)
+    if isinstance(command, ShowProductPreview):
+        return [command.product_id]
+    return []
 
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")

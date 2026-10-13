@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.domain.page import PageState
+from vagent.domain.ui_commands import UICommand
 
 Role = Literal["user", "assistant"]
 
@@ -92,3 +93,5 @@ class TurnResult(BaseModel):
     cost_usd: float | None  # None when the provider reported no usage
     timing: ModelTiming
     tools: list[ToolUse] = []
+    # Allow-listed page commands derived from this turn's verified events, in order.
+    ui: list[UICommand] = []

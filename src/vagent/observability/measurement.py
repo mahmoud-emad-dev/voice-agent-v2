@@ -86,6 +86,24 @@ class ToolCallRecord(BaseModel):
     result_tokens: int
 
 
+class EventRecord(BaseModel):
+    """A verified DomainEvent of the turn: its kind and the products it is about."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: str
+    product_ids: list[str] = []
+
+
+class UICommandRecord(BaseModel):
+    """A UI command sent for the turn: its type and target products."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: str
+    product_ids: list[str] = []
+
+
 class TurnRecord(BaseModel):
     """One line per text turn, successful or not. Counts, ids and timings only: no message text.
 
@@ -98,7 +116,9 @@ class TurnRecord(BaseModel):
     Schema 4 (P3) adds tools: the tool set offered (version, schema tokens), every call,
     and the latency breakdown of a tool turn (all in ms from the model call's start):
     `tool_decision_ms` until the first calls arrived, `tool_exec_ms` spent running them,
-    `model_resume_ms` from the last results until the next visible text.
+    `model_resume_ms` from the last results until the next visible text. It also lists the
+    verified events and the UI commands they produced, so every page change the agent
+    caused traces back to an event.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -147,6 +167,9 @@ class TurnRecord(BaseModel):
     tool_exec_ms: float | None = None
     model_resume_ms: float | None = None
     model_calls: int | None = None
+    # What the turn verified, and what it asked the page to do (InteractionDispatcher).
+    events: list[EventRecord] = []
+    ui_commands: list[UICommandRecord] = []
     outcome: Literal["ok", "error", "pending"] = "pending"
     error_kind: str | None = None
     finish_reason: str | None = None

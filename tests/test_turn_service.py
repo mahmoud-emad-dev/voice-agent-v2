@@ -462,3 +462,26 @@ async def test_a_model_that_never_stops_calling_tools_ends_the_turn() -> None:
     (record,) = records
     assert record.outcome == "error" and record.error_kind == "tool_loop"
     assert [c.status for c in record.tool_calls] == ["ok", "loop_limit"]
+
+
+@pytest.mark.anyio
+async def test_verified_events_drive_the_page_and_are_traced() -> None:
+    records: list[TurnRecord] = []
+    search = ToolCall("c1", "search_products", {"category": "smartwatches", "sort": "price_asc"})
+    reply = "The cheapest is the Samsung Galaxy Watch (46 mm) at 718 SAR."
+    service = make_service(FakeTextModel(scripts=[[[search], reply]]), records, tools=True)
+
+    result = await service.handle(TurnRequest(site_id="demo-electronics", message="cheapest watch"))
+
+    assert [c.type for c in result.ui] == ["show_products", "highlight_products"]
+    show, highlight = result.ui
+    assert show.model_dump()["product_ids"] == ["NB-SW-001", "NB-SW-002"]
+    assert highlight.model_dump() == {
+        "type": "highlight_products", "product_ids": ["NB-SW-001"], "reason": "recommended"
+    }  # fmt: skip
+    (record,) = records
+    assert [e.kind for e in record.events] == ["products_found"]
+    assert [(c.type, c.product_ids) for c in record.ui_commands] == [
+        ("show_products", ["NB-SW-001", "NB-SW-002"]),
+        ("highlight_products", ["NB-SW-001"]),
+    ]
