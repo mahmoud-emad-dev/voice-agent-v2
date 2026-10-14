@@ -95,3 +95,9 @@ def test_names_inside_longer_names_and_products_not_on_screen_are_not_highlighte
 def test_ids_count_as_mentions() -> None:
     products = [CATALOG.find("NB-PH-004"), CATALOG.find("NB-PH-009")]
     assert mentioned("NB-PH-009 is the one", products, CATALOG) == ["NB-PH-009"]
+
+
+def test_a_name_that_ends_a_sentence_still_counts() -> None:
+    products = [CATALOG.find("NB-PH-002"), CATALOG.find("NB-PH-003")]
+    reply = "Two picks: Galaxy S22 Ultra and Samsung Galaxy Z Flip3 5G."
+    assert mentioned(reply, products, CATALOG) == ["NB-PH-002", "NB-PH-003"]

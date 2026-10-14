@@ -120,7 +120,8 @@ def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogSe
     when one matched name contains another ("Galaxy S23 Ultra" vs "Galaxy S23"), only the
     longer one counts.
     """
-    text = f" {normalize(reply)} "
+    # normalize keeps dots for model numbers ("2.5"); a dot that ends a sentence goes.
+    text = " " + re.sub(r"\.(?=\s|$)", " ", normalize(reply)) + " "
     ids = set(_ID.findall(reply.upper()))
     hits: list[tuple[int, str, str]] = []  # (position, id, matched name)
     for product in products:
