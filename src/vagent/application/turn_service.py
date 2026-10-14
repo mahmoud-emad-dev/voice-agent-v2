@@ -329,7 +329,8 @@ class TurnService:
             _send_ui(emit, dispatcher, dispatcher.on_reply(response.text))
             result.ui = list(dispatcher.commands)
         completed = _completed(record, response, result, _ms_since(started)).model_copy(
-            update=_tool_fields(tools, model_started, text_at) | _ui_fields(tools, result)
+            update=_tool_fields(tools, model_started, text_at)
+            | _ui_fields(tools, dispatcher, result)
         )
         if response.usage is None and response.late_usage is not None:
             # The visitor has the reply now; the record follows when the usage arrives.
@@ -556,14 +557,18 @@ def _send_ui(
         emit(UICommands(seq=seq, commands=commands))
 
 
-def _ui_fields(tools: TurnTools | None, result: TurnResult) -> dict[str, object]:
+def _ui_fields(
+    tools: TurnTools | None, dispatcher: InteractionDispatcher | None, result: TurnResult
+) -> dict[str, object]:
     """The turn's verified events and the UI commands derived from them (ids only)."""
     if tools is None:
         return {}
+    sources = dispatcher.sources if dispatcher else []
     return {
         "events": [_event_record(e) for e in tools.events],
         "ui_commands": [
-            UICommandRecord(type=c.type, product_ids=_command_ids(c)) for c in result.ui
+            UICommandRecord(type=c.type, product_ids=_command_ids(c), source=source)
+            for c, source in zip(result.ui, sources, strict=True)
         ],
     }
 

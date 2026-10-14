@@ -47,6 +47,9 @@ class InteractionDispatcher:
     currency: str
     page: PageState | None
     commands: list[UICommand] = field(default_factory=list)
+    # Why each command was sent, aligned with `commands`: "event" (a verified DomainEvent)
+    # or "reply_names" (the reply named verified or visible products: highlight only).
+    sources: list[str] = field(default_factory=list)
     _shown: list[str] = field(default_factory=list)  # ids on the listing after this turn
     _found: list[str] = field(default_factory=list)  # ids verified by tools in this turn
     _highlighted: list[str] = field(default_factory=list)
@@ -61,6 +64,7 @@ class InteractionDispatcher:
         for event in events:
             out += self._for_event(event)
         self.commands += out
+        self.sources += ["event"] * len(out)
         return out
 
     def on_reply(self, reply: str) -> list[UICommand]:
@@ -72,6 +76,7 @@ class InteractionDispatcher:
         self._highlighted = named
         out: list[UICommand] = [HighlightProducts(product_ids=named, reason="recommended")]
         self.commands += out
+        self.sources.append("reply_names")
         return out
 
     def _for_event(self, event: DomainEvent) -> list[UICommand]:
@@ -117,8 +122,8 @@ class InteractionDispatcher:
 def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogService) -> list[str]:
     """Ids of the products a reply names, in reply order, at most MAX_HIGHLIGHT.
 
-    A product counts when its id, its full name, or its name without the brand appears
-    (either one also without a trailing bracketed note);
+    A product counts when its id, its full English or Arabic name, or its name without the
+    brand appears (also without a trailing bracketed note);
     when one matched name contains another ("Galaxy S23 Ultra" vs "Galaxy S23"), only the
     longer one counts.
     """
@@ -136,7 +141,8 @@ def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogSe
         # Replies often drop a trailing note in brackets: "... Connector (MFi)".
         base = normalize(_BRACKETS.sub("", product.name.en))
         base_short = base[len(brand) :].strip() if base.startswith(brand) else ""
-        variants = [name, short, base, base_short]
+        arabic = normalize(_BRACKETS.sub("", product.name.ar))  # e.g. "جوال Samsung ..."
+        variants = [name, short, base, base_short, arabic]
         for variant in (v for v in dict.fromkeys(variants) if len(v) >= 4):
             if variant and (at := text.find(f" {variant} ")) >= 0:
                 hits.append((at, pid, variant))

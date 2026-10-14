@@ -482,7 +482,7 @@ async def test_verified_events_drive_the_page_and_are_traced() -> None:
     }  # fmt: skip
     (record,) = records
     assert [e.kind for e in record.events] == ["products_found"]
-    assert [(c.type, c.product_ids) for c in record.ui_commands] == [
-        ("show_products", ["NB-SW-001", "NB-SW-002"]),
-        ("highlight_products", ["NB-SW-001"]),
+    assert [(c.type, c.product_ids, c.source) for c in record.ui_commands] == [
+        ("show_products", ["NB-SW-001", "NB-SW-002"], "event"),
+        ("highlight_products", ["NB-SW-001"], "reply_names"),
     ]

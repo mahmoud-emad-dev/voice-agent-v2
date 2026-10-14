@@ -109,3 +109,13 @@ def test_a_name_without_its_bracketed_note_counts() -> None:
         "AirPods Pro (2nd generation) for 949, or Amazon Basics Earphones with Lightning Connector."
     )
     assert mentioned(reply, products, CATALOG) == ["NB-EB-001", "NB-EB-013"]
+
+
+def test_an_arabic_name_counts_and_sources_are_kept() -> None:
+    d = dispatcher()
+    d.on_events([ProductViewed(product_id="NB-PH-001")])
+
+    d.on_reply("أنصحك بـ جوال Google Pixel 8 Pro")
+
+    assert d.commands[-1] == HighlightProducts(product_ids=["NB-PH-005"], reason="recommended")
+    assert d.sources == ["event", "reply_names"]

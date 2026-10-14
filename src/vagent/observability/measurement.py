@@ -102,6 +102,9 @@ class UICommandRecord(BaseModel):
 
     type: str
     product_ids: list[str] = []
+    # event: from a verified DomainEvent; reply_names: a highlight of verified or visible
+    # products the reply named (see docs/AUTHORITY.md).
+    source: str = "event"
 
 
 class TurnRecord(BaseModel):
