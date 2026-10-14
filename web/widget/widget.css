@@ -41,6 +41,7 @@
   animation: rise var(--va-motion-panel) cubic-bezier(.2, .9, .3, 1.15);
 }
 .panel[hidden] { display: none; }
+:host([data-dock="start"]) .panel { inset-inline-end: auto; inset-inline-start: var(--va-offset); }
 header { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-block-end: 1px solid var(--va-surface); }
 header > div { flex: 1; min-width: 0; }
 h2 { margin: 0; font-size: 15px; }
@@ -87,7 +88,7 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 }
 
 @media (max-width: 640px) {
-  .panel { inset: auto 0 0 0; width: 100%; height: 70vh; border-radius: var(--va-radius) var(--va-radius) 0 0; }
+  :host([data-dock]) .panel, .panel { inset: auto 0 0 0; width: 100%; height: 70vh; border-radius: var(--va-radius) var(--va-radius) 0 0; }
 }
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 @keyframes pulse { 0% { opacity: 0; scale: 1.06; } 60% { opacity: 1; scale: 0.99; } 100% { scale: 1; } }

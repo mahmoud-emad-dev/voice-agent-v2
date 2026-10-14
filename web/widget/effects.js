@@ -7,11 +7,13 @@ export const KNOWN = new Set(["show_products", "highlight_products", "show_produ
 const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
 
 export class Effects {
-  /** `layer`: a fixed, pointer-transparent element for rings; `showCard(card)`: puts a card in the panel. */
-  constructor(host, layer, showCard, reduceMotion) {
+  /** `layer`: a fixed, pointer-transparent element for rings; `showCard(card)`: puts a card in the
+   * panel; `avoid(elements)`: lets the panel move off the products about to be highlighted. */
+  constructor(host, layer, showCard, reduceMotion, avoid = () => {}) {
     this.host = host;
     this.layer = layer;
     this.showCard = showCard;
+    this.avoid = avoid;
     this.reduceMotion = reduceMotion;
     this.rings = [];
     this.highlighted = [];
@@ -59,6 +61,7 @@ export class Effects {
     }
     this.clear();
     if (!targets.length) return { status: "failed", detail: "not on the page" };
+    this.avoid(targets.map((t) => t.element));
     const first = targets[0].element.getBoundingClientRect();
     if (first.top < 0 || first.bottom > innerHeight) {
       targets[0].element.scrollIntoView({ block: "center", behavior: this.reduceMotion ? "auto" : "smooth" });

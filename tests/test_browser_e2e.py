@@ -165,3 +165,14 @@ def test_a_conversation_turn_without_tools_leaves_the_page_alone(tmp_path: Path)
         assert grid(page) == before and rings(page) == []
         shot(page, "6-no-tool")
     assert acks(tmp_path) == []
+
+
+def test_the_panel_moves_off_a_highlighted_card_it_would_cover(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, model):
+        covered = grid(page)[4]  # the fifth card sits under the open panel at 1280 px
+        model._scripts.append([[ToolCall("c1", "get_product", {"product_id": covered})], "Sure."])
+        ask(page, "the fifth one?")
+        shot(page, "5-panel-docked")
+        assert rings(page) == [covered]
+        assert page.locator("agent-widget").get_attribute("data-dock") == "start"
+        assert page.locator("agent-widget .msg.user").first.get_attribute("dir") == "auto"

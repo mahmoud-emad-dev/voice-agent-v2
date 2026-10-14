@@ -63,13 +63,14 @@ class AgentWidget extends HTMLElement {
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <button class="close" type="button">×</button></header>
         <ol class="log"></ol>
-        <form><textarea rows="1" maxlength="2000"></textarea><button class="send" type="submit">➤</button></form>
+        <form><textarea rows="1" maxlength="2000" dir="auto"></textarea><button class="send" type="submit">➤</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send") };
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
-                               matchMedia("(prefers-reduced-motion: reduce)").matches);
+                               matchMedia("(prefers-reduced-motion: reduce)").matches,
+                               (elements) => this.dockAway(elements));
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
@@ -217,11 +218,25 @@ class AgentWidget extends HTMLElement {
     this.ui.send.disabled = false;
   }
 
+  /** Move the panel to the other side of the screen when it would cover highlighted products.
+   * Only horizontal overlap counts: it does not change while the page scrolls. */
+  dockAway(elements) {
+    const panel = this.ui.panel.getBoundingClientRect();
+    if (this.ui.panel.hidden || panel.width >= innerWidth * 0.9) return; // closed, or a mobile sheet
+    const covered = (left, right) =>
+      elements.filter((e) => { const r = e.getBoundingClientRect(); return r.left < right && r.right > left; }).length;
+    const flipped = innerWidth - panel.right; // the panel's left edge on the other side
+    if (covered(flipped, flipped + panel.width) < covered(panel.left, panel.right)) {
+      this.dataset.dock = this.dataset.dock === "start" ? "end" : "start";
+    }
+  }
+
   // ---- transcript ------------------------------------------------------------------------
 
   addBubble(role, text, save = true) {
     const item = document.createElement("li");
     item.className = `msg ${role}`;
+    item.dir = "auto"; // an English reply on an Arabic page keeps its punctuation in place
     item.textContent = text;
     this.ui.log.append(item);
     if (save && text) this.saveLog(role, text);
@@ -232,6 +247,7 @@ class AgentWidget extends HTMLElement {
   addCard(card) {
     const item = document.createElement("li");
     item.className = "card";
+    item.dir = "auto";
     if (card.image) {
       const img = document.createElement("img");
       img.alt = "";
