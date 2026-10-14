@@ -37,6 +37,7 @@ from vagent.domain.ui_commands import (
 )
 
 MAX_HIGHLIGHT = 4
+_BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 
 
@@ -116,7 +117,8 @@ class InteractionDispatcher:
 def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogService) -> list[str]:
     """Ids of the products a reply names, in reply order, at most MAX_HIGHLIGHT.
 
-    A product counts when its id, its full name, or its name without the brand appears;
+    A product counts when its id, its full name, or its name without the brand appears
+    (either one also without a trailing bracketed note);
     when one matched name contains another ("Galaxy S23 Ultra" vs "Galaxy S23"), only the
     longer one counts.
     """
@@ -131,7 +133,11 @@ def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogSe
         name = normalize(product.name.en)
         brand = normalize(catalog.brand_name(product.brand))
         short = name[len(brand) :].strip() if name.startswith(brand) else ""
-        for variant in (name, short if len(short) >= 4 else ""):
+        # Replies often drop a trailing note in brackets: "... Connector (MFi)".
+        base = normalize(_BRACKETS.sub("", product.name.en))
+        base_short = base[len(brand) :].strip() if base.startswith(brand) else ""
+        variants = [name, short, base, base_short]
+        for variant in (v for v in dict.fromkeys(variants) if len(v) >= 4):
             if variant and (at := text.find(f" {variant} ")) >= 0:
                 hits.append((at, pid, variant))
                 break

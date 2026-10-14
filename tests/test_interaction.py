@@ -101,3 +101,11 @@ def test_a_name_that_ends_a_sentence_still_counts() -> None:
     products = [CATALOG.find("NB-PH-002"), CATALOG.find("NB-PH-003")]
     reply = "Two picks: Galaxy S22 Ultra and Samsung Galaxy Z Flip3 5G."
     assert mentioned(reply, products, CATALOG) == ["NB-PH-002", "NB-PH-003"]
+
+
+def test_a_name_without_its_bracketed_note_counts() -> None:
+    products = [CATALOG.find("NB-EB-001"), CATALOG.find("NB-EB-013")]
+    reply = (
+        "AirPods Pro (2nd generation) for 949, or Amazon Basics Earphones with Lightning Connector."
+    )
+    assert mentioned(reply, products, CATALOG) == ["NB-EB-001", "NB-EB-013"]
