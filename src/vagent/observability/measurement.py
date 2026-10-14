@@ -204,6 +204,25 @@ class UIAckRecord(BaseModel):
     acks: list[UIAck]
 
 
+class CartEffectRecord(BaseModel):
+    """One confirm click on a cart offer and what it did (the only cart-changing effect)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["cart_effect"] = "cart_effect"
+    at: datetime
+    session_id: str
+    site_id: str
+    proposal_id: str
+    idempotency_key: str
+    status: str  # added | already_added | changed | expired
+    sku: str | None = None
+    quantity: int | None = None
+    unit_price: float | None = None
+    detail: str | None = None
+
+
 def append_record(path: Path, record: BaseModel) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as ledger:

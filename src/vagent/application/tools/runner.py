@@ -23,7 +23,7 @@ import json
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import structlog
 from pydantic import ValidationError
@@ -48,7 +48,7 @@ ToolStatus = Literal[
     "duplicate",
     "loop_limit",
 ]
-_SITE_DATA: tuple[SiteData, ...] = ("catalog", "policies")
+_SITE_DATA: tuple[SiteData, ...] = get_args(SiteData)
 _MAX_ERRORS = 4  # validation errors shown to the model per call
 
 

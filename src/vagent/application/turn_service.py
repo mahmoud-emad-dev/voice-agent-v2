@@ -21,6 +21,7 @@ from typing import Literal
 
 import structlog
 
+from vagent.application.cart import CartService, Confirmation
 from vagent.application.context import (
     TOKEN_ESTIMATE_METHOD,
     AssembledContext,
@@ -51,11 +52,12 @@ from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRu
 from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.catalog import PolicyBook
-from vagent.domain.events import DomainEvent, ProductsFound, ProductViewed
+from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
+    CartConfirmRequest,
     TextDelta,
     ToolFinished,
     ToolStarted,
@@ -71,11 +73,13 @@ from vagent.domain.turns import (
 )
 from vagent.domain.ui_commands import (
     HighlightProducts,
+    ShowCartProposal,
     ShowProductPreview,
     ShowProducts,
     UICommand,
 )
 from vagent.observability.measurement import (
+    CartEffectRecord,
     EventRecord,
     SectionRecord,
     SummaryRecord,
@@ -148,7 +152,8 @@ class TurnService:
         policies: Mapping[str, PolicyBook] | None = None,
         page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
         tools: ToolRunner | None = None,
-        record_acks: Callable[[UIAckRecord], None] | None = None,
+        record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
+        cart: CartService | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -160,10 +165,12 @@ class TurnService:
         self._sessions = sessions
         self._summarizer = summarizer
         self._record = record
-        self._record_acks = record_acks or (lambda _: None)
+        # Records that are not turns: widget acks, cart effects.
+        self._record_effects = record_effects or (lambda _: None)
         self._catalogs = catalogs or {}
         self._policies = policies or {}
         self._page_policy = page_policy
+        self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
         self._tools = tools if profile.tools else None
         # One process holds the sessions (in-memory store), so a set is enough to keep two
@@ -211,7 +218,7 @@ class TurnService:
         session = await self._sessions.get(request.session_id)
         if session is None or session.site_id != request.site_id:
             raise UnknownSession(request.session_id)
-        self._record_acks(
+        self._record_effects(
             UIAckRecord(
                 at=datetime.now(UTC),
                 turn_id=turn_id,
@@ -220,6 +227,35 @@ class TurnService:
                 acks=request.acks,
             )
         )
+
+    async def confirm_cart(self, proposal_id: str, request: CartConfirmRequest) -> Confirmation:
+        """The visitor clicked confirm on a cart proposal card: apply it once, revalidated.
+
+        Raises UnknownSession when the session is gone or belongs to another site.
+        """
+        catalog = self._catalogs.get(request.site_id)
+        session = await self._sessions.get(request.session_id)
+        if session is None or session.site_id != request.site_id or catalog is None:
+            raise UnknownSession(request.session_id)
+        done = await self._cart.confirm(
+            catalog, session.session_id, proposal_id, request.idempotency_key
+        )
+        line = done.line
+        self._record_effects(
+            CartEffectRecord(
+                at=datetime.now(UTC),
+                session_id=session.session_id,
+                site_id=session.site_id,
+                proposal_id=proposal_id,
+                idempotency_key=request.idempotency_key,
+                status=done.status,
+                sku=line.sku if line else None,
+                quantity=line.quantity if line else None,
+                unit_price=line.unit_price if line else None,
+                detail=done.detail or None,
+            )
+        )
+        return done
 
     async def _session(self, request: TurnRequest) -> Session:
         if request.session_id is None:
@@ -361,6 +397,7 @@ class TurnService:
             lang=_language(request.message, site.primary_language),
             catalog=catalog,
             policies=policies,
+            cart=self._cart,
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None
@@ -577,7 +614,7 @@ def _event_record(event: DomainEvent) -> EventRecord:
     match event:
         case ProductsFound():
             return EventRecord(kind=event.kind, product_ids=event.product_ids)
-        case ProductViewed():
+        case ProductViewed() | CartLineProposed():
             return EventRecord(kind=event.kind, product_ids=[event.product_id])
     return EventRecord(kind=event.kind)
 
@@ -585,7 +622,7 @@ def _event_record(event: DomainEvent) -> EventRecord:
 def _command_ids(command: UICommand) -> list[str]:
     if isinstance(command, (ShowProducts, HighlightProducts)):
         return list(command.product_ids)
-    if isinstance(command, ShowProductPreview):
+    if isinstance(command, (ShowProductPreview, ShowCartProposal)):
         return [command.product_id]
     return []
 

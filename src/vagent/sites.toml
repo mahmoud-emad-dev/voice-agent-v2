@@ -34,5 +34,9 @@ tool_capabilities = [
   "find and compare the shop's products with their prices, stock, options and specs",
   "answer from the shop's policies (delivery, returns, warranty, payment, orders)",
   "tell the visitor what is in their cart",
+  "offer a product for their cart: they add it with one click on the card shown",
 ]
-tool_constraints = ["cannot place orders, take payment or change the cart"]
+tool_constraints = [
+  "cannot place orders or take payment",
+  "cannot add to the cart itself: only the visitor's click on the offer card does",
+]

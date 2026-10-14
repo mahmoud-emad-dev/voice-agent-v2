@@ -24,6 +24,7 @@ from typing import Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
 
+from vagent.application.cart import CartService
 from vagent.application.ports import ToolDeclaration
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
@@ -32,7 +33,7 @@ from vagent.domain.sessions import Session
 
 Authority = Literal["read", "ui", "proposal"]
 Group = Literal["catalog", "policy", "cart", "navigation"]
-SiteData = Literal["catalog", "policies"]
+SiteData = Literal["catalog", "policies", "cart"]
 
 
 @dataclass(frozen=True)
@@ -44,9 +45,11 @@ class ToolContext:
     lang: Literal["ar", "en"]  # the language for localized fields in results
     catalog: CatalogService | None = None
     policies: PolicyBook | None = None
+    cart: CartService | None = None  # proposals only: confirming is the visitor's click
 
     def has(self, data: SiteData) -> bool:
-        return {"catalog": self.catalog, "policies": self.policies}[data] is not None
+        present = {"catalog": self.catalog, "policies": self.policies, "cart": self.cart}
+        return present[data] is not None
 
 
 @dataclass(frozen=True)

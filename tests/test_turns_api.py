@@ -192,3 +192,45 @@ def test_ui_acks_are_recorded_for_a_known_session_only(tmp_path: Path) -> None:
     assert ack["acks"] == [
         {"seq": 0, "type": "show_products", "status": "done", "detail": None, "ms": 42.0}
     ]
+
+
+def test_only_the_visitors_confirm_adds_to_the_cart_and_only_once(tmp_path: Path) -> None:
+    propose = ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "256"})
+    look = ToolCall("c2", "get_cart", {})
+    # The model claims it added the phone; its words change nothing.
+    model = FakeTextModel(scripts=[[[propose], "Done, I added it to your cart."], [[look], "ok"]])
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "t.jsonl"},
+        model={"tools": True},
+    )
+    site = "demo-electronics"
+    with TestClient(create_app(settings, model)) as client:
+        events = sse_events(
+            client.post("/api/v1/turns/stream", json={"site_id": site, "message": "add it"}).text
+        )
+        offer = next(d for k, d in events if k == "ui_commands")["commands"][0]
+        session_id = events[-1][1]["result"]["session_id"]
+
+        def confirm(key: str, site_id: str = site) -> Any:
+            body = {"site_id": site_id, "session_id": session_id, "idempotency_key": key}
+            return client.post(f"/api/v1/cart/proposals/{offer['proposal_id']}/confirm", json=body)
+
+        foreign = confirm("click-0001", "demo-perfume")
+        first, retry = confirm("click-0001"), confirm("click-0001")
+        later = client.post(
+            "/api/v1/turns",
+            json={"site_id": site, "session_id": session_id, "message": "what's in my cart?"},
+        )
+
+    assert offer["type"] == "show_cart_proposal" and offer["unit_price"] == 4699
+    assert foreign.status_code == 404
+    assert first.json()["status"] == "added" and first.json()["cart_count"] == 1
+    assert retry.json()["status"] == "already_added" and retry.json()["cart_count"] == 1
+    cart = later.json()["tools"][0]
+    assert cart["name"] == "get_cart" and cart["status"] == "ok"
+    effects = [r for r in ledger(tmp_path) if r["kind"] == "cart_effect"]
+    assert [(e["status"], e["idempotency_key"]) for e in effects] == [
+        ("added", "click-0001"),
+        ("already_added", "click-0001"),
+    ]

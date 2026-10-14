@@ -243,3 +243,10 @@ async def test_ok_calls_emit_verified_events_and_failures_none() -> None:
     assert found.kind == "products_found" and found.total == 2
     assert found.search.category == "smartwatches" and found.search.sort == "featured"
     assert viewed.kind == "product_viewed" and viewed.product_id == "NB-SW-001"
+
+
+def test_no_tool_can_change_the_cart_or_order() -> None:
+    # The model may read and propose; effects come only from the visitor's confirm click.
+    authority = {spec.name: spec.authority for spec in SHOP_TOOLS.specs}
+    assert set(authority.values()) <= {"read", "proposal"}
+    assert [name for name, a in authority.items() if a == "proposal"] == ["propose_add_to_cart"]

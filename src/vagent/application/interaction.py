@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from vagent.application.services.catalog import CatalogService, normalize
 from vagent.domain.catalog import Product
 from vagent.domain.events import (
+    CartLineProposed,
     CartViewed,
     DomainEvent,
     PolicyViewed,
@@ -31,6 +32,7 @@ from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
     HighlightProducts,
     OpenCart,
+    ShowCartProposal,
     ShowProductPreview,
     ShowProducts,
     UICommand,
@@ -104,6 +106,20 @@ class InteractionDispatcher:
                 return [OpenCart()]
             case PolicyViewed():
                 return []
+            case CartLineProposed():
+                product = self.catalog.get(event.product_id)
+                return [
+                    ShowCartProposal(
+                        proposal_id=event.proposal_id,
+                        product_id=product.id,
+                        name=product.name.en,
+                        options=event.options,
+                        quantity=event.quantity,
+                        unit_price=event.unit_price,
+                        currency=self.currency,
+                        image=product.image,
+                    )
+                ]
         return []
 
     def _preview(self, product_id: str) -> ShowProductPreview:

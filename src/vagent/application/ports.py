@@ -142,3 +142,10 @@ class SessionStore(Protocol):
     async def set_page(self, session_id: str, page: PageState) -> None:
         """Remember the visitor's latest page state. Raises UnknownSession."""
         ...
+
+    async def update(self, session_id: str, change: Callable[[Session], Session]) -> Session:
+        """Replace the session with `change(session)` atomically: no other write lands in
+        between, so check-then-write effects (a cart confirmation) happen once. `change`
+        must not block. Returns the new session. Raises UnknownSession.
+        """
+        ...

@@ -52,6 +52,19 @@ class PolicyViewed(_Event):
     topic: str
 
 
+class CartLineProposed(_Event):
+    """The shop resolved an exact line the visitor may add; nothing is added yet."""
+
+    kind: Literal["cart_line_proposed"] = "cart_line_proposed"
+    proposal_id: str
+    product_id: str
+    sku: str
+    options: dict[str, str]
+    quantity: int
+    unit_price: float
+
+
 DomainEvent = Annotated[
-    ProductsFound | ProductViewed | CartViewed | PolicyViewed, Field(discriminator="kind")
+    ProductsFound | ProductViewed | CartViewed | PolicyViewed | CartLineProposed,
+    Field(discriminator="kind"),
 ]

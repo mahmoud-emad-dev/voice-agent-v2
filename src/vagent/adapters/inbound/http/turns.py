@@ -5,6 +5,7 @@ POST /api/v1/turns/stream   the same turn as Server-Sent Events while it runs (s
                             domain/turns.py, "streamed turn events"); errors arrive as an
                             `error` event. If the client goes away, the turn is cancelled.
 POST /api/v1/turns/{turn_id}/ui-acks   the widget's report on the turn's page commands.
+POST /api/v1/cart/proposals/{proposal_id}/confirm   the visitor's click on a cart offer.
 """
 
 import asyncio
@@ -17,7 +18,15 @@ from fastapi.responses import StreamingResponse
 
 from vagent.application.ports import ModelError, UnknownSession
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
-from vagent.domain.turns import TurnEvent, TurnFailed, TurnRequest, TurnResult, UIAckRequest
+from vagent.domain.cart import CartConfirmResult
+from vagent.domain.turns import (
+    CartConfirmRequest,
+    TurnEvent,
+    TurnFailed,
+    TurnRequest,
+    TurnResult,
+    UIAckRequest,
+)
 
 logger = structlog.stdlib.get_logger("vagent.http")
 
@@ -69,6 +78,33 @@ async def ui_acks(
         await service.record_ui_acks(turn_id, body)
     except UnknownSession as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
+
+
+@router.post(
+    "/cart/proposals/{proposal_id}/confirm",
+    responses={404: {"description": "unknown or expired session"}},
+)
+async def confirm_cart(
+    proposal_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{8,32}$")],
+    body: CartConfirmRequest,
+    request: Request,
+) -> CartConfirmResult:
+    """Only this endpoint changes the cart, and only for a proposal of this session.
+
+    A repeat (double click, retry) answers `already_added` and changes nothing.
+    """
+    service: TurnService = request.app.state.turn_service
+    try:
+        done = await service.confirm_cart(proposal_id, body)
+    except UnknownSession as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
+    return CartConfirmResult(
+        status=done.status,
+        line=done.line,
+        cart_count=done.cart.count if done.cart else None,
+        subtotal=done.cart.subtotal if done.cart else None,
+        detail=done.detail or None,
+    )
 
 
 # Stream error codes: what the client should do. Retryable ones may be sent again as is.

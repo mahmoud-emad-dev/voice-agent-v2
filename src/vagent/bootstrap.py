@@ -180,5 +180,5 @@ def build_turn_service(
         policies=load_policies(sites),
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
         tools=ToolRunner(SHOP_TOOLS, max_rounds=settings.tools.max_rounds),
-        record_acks=partial(append_record, settings.observability.turn_ledger_path),
+        record_effects=partial(append_record, settings.observability.turn_ledger_path),
     )

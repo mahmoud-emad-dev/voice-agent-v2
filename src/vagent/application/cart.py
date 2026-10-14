@@ -1,0 +1,188 @@
+"""Cart proposals and their confirmation: the only way the agent's shop cart changes.
+
+The model may only ask for a proposal (`propose`): an exact line resolved from the catalog
+(product, variant, quantity, price). Nothing changes until the visitor clicks confirm in the
+widget, which calls `confirm` with the proposal id and a fresh idempotency key. Confirm
+revalidates the line against the catalog and applies it at most once, whatever the number
+of clicks, retries or keys. Model text ("ok, add it") is never a confirmation.
+"""
+
+import re
+import secrets
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import structlog
+
+from vagent.application.ports import SessionStore
+from vagent.application.services.catalog import CatalogError, CatalogService
+from vagent.domain.cart import Cart, CartLine, CartProposal, ConfirmStatus
+from vagent.domain.catalog import Product
+from vagent.domain.sessions import Session
+
+logger = structlog.stdlib.get_logger("vagent.cart")
+
+MAX_QUANTITY = 5
+MAX_PROPOSALS = 10  # per session; older offers can no longer be confirmed
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    status: ConfirmStatus
+    line: CartLine | None = None  # the line as added (added, already_added) or as now (changed)
+    cart: Cart | None = None
+    detail: str = ""
+
+
+class CartService:
+    def __init__(
+        self,
+        sessions: SessionStore,
+        *,
+        ttl: timedelta = timedelta(minutes=15),
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._sessions = sessions
+        self._ttl = ttl
+        self._clock = clock
+
+    async def propose(
+        self,
+        catalog: CatalogService,
+        session_id: str,
+        product_id: str,
+        quantity: int,
+        variant: str | None,
+    ) -> CartProposal:
+        """An exact, available line for the product; raises CatalogError if there is none."""
+        options = options_in(catalog.get(product_id), variant or "")
+        line = resolve_line(catalog, product_id, quantity, options)
+        proposal = CartProposal(
+            proposal_id=secrets.token_urlsafe(12), line=line, created_at=self._clock()
+        )
+
+        def add(session: Session) -> Session:
+            proposals = (*session.proposals, proposal)[-MAX_PROPOSALS:]
+            return session.model_copy(update={"proposals": proposals})
+
+        await self._sessions.update(session_id, add)
+        return proposal
+
+    async def confirm(
+        self, catalog: CatalogService, session_id: str, proposal_id: str, key: str
+    ) -> Confirmation:
+        """Apply a proposal the visitor confirmed. Raises UnknownSession."""
+        outcome: list[Confirmation] = []
+
+        def apply(session: Session) -> Session:
+            # Runs atomically in the store: check and write cannot interleave with a second
+            # confirmation, so the line is added once.
+            found = next((p for p in session.proposals if p.proposal_id == proposal_id), None)
+            if found is None or self._clock() - found.created_at > self._ttl:
+                outcome.append(Confirmation("expired", detail="offer expired or unknown"))
+                return session
+            if found.confirmed_with is not None:
+                outcome.append(Confirmation("already_added", found.line, session.cart))
+                return session
+            try:
+                current = resolve_line(
+                    catalog, found.line.product_id, found.line.quantity, found.line.options
+                )
+            except CatalogError as gone:
+                outcome.append(Confirmation("changed", detail=gone.code))
+                return session
+            if current != found.line:
+                outcome.append(Confirmation("changed", current, detail="price changed"))
+                return session
+            cart = _with(session.cart, found.line)
+            confirmed = found.model_copy(update={"confirmed_with": key})
+            proposals = tuple(confirmed if p is found else p for p in session.proposals)
+            outcome.append(Confirmation("added", found.line, cart))
+            return session.model_copy(update={"cart": cart, "proposals": proposals})
+
+        await self._sessions.update(session_id, apply)
+        result = outcome[0]
+        logger.info(
+            "cart confirmation",
+            status=result.status,
+            proposal_id=proposal_id,
+            idempotency_key=key,
+            detail=result.detail or None,
+        )
+        return result
+
+
+def options_in(product: Product, text: str) -> dict[str, str]:
+    """The product's option values named in free text: "Black 512 GB" -> color, storage."""
+    rest = f"-{_slug(text)}-"
+    chosen: dict[str, str] = {}
+    for axis, values in product.options.items():
+        for value in sorted(values, key=len, reverse=True):
+            if f"-{value}-" in rest:
+                chosen[axis] = value
+                rest = rest.replace(f"-{value}-", "-", 1)
+                break
+    leftover = [w for w in rest.split("-") if w and w not in _NOISE]
+    if leftover:
+        hint = "; ".join(f"{a}: {', '.join(v)}" for a, v in product.options.items())
+        raise CatalogError("unknown_option", f"options: {hint or 'none'}")
+    return chosen
+
+
+_NOISE = frozenset({"gb", "color", "colour", "storage", "size", "and"})
+
+
+def resolve_line(
+    catalog: CatalogService, product_id: str, quantity: int, options: dict[str, str]
+) -> CartLine:
+    """The exact line for a product, options and quantity, from catalog data only."""
+    product = catalog.get(product_id)
+    chosen = _options(product, options)
+    variant = next((v for v in product.variants if v.options == chosen), None)
+    if product.variants and variant is None:
+        missing = [axis for axis in product.options if axis not in chosen]
+        hint = "; ".join(f"{a}: {', '.join(product.options[a])}" for a in missing)
+        raise CatalogError("choose_option", f"ask the visitor to choose {hint}")
+    status = variant.stock_status if variant else product.stock_status
+    stock = variant.stock_quantity if variant else product.stock_quantity
+    if status == "outofstock":
+        raise CatalogError("out_of_stock", "this product or option is out of stock")
+    if stock is not None and quantity > stock:
+        raise CatalogError("not_enough_stock", f"only {stock} left")
+    return CartLine(
+        product_id=product.id,
+        sku=variant.sku if variant else product.id,
+        name=product.name.en,
+        options=chosen,
+        quantity=quantity,
+        unit_price=variant.price if variant else product.price,
+    )
+
+
+def _options(product: Product, wanted: dict[str, str]) -> dict[str, str]:
+    """Wanted options checked against the product's axes; single-value axes filled in."""
+    for axis, value in wanted.items():
+        if value not in product.options.get(axis, ()):
+            raise CatalogError("unknown_option", f"{axis}: {value} is not offered")
+    chosen = dict(wanted)
+    for axis, values in product.options.items():
+        if axis not in chosen and len(values) == 1:
+            chosen[axis] = values[0]  # nothing to choose
+    return chosen
+
+
+def _slug(text: str) -> str:
+    # The catalog's spelling: "Natural Titanium" -> natural-titanium, "512GB" -> 512-gb.
+    text = re.sub(r"(\d)(gb|tb)\b", r"\1 \2", text.lower())
+    text = re.sub(r"\b1 tb\b", "1024", re.sub(r"\b2 tb\b", "2048", text))
+    return "-".join(re.findall(r"[a-z0-9]+", text))
+
+
+def _with(cart: Cart, line: CartLine) -> Cart:
+    """The cart with the line added; the same variant again adds to its quantity."""
+    same = next((x for x in cart.lines if x.sku == line.sku), None)
+    if same is None:
+        return Cart(lines=(*cart.lines, line))
+    merged = same.model_copy(update={"quantity": same.quantity + line.quantity})
+    return Cart(lines=tuple(merged if x is same else x for x in cart.lines))

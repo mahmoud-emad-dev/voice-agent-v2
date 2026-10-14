@@ -58,10 +58,31 @@ class OpenCart(_Command):
     type: Literal["open_cart"] = "open_cart"
 
 
+class ShowCartProposal(_Command):
+    """A confirm card for an exact cart line. Only the visitor's click on it adds the line
+    (POST .../cart/proposals/{proposal_id}/confirm); the command itself changes nothing."""
+
+    type: Literal["show_cart_proposal"] = "show_cart_proposal"
+    proposal_id: str
+    product_id: str
+    name: str
+    options: dict[str, str]
+    quantity: int
+    unit_price: float
+    currency: str
+    image: str | None
+
+
 UICommand = Annotated[
-    ShowProducts | HighlightProducts | ShowProductPreview | OpenCart,
+    ShowProducts | HighlightProducts | ShowProductPreview | OpenCart | ShowCartProposal,
     Field(discriminator="type"),
 ]
 UI_COMMAND_TYPES = frozenset(
-    {"show_products", "highlight_products", "show_product_preview", "open_cart"}
+    {
+        "show_products",
+        "highlight_products",
+        "show_product_preview",
+        "open_cart",
+        "show_cart_proposal",
+    }
 )

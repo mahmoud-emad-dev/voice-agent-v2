@@ -25,6 +25,10 @@ CatalogErrorCode = Literal[
     "unknown_product",
     "unknown_topic",  # a policy topic the shop has no policy for
     "bad_price_range",
+    "unknown_option",  # a variant option the product does not have
+    "choose_option",  # the product has variants and the visitor has not chosen one
+    "out_of_stock",
+    "not_enough_stock",
 ]
 
 

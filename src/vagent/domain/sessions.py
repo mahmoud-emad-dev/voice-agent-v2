@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.domain.cart import Cart
+from vagent.domain.cart import Cart, CartProposal
 from vagent.domain.page import PageState
 from vagent.domain.turns import Message
 
@@ -51,3 +51,5 @@ class Session(BaseModel):
     page: PageState | None = None
     # The fake shop cart of this visit (P3): changed only by confirmed effects.
     cart: Cart = Cart()
+    # Cart lines the agent offered in this visit, newest last (bounded by the cart service).
+    proposals: tuple[CartProposal, ...] = ()

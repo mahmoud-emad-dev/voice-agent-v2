@@ -177,3 +177,17 @@ class UIAckRequest(BaseModel):
     site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
     acks: list[UIAck] = Field(min_length=1, max_length=20)
+
+
+class CartConfirmRequest(BaseModel):
+    """The visitor's click on a cart proposal's confirm button.
+
+    `idempotency_key` is made by the widget once per click and reused by its retries;
+    the proposal itself is applied at most once whatever the keys.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")

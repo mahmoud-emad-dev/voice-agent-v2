@@ -13,10 +13,12 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.application.cart import MAX_QUANTITY
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
 from vagent.domain.events import (
+    CartLineProposed,
     CartViewed,
     PolicyViewed,
     ProductsFound,
@@ -300,6 +302,58 @@ async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
     )
 
 
+# ---- propose_add_to_cart ----------------------------------------------------------------
+
+
+class ProposeAddToCartArgs(_Args):
+    product_id: str = Field(min_length=1, max_length=40, description="The product id.")
+    quantity: int = Field(default=1, ge=1, le=MAX_QUANTITY)
+    variant: str | None = Field(
+        default=None,
+        max_length=60,
+        description=(
+            'The option values the visitor chose, from get_product options, e.g. "512" or '
+            '"black 256". Leave out what they have not chosen.'
+        ),
+    )
+
+
+class ProposalResult(BaseModel):
+    proposal_id: str
+    name: str
+    options: dict[str, str] | None = None
+    quantity: int
+    unit_price: float
+    status: Literal["awaiting_visitor_confirmation"] = "awaiting_visitor_confirmation"
+
+
+async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
+    assert ctx.cart is not None  # the runner checks `requires`
+    proposal = await ctx.cart.propose(
+        _catalog(ctx), ctx.session.session_id, args.product_id, args.quantity, args.variant
+    )
+    line = proposal.line
+    return ToolOutput(
+        ProposalResult(
+            proposal_id=proposal.proposal_id,
+            name=line.name,
+            options=line.options or None,
+            quantity=line.quantity,
+            unit_price=line.unit_price,
+        ),
+        (
+            CartLineProposed(
+                proposal_id=proposal.proposal_id,
+                product_id=line.product_id,
+                sku=line.sku,
+                options=line.options,
+                quantity=line.quantity,
+                unit_price=line.unit_price,
+            ),
+        ),
+    )
+
+
 def _catalog(ctx: ToolContext) -> CatalogService:
     assert ctx.catalog is not None  # the runner checks `requires`
     return ctx.catalog
@@ -360,6 +414,21 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=get_cart,
             requires=frozenset({"catalog"}),  # no shop data, no cart
+        ),
+        ToolSpec(
+            name="propose_add_to_cart",
+            description=(
+                "Offer the visitor an exact cart line to confirm: shows them a card with the "
+                "product, option, quantity and price and an Add button. It does not add "
+                "anything: only their click on the card does. Use it when they ask to add "
+                "or buy a specific product; if it has options (storage, color) they have not "
+                "chosen, ask first. After it, tell them to confirm on the card."
+            ),
+            args=ProposeAddToCartArgs,
+            authority="proposal",
+            group="cart",
+            handler=propose_add_to_cart,
+            requires=frozenset({"catalog", "cart"}),
         ),
     )
 )
