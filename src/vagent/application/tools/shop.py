@@ -420,9 +420,11 @@ SHOP_TOOLS = ToolRegistry(
             description=(
                 "Offer the visitor an exact cart line to confirm: shows them a card with the "
                 "product, option, quantity and price and an Add button. It does not add "
-                "anything: only their click on the card does. Use it when they ask to add "
-                "or buy a specific product; if it has options (storage, color) they have not "
-                "chosen, ask first. After it, tell them to confirm on the card."
+                "anything: only their click on the card does. Call it whenever they ask to "
+                "add or buy a specific product; the card exists only if you call it, so never "
+                "mention a card without calling it. For the product open on their page, use "
+                "the options selected there. If it has options they have not chosen, ask "
+                "first. After it, tell them to confirm on the card."
             ),
             args=ProposeAddToCartArgs,
             authority="proposal",
