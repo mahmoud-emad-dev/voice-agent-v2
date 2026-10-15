@@ -78,6 +78,10 @@ def score(reply: str, calls: list[dict[str, Any]], expect: Mapping[str, Any]) ->
             else:
                 got = call["args"].get(key)
                 check("semantic", _equal(got, value), f"{tool}.{key}={got!r}, want {value!r}")
+    for tool in expect.get("ok") or []:
+        call = _first(calls, tool)
+        if call is not None:
+            check("result", call["status"] == "ok", f"{tool} {call['status']}")
     for tool, forbidden in (expect.get("forbid_args") or {}).items():
         call = _first(calls, tool)
         if call:

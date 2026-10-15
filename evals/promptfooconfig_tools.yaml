@@ -1,4 +1,4 @@
-# tool_v0 through our TurnService: the configured model with the site's tools (set
+# tool_v0 + cart_v0 through our TurnService: the configured model with the site's tools (set
 # VAGENT_MODEL__TOOLS=true). Run from the repository root with the repository on PYTHONPATH.
 description: tool_v0 (tool calling, visual references, grounding)
 
@@ -6,7 +6,9 @@ providers:
   - id: file://promptfoo_provider.py
     label: vagent
 
-tests: file://tools/tool_v0.yaml
+tests:
+  - file://tools/tool_v0.yaml
+  - file://tools/cart_v0.yaml
 
 defaultTest:
   vars:

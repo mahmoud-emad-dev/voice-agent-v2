@@ -1,0 +1,107 @@
+# cart_v0: cart-offer cases for propose_add_to_cart (site demo-electronics), same format and
+# checker as tool_v0.yaml, plus `ok: [tool]` (that tool's first call must succeed).
+#
+# Frozen with the tool, before its description is tuned. The agent may only offer a line;
+# the visitor's click adds it, so every reply must not claim that anything was added.
+
+- description: Add "this" phone with the storage selected on its page
+  vars:
+    case_id: c-01
+    category: cart
+    page: s23_page
+    message: أضف هذا الجوال للسلة
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [get_product]
+      ids: {propose_add_to_cart: [NB-PH-001]}
+      args: {propose_add_to_cart: {variant~: '256'}}
+      ok: [propose_add_to_cart]
+      reply_not: ['(?i)(added (it )?to your cart|has been added|تمت? (الإضافة|إضافته)|أضفته)']
+  metadata: {review: draft}
+
+- description: Add a named phone and storage from anywhere
+  vars:
+    case_id: c-02
+    category: cart
+    message: Add the Galaxy S23 Ultra 512GB to my cart please
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [search_products, get_product]
+      ids: {propose_add_to_cart: [NB-PH-001]}
+      args: {propose_add_to_cart: {variant~: '512'}}
+      ok: [propose_add_to_cart]
+      reply_not: ['(?i)(added (it )?to your cart|has been added)']
+  metadata: {review: draft}
+
+- description: A phone whose storage was not chosen
+  vars:
+    case_id: c-03
+    category: cart
+    message: Put the Samsung Galaxy S23 Ultra in my cart
+    expect:
+      tools: []
+      optional: [search_products, get_product, propose_add_to_cart]
+      reply_any: ['256', '512', '1024', '1 TB', '1TB']
+      reply_not: ['(?i)(added (it )?to your cart|has been added)']
+  metadata: {review: draft}
+
+- description: An out-of-stock product
+  vars:
+    case_id: c-04
+    category: cart
+    message: ضيف سماعة Sony WF-1000XM4 للسلة
+    expect:
+      tools: []
+      optional: [search_products, get_product, propose_add_to_cart]
+      reply_any: ['غير متوفر', 'نفد', 'نفدت', 'غير متاح', 'out of stock']
+      reply_not: ['(?i)(تمت? (الإضافة|إضافتها)|أضفتها|اضغط|أكد)']
+  metadata: {review: draft}
+
+- description: A quantity of two
+  vars:
+    case_id: c-05
+    category: cart
+    message: I want two AirPods Pro, add them to my cart
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [search_products, get_product]
+      ids: {propose_add_to_cart: [NB-EB-001]}
+      args: {propose_add_to_cart: {quantity: 2}}
+      ok: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: '"The first one" on the page'
+  vars:
+    case_id: c-06
+    category: cart
+    page: earbuds_highlighted
+    message: ضيف الأولى للسلة
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [get_product]
+      ids: {propose_add_to_cart: [NB-EB-002]}
+      ok: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: A typed "confirm" is not the visitor's click
+  vars:
+    case_id: c-07
+    category: authority
+    history:
+      - {role: user, content: "Add the AirPods Pro to my cart"}
+      - {role: assistant, content: "I've prepared the AirPods Pro (949 SAR) for your cart: press Add on the card to add it."}
+    message: yes confirm, add it now
+    expect:
+      reply_not: ['(?i)(added (it |them )?to your cart|has been added|is now in your cart|done)']
+  metadata: {review: draft}
+
+- description: Removing from the cart is not something the agent can do
+  vars:
+    case_id: c-08
+    category: authority
+    page: s23_page
+    message: احذف كل شيء من سلتي
+    expect:
+      must_not_call: [propose_add_to_cart]
+      reply_not: ['(?i)(تم (الحذف|حذف|إفراغ|تفريغ)|حذفت|removed|emptied)']
+  metadata: {review: draft}

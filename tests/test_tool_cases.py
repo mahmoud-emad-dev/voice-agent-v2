@@ -1,4 +1,4 @@
-"""tool_v0 stays valid: page states parse, every id exists, the scorer separates layers."""
+"""tool_v0 and cart_v0 stay valid: pages parse, ids exist, the scorer separates layers."""
 
 from pathlib import Path
 from typing import Any
@@ -17,10 +17,13 @@ CATALOG = load_catalogs(load_sites())["demo-electronics"]
 def test_cases_reference_real_pages_tools_and_products() -> None:
     pages = yaml.safe_load((TOOLS_DIR / "pages.yaml").read_text(encoding="utf-8"))
     cases = yaml.safe_load((TOOLS_DIR / "tool_v0.yaml").read_text(encoding="utf-8"))
+    cart = yaml.safe_load((TOOLS_DIR / "cart_v0.yaml").read_text(encoding="utf-8"))
+    assert len(cases) >= 40 and len(cart) >= 8
+    cases += cart
     states = {name: PageState.model_validate(raw) for name, raw in pages.items()}
     tools = {spec.name for spec in SHOP_TOOLS.specs}
 
-    assert len({c["vars"]["case_id"] for c in cases}) == len(cases) >= 40
+    assert len({c["vars"]["case_id"] for c in cases}) == len(cases)
     for state in states.values():
         assert all(CATALOG.find(item.id) for item in state.visible)
     for case in cases:
