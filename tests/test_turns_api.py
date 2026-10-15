@@ -234,3 +234,19 @@ def test_only_the_visitors_confirm_adds_to_the_cart_and_only_once(tmp_path: Path
         ("added", "click-0001"),
         ("already_added", "click-0001"),
     ]
+
+
+def test_a_deployment_can_offer_fewer_tools(tmp_path: Path) -> None:
+    policy = ToolCall("c1", "get_policy", {"topic": "shipping"})
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "t.jsonl"},
+        model={"tools": True},
+        tools={"only": ["search_products", "get_product"]},
+    )
+    model = FakeTextModel(scripts=[[[policy], "ok"]])
+    with TestClient(create_app(settings, model)) as client:
+        client.post("/api/v1/turns", json={"site_id": "demo-electronics", "message": "fees?"})
+
+    record = ledger(tmp_path)[-1]
+    assert record["tool_calls"][0]["status"] == "unknown_tool"  # not offered here

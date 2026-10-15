@@ -179,6 +179,9 @@ def build_turn_service(
         catalogs=load_catalogs(sites),
         policies=load_policies(sites),
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
-        tools=ToolRunner(SHOP_TOOLS, max_rounds=settings.tools.max_rounds),
+        tools=ToolRunner(
+            SHOP_TOOLS.only(settings.tools.only) if settings.tools.only else SHOP_TOOLS,
+            max_rounds=settings.tools.max_rounds,
+        ),
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
     )

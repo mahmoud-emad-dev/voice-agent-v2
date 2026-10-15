@@ -108,6 +108,8 @@ class ToolSettings(BaseModel):
     # Tool rounds per turn; one round is every call the model makes at once. Past it the
     # model is told to answer, and a further call ends the turn.
     max_rounds: int = Field(default=3, ge=1, le=6)
+    # Offer only these tools (names); None: every tool the site's data supports.
+    only: list[str] | None = None
 
 
 class SessionSettings(BaseModel):
