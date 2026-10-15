@@ -71,7 +71,7 @@ class AgentWidget extends HTMLElement {
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <button class="close" type="button">×</button></header>
         <ol class="log"></ol>
-        <form><textarea rows="1" maxlength="2000" dir="auto"></textarea><button class="send" type="submit">➤</button></form>
+        <form><textarea rows="1" maxlength="2000"></textarea><button class="send" type="submit">➤</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
@@ -82,6 +82,9 @@ class AgentWidget extends HTMLElement {
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
+    // Typed text takes its own direction; the empty field (its placeholder) the widget's.
+    const direction = () => { this.ui.input.dir = this.ui.input.value ? "auto" : ""; };
+    this.ui.input.addEventListener("input", direction);
     this.ui.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.submit(); }
     });
@@ -144,7 +147,7 @@ class AgentWidget extends HTMLElement {
   async submit(retryText) {
     const text = (retryText ?? this.ui.input.value).trim();
     if (!text || this.busy) return;
-    if (!retryText) { this.ui.input.value = ""; this.addBubble("user", text); }
+    if (!retryText) { this.ui.input.value = ""; this.ui.input.dir = ""; this.addBubble("user", text); }
     this.busy = true;
     this.ui.send.disabled = true;
     this.effects.clear(); // an old highlight must not outlive the turn it belonged to
