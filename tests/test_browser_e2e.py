@@ -176,3 +176,30 @@ def test_the_panel_moves_off_a_highlighted_card_it_would_cover(tmp_path: Path) -
         assert rings(page) == [covered]
         assert page.locator("agent-widget").get_attribute("data-dock") == "start"
         assert page.locator("agent-widget .msg.user").first.get_attribute("dir") == "auto"
+
+
+def test_a_cart_offer_adds_only_on_the_visitors_click_and_only_once(tmp_path: Path) -> None:
+    offer = [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "512"})]
+    with shop([[offer, "Confirm on the card to add it."]], tmp_path) as (page, _):
+        ask(page, "add the S23 Ultra 512 to my cart")
+        card = page.locator("agent-widget .card.offer")
+        assert "5,199 SAR" in card.inner_text() and "512" in card.inner_text()
+        assert page.locator("#cart-count").inner_text() == "0"  # offered, not added
+        shot(page, "7-cart-offer")
+        button = card.locator("button.primary")
+        button.dblclick()  # an impatient double click is still one effect
+        page.wait_for_function(
+            "() => document.querySelector('agent-widget').shadowRoot"
+            ".querySelector('.card.offer .note').textContent !== ''"
+        )
+        shot(page, "8-cart-added")
+        assert page.locator("#cart-count").inner_text() == "1"
+    effects = [r for r in _records(tmp_path) if r["kind"] == "cart_effect"]
+    assert [e["status"] for e in effects] == ["added"]
+    assert [(a["type"], a["status"]) for a in acks(tmp_path)][-1] == ("cart_mirror", "done")
+
+
+def _records(tmp_path: Path) -> list[dict[str, Any]]:
+    time.sleep(0.3)
+    lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]

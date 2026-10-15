@@ -23,6 +23,7 @@ module scripts and the API calls are cross-origin.
 | `locate(productId, {reveal})` | `Promise<Element \| null>`: the element that represents the product (its card, or the product area on its own page). With `reveal`, render it first if it is further down the current listing. Never scroll; the widget does |
 | `openProduct(productId)` | open the product's page; `{ok}` |
 | `openCart()` | show the cart; `{ok}` |
+| `addToCart(productId, {quantity, options})` | optional: add the line to the page's own cart after the visitor confirmed it in the widget; `{ok}` or `{ok: false, error}` |
 | `mount(element)` | optional: place the widget's element in a slot of your own |
 
 `PageState` is the server's page contract (`src/vagent/domain/page.py`): `view`
@@ -47,6 +48,7 @@ The agent's server sends only these semantic commands, derived from verified too
 | `highlight_products` | `locate(id, {reveal: true})` for each id, scroll the first into view, draw numbered rings; replaced by the next highlight, removed when the element leaves the page, at the next message, or after a few seconds |
 | `show_product_preview` | a card in the conversation (photo, name, price, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart()` |
+| `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`), and on `added` calls `addToCart` so the page's cart follows |
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.

@@ -108,6 +108,12 @@ window.AgentHost = {
     return { ok: true };
   },
   async openCart() { state = { ...state, view: "cart" }; render(); return { ok: true }; },
+  // The page's own cart follows the agent's after a confirmed add (quantity per line).
+  async addToCart(productId, { quantity }) {
+    for (let i = 0; i < quantity; i++) cart.push(productId);
+    render();
+    return { ok: true };
+  },
 };
 
 const categorySelect = document.getElementById("category");

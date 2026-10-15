@@ -20,16 +20,24 @@ const TEXT = {
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
     retry: "Try again", failed: "Something went wrong.", offline: "You are offline.", openProduct: "Open",
     outOfStock: "Out of stock",
+    add: "Add to cart", notNow: "Not now", adding: "Adding…",
+    offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
+             expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added" },
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
-             get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…" },
+             get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
+             propose_add_to_cart: "Preparing your cart…" },
   },
   ar: {
     title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
     retry: "حاول مرة أخرى", failed: "حدث خطأ.", offline: "أنت غير متصل.", openProduct: "افتح",
     outOfStock: "غير متوفر",
+    add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
+    offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
+             expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة" },
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
-             get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…" },
+             get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
+             propose_add_to_cart: "أجهز السلة…" },
   },
 };
 
@@ -167,7 +175,7 @@ class AgentWidget extends HTMLElement {
             const received = performance.now();
             chain = chain.then(async () => {
               const outcome = turn === this.turnId
-                ? await this.effects.run(command)
+                ? await this.effects.run(command, { turn, seq: event.seq + i })
                 : { status: "stale" };
               acks.push({ seq: event.seq + i, type: String(command.type).slice(0, 40), ...outcome,
                           ms: Math.round(performance.now() - received) });
@@ -260,8 +268,14 @@ class AgentWidget extends HTMLElement {
     name.textContent = card.name;
     const price = document.createElement("span");
     price.className = "price";
-    price.textContent = `${card.price.toLocaleString("en")} ${card.currency}`;
+    const amount = card.kind === "offer" ? card.unit_price * card.quantity : card.price;
+    price.textContent = `${amount.toLocaleString("en")} ${card.currency}`;
     body.append(name, price);
+    item.dataset.productId = card.product_id;
+    if (card.kind === "offer") {
+      this.fillOffer(item, body, card);
+      return;
+    }
     if (card.key) {
       const key = document.createElement("small");
       key.textContent = card.key;
@@ -282,6 +296,60 @@ class AgentWidget extends HTMLElement {
     item.dataset.productId = card.product_id;
     this.ui.log.append(item);
     this.scrollLog();
+  }
+
+  /** An exact cart offer: nothing is added until the visitor clicks Add (an explicit event). */
+  fillOffer(item, body, card) {
+    item.classList.add("offer");
+    const terms = document.createElement("small");
+    const options = Object.values(card.options || {}).join(" · ");
+    terms.textContent = [options, `× ${card.quantity}`].filter(Boolean).join("  ");
+    const note = document.createElement("small");
+    note.className = "note";
+    note.setAttribute("role", "status");
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "primary";
+    add.textContent = this.t.add;
+    const later = document.createElement("button");
+    later.type = "button";
+    later.textContent = this.t.notNow;
+    const actions = document.createElement("p");
+    actions.className = "actions";
+    actions.append(add, later);
+    body.append(terms, actions, note);
+    item.append(body);
+    this.ui.log.append(item);
+    this.scrollLog();
+
+    const settle = (text) => { actions.remove(); note.textContent = text; };
+    later.addEventListener("click", () => settle(this.t.offer.dismissed));
+    // One key per offer: a retry or second click is the same effect. (randomUUID needs a
+    // secure context; getRandomValues does not.)
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    add.addEventListener("click", async () => {
+      add.disabled = later.disabled = true;
+      add.textContent = this.t.adding;
+      const sessionId = sessionStorage.getItem(this.sessionKey);
+      const result = await this.api.confirm(card.proposal_id, sessionId, key);
+      if (result.status === "error") {
+        add.disabled = later.disabled = false;
+        add.textContent = this.t.add;
+        note.textContent = this.t.offer.error;
+        return;
+      }
+      settle(this.t.offer[result.status] || this.t.offer.error);
+      if (result.status !== "added") return;
+      // Our cart changed; the page's own cart follows it (a mirror, reported as an ack).
+      let mirror = { status: "done", detail: "no host cart" };
+      try {
+        const done = await this.host?.addToCart?.(card.product_id, { quantity: card.quantity, options: card.options });
+        if (done) mirror = done.ok === false ? { status: "failed", detail: String(done.error).slice(0, 120) } : { status: "done" };
+      } catch (error) {
+        mirror = { status: "failed", detail: String(error?.message || error).slice(0, 120) };
+      }
+      if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);
+    });
   }
 
   addError(text, retryable) {

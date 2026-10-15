@@ -54,6 +54,8 @@ function nabdHost(nabd) {
     locate: (productId, options) => nabd.locate(productId, options),
     openProduct: (productId) => nabd.actions.openProduct(productId),
     openCart: () => nabd.actions.navigate("/cart"),
+    addToCart: (productId, { quantity, options }) =>
+      nabd.actions.addToCart(productId, { quantity, variation: options }),
     mount: nabd.mount ? (el) => nabd.mount(el) : undefined,
   };
 }

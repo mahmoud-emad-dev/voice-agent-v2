@@ -38,6 +38,23 @@ export class AgentApi {
     }
   }
 
+  /** The visitor confirmed a cart offer. One retry on a network error, with the same key, so a
+   * lost answer cannot add twice. Resolves to the server's result or {status: "error"}. */
+  async confirm(proposalId, sessionId, key) {
+    const body = JSON.stringify({ site_id: this.siteId, session_id: sessionId, idempotency_key: key });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await fetch(`${this.base}/api/v1/cart/proposals/${encodeURIComponent(proposalId)}/confirm`, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body,
+        });
+        return response.ok ? await response.json() : { status: "error", detail: String(response.status) };
+      } catch {
+        /* network: try once more with the same key */
+      }
+    }
+    return { status: "error", detail: "network" };
+  }
+
   /** Report what happened to a turn's page commands. Best effort: never throws. */
   async ack(turnId, sessionId, acks) {
     if (!acks.length) return;

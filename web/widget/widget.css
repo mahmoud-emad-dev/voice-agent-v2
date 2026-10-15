@@ -66,6 +66,12 @@ h2 { margin: 0; font-size: 15px; }
 .card small { color: var(--va-muted); }
 .card .stock { color: var(--va-danger); }
 .card button { align-self: flex-start; color: var(--va-accent); margin-block-start: 4px; }
+.card .actions { display: flex; gap: 8px; margin: 4px 0 0; }
+.card .actions button { margin: 0; }
+.card button.primary { background: var(--va-accent); color: #fff; border-color: var(--va-accent); }
+.card button:disabled { opacity: 0.6; cursor: default; }
+.card .note:empty { display: none; }
+.card .note { color: var(--va-text); font-weight: 600; }
 
 form { display: flex; gap: 8px; padding: 10px 12px; border-block-start: 1px solid var(--va-surface); }
 textarea { flex: 1; resize: none; border: 1px solid #d0d7de; border-radius: 12px; padding: 9px 12px; font: inherit; font-size: 14px; }

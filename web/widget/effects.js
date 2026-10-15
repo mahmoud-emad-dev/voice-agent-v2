@@ -3,7 +3,8 @@
 // highlight is drawn by the widget around the element the host locates, so it works on
 // sites whose styles we do not own, and it follows the element while the page scrolls.
 
-export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart"]);
+export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
+                              "show_cart_proposal"]);
 const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
 
 export class Effects {
@@ -21,8 +22,8 @@ export class Effects {
     this.frame = null;
   }
 
-  /** Run one command; resolves to an ack {status, detail}. Never throws. */
-  async run(command) {
+  /** Run one command (`where`: its turn and seq); resolves to an ack {status, detail}. Never throws. */
+  async run(command, where = {}) {
     if (!command || !KNOWN.has(command.type)) return { status: "rejected", detail: `unknown ${command?.type}` };
     try {
       switch (command.type) {
@@ -32,6 +33,10 @@ export class Effects {
           return await this.highlight(command.product_ids, command.reason);
         case "show_product_preview":
           this.showCard({ kind: "preview", ...command });
+          return { status: "done" };
+        case "show_cart_proposal":
+          // Only shows the offer: the visitor's click on its button is what adds it.
+          this.showCard({ kind: "offer", ...command, ...where });
           return { status: "done" };
         case "open_cart": {
           const result = await this.host.openCart();
