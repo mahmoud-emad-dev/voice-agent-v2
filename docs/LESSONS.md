@@ -93,6 +93,43 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** runs are planned against the daily token budget, and probes use the smallest set of cases that answers the question.
 **How we test against recurrence:** run summaries count call errors separately from failed checks, so a rate-limited run is visible and not read as a quality drop.
 
+## P3 tools and page effects
+
+### 2026-10-13 — A checker can fail a correct answer
+**What we expected:** a tool case to fail only when the model or the tool was wrong.
+**What happened:** in the first tool run two of the misses were correct replies: one wrote a price as "5,199" and the check looked for "5199"; one answered through a different, equally valid tool.
+**Root cause / mental model:** a case encodes one way to be right; models find others.
+**What changed:** the checker normalises thousands separators, and cases list `optional` tools that may also be used; both before the cases were frozen.
+**How we test against recurrence:** every miss of a new case set is read before the set is frozen; checker changes after the freeze are not allowed.
+
+### 2026-10-13 — A smaller page description cost more per turn
+**What we expected:** fewer page tokens to make turns cheaper.
+**What happened:** the shortest formats (ids only, or JSON) saved 30–40 page tokens but the model then called tools to learn what it could have read, so input per turn rose by 60–80 % and 3 of 11 page cases failed.
+**Root cause / mental model:** page facts the model must otherwise fetch are cheaper on the page than in a tool round trip.
+**What changed:** page context keeps one line per visible product with catalog facts (`lines_v1`).
+**How we test against recurrence:** page cases record page tokens, input per turn and unnecessary calls together; a format is judged on all three.
+
+### 2026-10-14 — A product name at the end of a sentence was not found
+**What we expected:** a reply naming a product to highlight it.
+**What happened:** "… and Samsung Galaxy Z Flip3 5G." highlighted only the first product; on the demo store a name without its bracketed note ("… Lightning Connector" for "… Connector (MFi)") was missed too.
+**Root cause / mental model:** the catalog normaliser keeps dots for model numbers, so a sentence-final dot stuck to the name; replies shorten names.
+**What changed:** sentence-final dots are ignored, and names also match without a trailing note in brackets or the brand, in English and Arabic.
+**How we test against recurrence:** browser flows on the test host, plus unit cases for each spelling found on the demo store.
+
+### 2026-10-14 — Mixed-direction text needs its own direction
+**What we expected:** the widget's direction (from the page) to suit every message.
+**What happened:** on an Arabic page an English message showed its question mark and full stop on the wrong side; giving the input automatic direction then put the Arabic placeholder's ellipsis on the wrong side.
+**Root cause / mental model:** the bidi algorithm places neutral punctuation by the element's base direction; a message's base direction must come from its own text, while an empty field has none.
+**What changed:** messages and cards use automatic direction; the input does only while it has text.
+**How we test against recurrence:** the browser flows check the direction attribute; the lab-store screenshots are reviewed for each widget change.
+
+### 2026-10-15 — A gate in a pipeline did not stop the commit
+**What we expected:** a failing lint step to stop the commit command that followed it.
+**What happened:** twice a lint finding reached a commit: the gate's output went through `tail`, whose exit status replaced the gate's, and inside the gate `a && b` lines do not stop `set -e` when `a` fails.
+**Root cause / mental model:** shells report the last command of a pipeline or list.
+**What changed:** the gate runs one command per line under `set -eo pipefail`, and is called with `pipefail`; the findings were fixed in the next commit, never by rewriting history.
+**How we test against recurrence:** the gate prints its last step only when every step passed.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

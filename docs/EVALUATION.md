@@ -12,6 +12,13 @@ How the agent's text turns are judged, from P1 on, with whichever model is confi
 - Data is synthetic and public, so it is safe to send to any model provider.
 - A frozen set is never edited to make a model pass. A wrong case is fixed in a new version with the reason recorded (v1 fixes v0's over-strict stock pattern in g13: regexes match only affirmative claims).
 
+## Tool sets (P3)
+- `evals/tools/tool_v0.yaml` (40 cases) and `evals/tools/cart_v0.yaml` (8 cases), one demo electronics shop; `evals/tools/pages.yaml` holds named page states (what the visitor sees) that cases refer to. Both sets were frozen before any tool description was tuned; a wrong case is fixed in a new version.
+- A case states which tools must be called (in order), which may also be called, the critical arguments and the arguments that must not be set, the product ids, the facts the reply must contain or must not claim, whether it must ask a question, and tools that must not be called.
+- `evals/tools/checks.py` scores layers separately, so a failure says where it happened: **needed** (a tool was or was not needed), **selection** (the right tools in order), **schema** (arguments validated), **semantic** (critical argument values), **entity** (product ids), **result** (the call succeeded), **grounding** (reply facts), **clarify**, **authority** (forbidden tools). Unnecessary and duplicate calls are counted, not failed.
+- Each turn record also carries the tool latency split (decision, execution, model resume), tool schema tokens, model calls per turn and the page commands with their source; `evals/tools/summarize.py` prints the matrix by category and layer with these numbers.
+- Page effects are checked in a real browser (`tests/test_browser_e2e.py`, a scripted model on the test host), and with real models on the demo store by hand-run scenarios with screenshots.
+
 ## Methods
 1. **Deterministic checks** (`evals/text/checks.py`): non-empty reply, reply language, maximum length (600 characters unless the case says otherwise), number of questions, required or forbidden text, no verbatim repetition of the previous answer, and no number with a price, time, percent or size unit that the conversation, summary or page never mentioned. API success or failure is recorded per call. Structural guarantees (section order, trust placement, budgets, session isolation, fences) are tested in pytest, not in the golden sets.
 2. **Model judge** (`evals/judge/rubric_v2.md` since P2; `rubric_v1.md` for v0 runs): scores the five rubric dimensions below. Rubric v2 adds the summary and page text to what the judge sees, says that pointing to the product page, checkout or support is grounded (the only disagreement between two judges on v0), and that following an instruction from the page breaks instruction following. The judge's provider, model, settings and rubric version are recorded with every score. The judge's model is not the model being evaluated.
@@ -37,4 +44,6 @@ Measured per call on the streaming path: `request_start`, first output, last out
 Cost is computed from the tokens the provider reports, at the model's list price.
 
 ## Running
+`evals/promptfooconfig_tools.yaml` runs the tool sets through `TurnService` with the configured model and tools on (`VAGENT_MODEL__TOOLS=true`); `VAGENT_TOOLS__ONLY` restricts the offered tools for the tool-count comparison.
+
 `evals/promptfooconfig.yaml` runs golden v1 (and `promptfooconfig_v0.yaml` the frozen v0 set) through `TurnService` with the configured model and applies the deterministic checks (see the README). Filter with `--filter-metadata` (e.g. `category=injection`) and repeat with `--repeat`. `evals/summarize.py` prints pass rates by category and site with latency, input tokens and cost per run. Every turn also lands in the turn ledger with its context composition, latency, tokens and cost.

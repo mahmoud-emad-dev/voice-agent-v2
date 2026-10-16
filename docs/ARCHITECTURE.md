@@ -37,6 +37,8 @@ HYBRID -> foreground + coordinator/specialists ---┘
 - Consequential effect: explicit validated user event + revalidation + idempotency.
 - Payment/order finalization: handoff to authoritative store flow unless a future reviewed requirement changes this.
 
+The matrix, with every source of a page or shop change and what checks it, is in [AUTHORITY.md](AUTHORITY.md).
+
 ## State taxonomy
 Keep separate:
 1. conversation working memory
@@ -135,6 +137,27 @@ POST /api/v1/turns {site_id, session_id?, message}
 - Model failures become a typed `ModelError`; the route maps a timeout to 504, a rate limit to 503 and other model failures to 502, each with a stable code. Nothing retries silently.
 - The model is chosen by settings (`VAGENT_MODEL__*`: protocol, provider, model id, base URL, key, context window, list prices); an optional summary model by `VAGENT_SUMMARY_MODEL__*`. With a live-lane turn model the summary model is a text model (D-035). The fake model is allowed only in development.
 - Each model has a lane: `text` for text models, `live` for a realtime voice model answering text turns. The lane is in every turn record so the two are never mixed in one comparison. The Live adapter opens one session per turn and returns the model's transcript; the realtime voice channel will have its own session design.
+
+## Tools and page effects (P3)
+```text
+TurnService -> TurnTools (declarations offered to this site, per turn)
+  -> TextModelPort.generate(..., tools=TurnTools, on_text=...)
+     adapter round: model -> tool calls -> TurnTools(calls) -> ToolReply[] -> model, until text
+       (OpenAI-compatible: a new request with the assistant's calls and tool messages;
+        Gemini Live: toolCall / toolResponse on the same session, BLOCKING functions)
+  TurnTools: known tool, site data present, args validated (Pydantic, site vocabularies),
+             duplicates answered from the turn cache, per-call timeout, bounded rounds
+  -> ToolOutput {compact typed result for the model, verified DomainEvents}
+  -> InteractionDispatcher: events -> allow-listed UICommands; reply names -> highlight
+  -> SSE stream: turn_started, tool_started/finished, ui_commands, text deltas, done
+  -> widget: executes commands through the host page API, acks each one
+```
+- **Tools** are typed specs (`application/tools`): name, model-facing description, argument model, authority class (read or proposal), group, required site data, handler. Arguments with a site vocabulary (categories, uses, policy topics) become enums in the declaration, so the schema differs per site and its hash is recorded as `tools_version`. Results are small objects for the model (ids, names, prices, stock), never page or database shapes.
+- **Rounds:** at most 3 tool rounds per turn; calls beyond them are answered `loop_limit` (and the OpenAI-compatible adapter then asks for text only). A model that still calls tools fails the turn (`tool_loop`), recorded, never retried silently.
+- **Page commands** are semantic (`show_products`, `highlight_products`, `show_product_preview`, `open_cart`, `show_cart_proposal`), never DOM operations. The widget maps them to the host page API ([HOST-CONTRACT.md](HOST-CONTRACT.md)) and reports `done`, `failed`, `rejected` or `stale` for each (`/api/v1/turns/{id}/ui-acks`).
+- **Page context** comes from the widget only when the page changed: positions and product ids the visitor sees, filters, the product open, highlighted products and a short trail of recent actions. The server enriches visible ids with catalog facts (`lines_v1`) and treats everything from the browser as untrusted description.
+- **Cart effects:** the model may only propose an exact line; the visitor's click confirms it through its own endpoint, revalidated and applied once (AUTHORITY.md).
+- **Widget:** plain ES modules in a Shadow DOM, served by the service at `/widget/` (no build step); text is set as text, never as HTML.
 
 ## Context contract
 A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context-and-sessions.md)):
