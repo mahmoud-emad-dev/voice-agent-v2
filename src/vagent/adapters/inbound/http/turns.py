@@ -1,10 +1,34 @@
-"""POST /api/v1/turns: parse, call TurnService, map errors. No business rules here."""
+"""Turn endpoints: parse, call TurnService, map errors. No business rules here.
 
-from fastapi import APIRouter, HTTPException, Request, status
+POST /api/v1/turns          one JSON result when the turn is complete.
+POST /api/v1/turns/stream   the same turn as Server-Sent Events while it runs (see
+                            domain/turns.py, "streamed turn events"); errors arrive as an
+                            `error` event. If the client goes away, the turn is cancelled.
+POST /api/v1/turns/{turn_id}/ui-acks   the widget's report on the turn's page commands.
+POST /api/v1/cart/proposals/{proposal_id}/confirm   the visitor's click on a cart offer.
+"""
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Annotated
+
+import structlog
+from fastapi import APIRouter, HTTPException, Path, Request, status
+from fastapi.responses import StreamingResponse
 
 from vagent.application.ports import ModelError, UnknownSession
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
-from vagent.domain.turns import TurnRequest, TurnResult
+from vagent.domain.cart import CartConfirmResult
+from vagent.domain.turns import (
+    CartConfirmRequest,
+    TurnEvent,
+    TurnFailed,
+    TurnRequest,
+    TurnResult,
+    UIAckRequest,
+)
+
+logger = structlog.stdlib.get_logger("vagent.http")
 
 router = APIRouter(prefix="/api/v1", tags=["turns"])
 
@@ -39,3 +63,93 @@ async def create_turn(body: TurnRequest, request: Request) -> TurnResult:
     except ModelError as error:
         code, name = _MODEL_ERRORS.get(error.kind, (status.HTTP_502_BAD_GATEWAY, "model_error"))
         raise HTTPException(code, {"code": name, "kind": error.kind}) from error
+
+
+@router.post(
+    "/turns/{turn_id}/ui-acks",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={404: {"description": "unknown or expired session"}},
+)
+async def ui_acks(
+    turn_id: Annotated[str, Path(pattern=r"^[a-f0-9]{16}$")], body: UIAckRequest, request: Request
+) -> None:
+    service: TurnService = request.app.state.turn_service
+    try:
+        await service.record_ui_acks(turn_id, body)
+    except UnknownSession as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
+
+
+@router.post(
+    "/cart/proposals/{proposal_id}/confirm",
+    responses={404: {"description": "unknown or expired session"}},
+)
+async def confirm_cart(
+    proposal_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{8,32}$")],
+    body: CartConfirmRequest,
+    request: Request,
+) -> CartConfirmResult:
+    """Only this endpoint changes the cart, and only for a proposal of this session.
+
+    A repeat (double click, retry) answers `already_added` and changes nothing.
+    """
+    service: TurnService = request.app.state.turn_service
+    try:
+        done = await service.confirm_cart(proposal_id, body)
+    except UnknownSession as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
+    return CartConfirmResult(
+        status=done.status,
+        line=done.line,
+        cart_count=done.cart.count if done.cart else None,
+        subtotal=done.cart.subtotal if done.cart else None,
+        detail=done.detail or None,
+    )
+
+
+# Stream error codes: what the client should do. Retryable ones may be sent again as is.
+_RETRYABLE = {"session_busy", "model_timeout", "model_rate_limited", "model_error"}
+
+
+@router.post("/turns/stream", response_class=StreamingResponse)
+async def stream_turn(body: TurnRequest, request: Request) -> StreamingResponse:
+    service: TurnService = request.app.state.turn_service
+    queue: asyncio.Queue[TurnEvent | None] = asyncio.Queue()
+
+    async def run() -> None:
+        try:
+            await service.handle(body, emit=queue.put_nowait)
+        except Exception as error:
+            code = _stream_code(error)
+            if code == "internal_error":
+                logger.exception("streamed turn failed")
+            queue.put_nowait(TurnFailed(code=code, retryable=code in _RETRYABLE))
+        finally:
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(run())
+
+    async def events() -> AsyncIterator[str]:
+        try:
+            while (event := await queue.get()) is not None:
+                yield f"event: {event.type}\ndata: {event.model_dump_json()}\n\n"
+        finally:
+            if not task.done():  # the client left: stop the turn (nothing is stored)
+                task.cancel()
+
+    # no-cache and no proxy buffering: each event must reach the browser as it happens.
+    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
+
+
+def _stream_code(error: Exception) -> str:
+    match error:
+        case UnknownSite():
+            return "unknown_site"
+        case UnknownSession():
+            return "unknown_session"
+        case SessionBusy():
+            return "session_busy"
+        case ModelError():
+            return _MODEL_ERRORS.get(error.kind, (0, "model_error"))[1]
+    return "internal_error"

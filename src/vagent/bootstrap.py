@@ -4,6 +4,7 @@ Switching the model is a settings change; nothing in the application layer chang
 """
 
 import tomllib
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -13,23 +14,52 @@ from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
+from vagent.application.page_context import PagePolicy
 from vagent.application.ports import SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.runner import ToolRunner
+from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.turn_service import ContextPolicy, TurnService
 from vagent.config import ContextSettings, ModelSettings, Settings
+from vagent.domain.catalog import Catalog, PolicyBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
-from vagent.observability.measurement import append_record
+from vagent.observability.measurement import TurnRecord, append_record
 
 PACKAGE_DIR = Path(__file__).parent
 PROMPT_DIR = PACKAGE_DIR / "prompts"
 SITES_FILE = PACKAGE_DIR / "sites.toml"
+FIXTURE_DIR = PACKAGE_DIR / "fixtures"
 
 
 def load_sites(path: Path = SITES_FILE) -> dict[str, Site]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     return {site_id: Site(site_id=site_id, **fields) for site_id, fields in data.items()}
+
+
+def load_catalogs(sites: dict[str, Site]) -> dict[str, CatalogService]:
+    """Each site's catalog service, for sites that have a catalog fixture."""
+    return {
+        site_id: CatalogService(
+            Catalog.model_validate_json(
+                (FIXTURE_DIR / site.catalog / "catalog.json").read_text(encoding="utf-8")
+            )
+        )
+        for site_id, site in sites.items()
+        if site.catalog
+    }
+
+
+def load_policies(sites: dict[str, Site]) -> dict[str, PolicyBook]:
+    """Each site's policy book, for sites whose catalog fixture has one."""
+    books = {}
+    for site_id, site in sites.items():
+        path = FIXTURE_DIR / str(site.catalog) / "policies.json"
+        if site.catalog and path.exists():
+            books[site_id] = PolicyBook.model_validate_json(path.read_text(encoding="utf-8"))
+    return books
 
 
 def build_model(model: ModelSettings) -> TextModelPort:
@@ -58,7 +88,7 @@ def build_model(model: ModelSettings) -> TextModelPort:
                 api_key=model.api_key.get_secret_value(),
                 max_output_tokens=model.max_output_tokens,
                 timeout_s=model.timeout_s,
-                usage_grace_s=model.usage_wait_s,
+                usage_wait_s=model.usage_wait_s,
             )
 
 
@@ -83,6 +113,7 @@ def build_profile(info: ModelInfo, model: ModelSettings) -> ModelProfile:
         streaming=True,  # every adapter streams, so time to first token is always measured
         reasoning_effort=model.reasoning_effort,
         prompt_caching=model.prompt_caching,
+        tools=model.tools,
         pricing=Pricing(
             input_per_m=model.price_input_per_m,
             output_per_m=model.price_output_per_m,
@@ -112,8 +143,10 @@ def build_turn_service(
     *,
     summary_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
+    record: Callable[[TurnRecord], None] | None = None,
 ) -> TurnService:
-    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store."""
+    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store;
+    `record` (turn records) to appending to the configured turn ledger."""
     if sessions is None:
         sessions = InMemorySessionStore(
             idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
@@ -131,9 +164,10 @@ def build_turn_service(
         ),
         sessions,
     )
+    sites = load_sites()
     return TurnService(
         model,
-        sites=load_sites(),
+        sites=sites,
         prompts=PromptRegistry(
             PROMPT_DIR, core=settings.turns.prompt_version, site=settings.turns.site_prompt_version
         ),
@@ -141,5 +175,13 @@ def build_turn_service(
         context=context_policy(settings.context),
         sessions=sessions,
         summarizer=summarizer,
-        record=partial(append_record, settings.observability.turn_ledger_path),
+        record=record or partial(append_record, settings.observability.turn_ledger_path),
+        catalogs=load_catalogs(sites),
+        policies=load_policies(sites),
+        page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
+        tools=ToolRunner(
+            SHOP_TOOLS.only(settings.tools.only) if settings.tools.only else SHOP_TOOLS,
+            max_rounds=settings.tools.max_rounds,
+        ),
+        record_effects=partial(append_record, settings.observability.turn_ledger_path),
     )

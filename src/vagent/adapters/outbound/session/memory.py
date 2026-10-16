@@ -15,6 +15,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from vagent.application.ports import UnknownSession
+from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage, SessionSummary
 
 
@@ -57,6 +58,16 @@ class InMemorySessionStore:
             raise ValueError(f"cannot fold {folded} of {len(session.messages)} messages")
         update = {"summary": summary, "messages": session.messages[folded:]}
         self._put(session.model_copy(update=update))
+
+    async def set_page(self, session_id: str, page: PageState) -> None:
+        session = self._live(session_id)
+        self._put(session.model_copy(update={"page": page}))
+
+    async def update(self, session_id: str, change: Callable[[Session], Session]) -> Session:
+        # No await between read and write: in one event loop nothing else runs in between.
+        session = change(self._live(session_id))
+        self._put(session)
+        return session
 
     def _live(self, session_id: str) -> Session:
         self._expire()

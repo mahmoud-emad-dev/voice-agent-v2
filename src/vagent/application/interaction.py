@@ -1,0 +1,171 @@
+"""InteractionDispatcher: verified events -> allow-listed UICommands (dispatcher B).
+
+Dispatcher A is the ToolRunner (model -> tool). This one never sees model output as an
+instruction: it maps DomainEvents, plus the page the visitor reported, to semantic
+commands, the same way for every model. One dispatcher serves one turn, in two moments:
+
+- after each tool call (`on_events`), so the page moves while the answer is still coming:
+  a search shows its filters, order and products; a product looked up is highlighted if
+  it is on screen, or shown as a preview card if not; a cart read opens the cart;
+- after the reply (`on_reply`): the products the reply actually names, among the products
+  verified in this turn or visible on the page, are highlighted as recommended. Highlights
+  therefore follow what the agent said and never point at a product from an older page.
+
+Nothing here knows selectors, scrolling or timing; the widget owns presentation.
+"""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+
+from vagent.application.services.catalog import CatalogService, normalize
+from vagent.domain.catalog import Product
+from vagent.domain.events import (
+    CartLineProposed,
+    CartViewed,
+    DomainEvent,
+    PolicyViewed,
+    ProductsFound,
+    ProductViewed,
+)
+from vagent.domain.page import PageState
+from vagent.domain.ui_commands import (
+    HighlightProducts,
+    OpenCart,
+    ShowCartProposal,
+    ShowProductPreview,
+    ShowProducts,
+    UICommand,
+)
+
+MAX_HIGHLIGHT = 4
+_BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
+_ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
+
+
+@dataclass
+class InteractionDispatcher:
+    catalog: CatalogService
+    currency: str
+    page: PageState | None
+    commands: list[UICommand] = field(default_factory=list)
+    # Why each command was sent, aligned with `commands`: "event" (a verified DomainEvent)
+    # or "reply_names" (the reply named verified or visible products: highlight only).
+    sources: list[str] = field(default_factory=list)
+    _shown: list[str] = field(default_factory=list)  # ids on the listing after this turn
+    _found: list[str] = field(default_factory=list)  # ids verified by tools in this turn
+    _highlighted: list[str] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        if self.page and self.page.view != "product":
+            self._shown = [item.id for item in self.page.visible]
+
+    def on_events(self, events: Sequence[DomainEvent]) -> list[UICommand]:
+        """Commands for one tool call's events; also kept in `commands`."""
+        out: list[UICommand] = []
+        for event in events:
+            out += self._for_event(event)
+        self.commands += out
+        self.sources += ["event"] * len(out)
+        return out
+
+    def on_reply(self, reply: str) -> list[UICommand]:
+        """Highlight the verified or visible products the reply names."""
+        candidates = list(dict.fromkeys([*self._found, *self._shown]))
+        named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
+        if not named or named == self._highlighted:
+            return []
+        self._highlighted = named
+        out: list[UICommand] = [HighlightProducts(product_ids=named, reason="recommended")]
+        self.commands += out
+        self.sources.append("reply_names")
+        return out
+
+    def _for_event(self, event: DomainEvent) -> list[UICommand]:
+        match event:
+            case ProductsFound(total=0):
+                return []  # an empty result leaves the page as it is
+            case ProductsFound():
+                self._found += event.product_ids
+                self._shown = list(event.product_ids)
+                return [
+                    ShowProducts(
+                        search=event.search, product_ids=event.product_ids, total=event.total
+                    )
+                ]
+            case ProductViewed(product_id=pid):
+                self._found.append(pid)
+                if self.page and self.page.product and self.page.product.id == pid:
+                    return []  # the visitor is on its page already
+                if pid in self._shown:
+                    referenced = list(dict.fromkeys([*self._highlighted, pid]))[-MAX_HIGHLIGHT:]
+                    self._highlighted = referenced
+                    return [HighlightProducts(product_ids=referenced, reason="referenced")]
+                return [self._preview(pid)]
+            case CartViewed():
+                return [OpenCart()]
+            case PolicyViewed():
+                return []
+            case CartLineProposed():
+                product = self.catalog.get(event.product_id)
+                return [
+                    ShowCartProposal(
+                        proposal_id=event.proposal_id,
+                        product_id=product.id,
+                        name=product.name.en,
+                        options=event.options,
+                        quantity=event.quantity,
+                        unit_price=event.unit_price,
+                        currency=self.currency,
+                        image=product.image,
+                    )
+                ]
+        return []
+
+    def _preview(self, product_id: str) -> ShowProductPreview:
+        product = self.catalog.get(product_id)
+        return ShowProductPreview(
+            product_id=product.id,
+            name=product.name.en,
+            price=product.price,
+            currency=self.currency,
+            image=product.image,
+            key=", ".join(product.key_specs[:2]) or None,
+            in_stock=product.in_stock,
+        )
+
+
+def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogService) -> list[str]:
+    """Ids of the products a reply names, in reply order, at most MAX_HIGHLIGHT.
+
+    A product counts when its id, its full English or Arabic name, or its name without the
+    brand appears (also without a trailing bracketed note);
+    when one matched name contains another ("Galaxy S23 Ultra" vs "Galaxy S23"), only the
+    longer one counts.
+    """
+    # normalize keeps dots for model numbers ("2.5"); a dot that ends a sentence goes.
+    text = " " + re.sub(r"\.(?=\s|$)", " ", normalize(reply)) + " "
+    ids = set(_ID.findall(reply.upper()))
+    hits: list[tuple[int, str, str]] = []  # (position, id, matched name)
+    for product in products:
+        if product is None:
+            continue
+        pid = product.id
+        name = normalize(product.name.en)
+        brand = normalize(catalog.brand_name(product.brand))
+        short = name[len(brand) :].strip() if name.startswith(brand) else ""
+        # Replies often drop a trailing note in brackets: "... Connector (MFi)".
+        base = normalize(_BRACKETS.sub("", product.name.en))
+        base_short = base[len(brand) :].strip() if base.startswith(brand) else ""
+        arabic = normalize(_BRACKETS.sub("", product.name.ar))  # e.g. "جوال Samsung ..."
+        variants = [name, short, base, base_short, arabic]
+        for variant in (v for v in dict.fromkeys(variants) if len(v) >= 4):
+            if variant and (at := text.find(f" {variant} ")) >= 0:
+                hits.append((at, pid, variant))
+                break
+        else:
+            if pid in ids:
+                hits.append((reply.upper().find(pid), pid, pid.lower()))
+    names = [v for _, _, v in hits]
+    kept = [h for h in hits if not any(h[2] != other and h[2] in other for other in names)]
+    return list(dict.fromkeys(pid for _, pid, _ in sorted(kept)))[:MAX_HIGHLIGHT]

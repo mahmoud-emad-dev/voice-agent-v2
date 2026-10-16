@@ -1,0 +1,88 @@
+"""UICommands: the allow-listed, semantic things the widget may do on the host page.
+
+They say what to show, never how: no selectors, CSS, scroll positions or timings. The
+widget and the host page decide presentation, and the widget rejects any type it does not
+know. Commands come only from the InteractionDispatcher, which derives them from verified
+DomainEvents, so the same event gives the same commands whichever model was asked.
+"""
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from vagent.domain.events import SearchFilters
+
+
+class _Command(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class ShowProducts(_Command):
+    """Show this search on the listing: filters, order and the products found.
+
+    One command rather than separate filter/sort/show steps, so the page never sits in a
+    half-applied state between them.
+    """
+
+    type: Literal["show_products"] = "show_products"
+    search: SearchFilters
+    product_ids: list[str]
+    total: int
+
+
+class HighlightProducts(_Command):
+    """Draw attention to these products (reveal them first if they are off screen)."""
+
+    type: Literal["highlight_products"] = "highlight_products"
+    product_ids: list[str] = Field(min_length=1, max_length=4)
+    reason: Literal["recommended", "referenced"]
+
+
+class ShowProductPreview(_Command):
+    """A small card for a product that is not on screen, without leaving the page.
+
+    Its facts come from the catalog, so the widget needs no second lookup.
+    """
+
+    type: Literal["show_product_preview"] = "show_product_preview"
+    product_id: str
+    name: str
+    price: float
+    currency: str
+    image: str | None  # relative to the storefront's base URL
+    key: str | None
+    in_stock: bool
+
+
+class OpenCart(_Command):
+    type: Literal["open_cart"] = "open_cart"
+
+
+class ShowCartProposal(_Command):
+    """A confirm card for an exact cart line. Only the visitor's click on it adds the line
+    (POST .../cart/proposals/{proposal_id}/confirm); the command itself changes nothing."""
+
+    type: Literal["show_cart_proposal"] = "show_cart_proposal"
+    proposal_id: str
+    product_id: str
+    name: str
+    options: dict[str, str]
+    quantity: int
+    unit_price: float
+    currency: str
+    image: str | None
+
+
+UICommand = Annotated[
+    ShowProducts | HighlightProducts | ShowProductPreview | OpenCart | ShowCartProposal,
+    Field(discriminator="type"),
+]
+UI_COMMAND_TYPES = frozenset(
+    {
+        "show_products",
+        "highlight_products",
+        "show_product_preview",
+        "open_cart",
+        "show_cart_proposal",
+    }
+)

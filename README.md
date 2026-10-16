@@ -43,6 +43,16 @@ VAGENT_HTTP__CORS_ORIGINS='["http://localhost:8080"]' uv run uvicorn vagent.main
 python -m http.server 8080 -d clients/chat   # then open http://localhost:8080
 ```
 
+### Tools and the widget
+With a model that can call tools (`VAGENT_MODEL__TOOLS=true`), turns on the demo electronics shop use its catalog, policies and cart. The service serves the embeddable widget at `/widget/`; the test host page shows it on a small shop over the catalog fixture:
+
+```bash
+VAGENT_HTTP__CORS_ORIGINS='["http://localhost:8080"]' uv run uvicorn vagent.main:create_app --factory --port 8000
+python -m http.server 8080   # then open http://localhost:8080/web/test-host/?api=http://localhost:8000
+```
+
+A site embeds the widget with one module script and implements a small page API (`docs/HOST-CONTRACT.md`). Browser flows run with `uv run pytest tests/test_browser_e2e.py` and need an installed Google Chrome.
+
 ## Evaluation
 The golden cases in `evals/text/` run through the service with the configured model ([Promptfoo](https://www.promptfoo.dev/), Node 22+):
 
@@ -50,11 +60,13 @@ The golden cases in `evals/text/` run through the service with the configured mo
 PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@0.123.1 eval -c evals/promptfooconfig.yaml
 ```
 
-See `docs/EVALUATION.md` for the rubric and the rules.
+The tool cases (`evals/tools/`) run with `evals/promptfooconfig_tools.yaml` and the model's tools on; `evals/tools/summarize.py` prints the metric matrix. See `docs/EVALUATION.md` for the rubric and the rules.
 
 ## Docs
 - `docs/00_BRIEF.md`: purpose, goals, non-goals.
 - `docs/ARCHITECTURE.md`: accepted architecture principles.
+- `docs/AUTHORITY.md`: what the agent may do, and who decides.
+- `docs/HOST-CONTRACT.md`: embedding the widget in a site.
 - `docs/ENVIRONMENTS.md`: lifecycle and branches.
 - `docs/DECISIONS.md`, `docs/LESSONS.md`, `docs/adr/`: decisions and lessons.
 - `docs/phases/`: phase contracts.

@@ -2,14 +2,16 @@
 
 The text model has real implementations per API protocol plus a deterministic fake.
 Provider SDKs, HTTP details and error classes stay in the adapters; the application sees
-only ModelResponse and ModelError. The session store is in memory now and moves to a
+only ModelResponse, ModelError and the provider-neutral tool types (ToolDeclaration,
+ToolCall, ToolReply). The session store is in memory now and moves to a
 database later behind the same port.
 """
 
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
+from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
@@ -35,14 +37,79 @@ class ModelResponse:
     timing: ModelTiming
     reported_model: str | None = None
     finish_reason: str | None = None
+    model_calls: int = 1  # provider requests this reply took (more with tool rounds)
+    # Usage the provider sends only after the reply is complete (Live: after playback
+    # time). The reply is not held for it: the caller awaits it after answering, and it
+    # resolves to None if it does not come within the adapter's bound.
+    late_usage: Awaitable[Usage | None] | None = None
+
+
+@dataclass(frozen=True)
+class ToolDeclaration:
+    """A tool as the model sees it. `parameters` is a flat JSON Schema object the
+    application owns; adapters translate it to their provider's format."""
+
+    name: str
+    description: str
+    parameters: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A tool call as the provider sent it, before any validation."""
+
+    id: str  # the provider's call id (made up by the adapter if the provider sends none)
+    name: str
+    arguments: Mapping[str, Any] | str  # a JSON string when the provider sends one
+
+
+@dataclass(frozen=True)
+class ToolReply:
+    """What goes back to the model for one call: a compact JSON object."""
+
+    call_id: str
+    name: str
+    content: Mapping[str, Any]
+
+
+class ToolHandler(Protocol):
+    """The tools of one turn. The adapter calls it for each batch of calls the model makes
+    and sends the replies back the way its protocol does (a new request, or the same
+    socket). Bounds, validation and execution are the handler's, not the adapter's."""
+
+    @property
+    def declarations(self) -> Sequence[ToolDeclaration]: ...
+
+    @property
+    def exhausted(self) -> bool:
+        """True once the tool round limit is reached: adapters that can, stop offering
+        tools; any further call is answered with a limit error."""
+        ...
+
+    async def __call__(self, calls: Sequence[ToolCall]) -> Sequence[ToolReply]: ...
+
+
+# Receives the visible reply text as it streams.
+TextSink = Callable[[str], None]
 
 
 class TextModelPort(Protocol):
     @property
     def info(self) -> ModelInfo: ...
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
-        """Generate one reply. Raises ModelError; never retries on its own."""
+    async def generate(
+        self,
+        system: str,
+        messages: Sequence[Message],
+        *,
+        tools: ToolHandler | None = None,
+        on_text: TextSink | None = None,
+    ) -> ModelResponse:
+        """Generate one reply, calling `tools` as often as the model asks for them.
+
+        `on_text` receives the visible reply as it streams. Raises ModelError and never
+        retries on its own; exceptions raised by `tools` propagate unchanged.
+        """
         ...
 
     async def aclose(self) -> None: ...
@@ -69,5 +136,16 @@ class SessionStore(Protocol):
         """Replace the summary and drop the `folded` oldest messages it now covers.
 
         Raises UnknownSession.
+        """
+        ...
+
+    async def set_page(self, session_id: str, page: PageState) -> None:
+        """Remember the visitor's latest page state. Raises UnknownSession."""
+        ...
+
+    async def update(self, session_id: str, change: Callable[[Session], Session]) -> Session:
+        """Replace the session with `change(session)` atomically: no other write lands in
+        between, so check-then-write effects (a cart confirmation) happen once. `change`
+        must not block. Returns the new session. Raises UnknownSession.
         """
         ...

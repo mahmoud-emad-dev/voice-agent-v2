@@ -1,0 +1,205 @@
+"""End-to-end in a real browser: test host page + widget + streamed turns + page effects.
+
+The service runs in this process with a scripted fake model, so every flow is exact and
+free; real-model tool behaviour is measured by tool_v0. The browser is the installed
+Google Chrome driven by Playwright (no browser is downloaded); without it these tests are
+skipped. Screenshots go to $VAGENT_E2E_ARTIFACTS when set.
+"""
+
+import json
+import os
+import shutil
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+import uvicorn
+from fastapi.staticfiles import StaticFiles
+
+from vagent.adapters.outbound.llm.fake import FakeTextModel, Step
+from vagent.application.ports import ToolCall
+from vagent.config import Settings
+from vagent.main import create_app
+
+ROOT = Path(__file__).parents[1]
+pytestmark = pytest.mark.skipif(not shutil.which("google-chrome"), reason="needs Google Chrome")
+playwright = pytest.importorskip("playwright.sync_api")
+ARTIFACTS = os.environ.get("VAGENT_E2E_ARTIFACTS")
+
+
+@contextmanager
+def shop(scripts: list[list[Step]], tmp_path: Path) -> Iterator[tuple[Any, FakeTextModel]]:
+    """The service with the test host page, and a browser page on it with the widget open."""
+    model = FakeTextModel(scripts=scripts)
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
+        model={"tools": True},
+        http={"widget_dir": ROOT / "web" / "widget"},
+    )
+    app = create_app(settings, model)
+    app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))
+    app.mount("/fixture", StaticFiles(directory=ROOT / "src/vagent/fixtures/demo-electronics"))
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not server.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    base = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(channel="chrome", headless=True)
+            page = browser.new_page(viewport={"width": 1280, "height": 860})
+            page.goto(f"{base}/test-host/index.html?catalog=/fixture/catalog.json&api={base}")
+            page.locator("agent-widget .launcher").click()
+            yield page, model
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(5)
+
+
+def ask(page: Any, text: str) -> str:
+    """Send a message and wait for the finished reply; returns its text."""
+    replies = page.locator("agent-widget .msg.assistant")
+    before = replies.count()
+    page.locator("agent-widget textarea").fill(text)
+    page.keyboard.press("Enter")
+    page.wait_for_function(
+        """n => { const r = document.querySelector('agent-widget').shadowRoot;
+                 const m = r.querySelectorAll('.msg.assistant:not(.streaming)');
+                 return m.length > n && !r.querySelector('.send').disabled; }""",
+        arg=before,
+    )
+    return str(replies.last.inner_text())
+
+
+def grid(page: Any) -> list[str]:
+    cards = page.locator("#grid .card")
+    return [str(sku) for sku in cards.evaluate_all("cs => cs.map(c => c.dataset.sku)")]
+
+
+def rings(page: Any) -> list[str]:
+    return [
+        str(r)
+        for r in page.locator("agent-widget .fx .ring").evaluate_all(
+            "rs => rs.map(r => r.dataset.productId)"
+        )
+    ]
+
+
+def shot(page: Any, name: str) -> None:
+    if ARTIFACTS:
+        Path(ARTIFACTS).mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=f"{ARTIFACTS}/{name}.png")
+
+
+def acks(tmp_path: Path) -> list[dict[str, Any]]:
+    time.sleep(0.3)  # acks are posted after the reply
+    lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
+    return [a for r in map(json.loads, lines) if r["kind"] == "ui_ack" for a in r["acks"]]
+
+
+def search(**args: Any) -> list[ToolCall]:
+    return [ToolCall("c1", "search_products", args)]
+
+
+def test_search_reflects_filters_and_sort_and_highlights_the_named_product(tmp_path: Path) -> None:
+    reply = "The cheapest is the Samsung Galaxy Watch (46 mm) at 718 SAR."
+    with shop([[search(category="smartwatches", sort="price_asc"), reply]], tmp_path) as (page, _):
+        assert ask(page, "cheapest smartwatch?") == reply
+        assert grid(page) == ["NB-SW-001", "NB-SW-002"]
+        assert page.locator("#sort").input_value() == "price_asc"
+        assert page.locator("#category").input_value() == "smartwatches"
+        assert rings(page) == ["NB-SW-001"]
+        shot(page, "1-search-filter-highlight")
+    assert [(a["type"], a["status"]) for a in acks(tmp_path)] == [
+        ("show_products", "done"),
+        ("highlight_products", "done"),
+    ]
+
+
+def test_the_second_one_is_sent_by_position_and_framed_on_the_page(tmp_path: Path) -> None:
+    lookup = [ToolCall("c1", "get_product", {"product_id": "NB-PH-001"})]
+    with shop([[lookup, "Its battery is 5000 mAh."]], tmp_path) as (page, model):
+        ask(page, "التاني بطاريته كم؟")
+        shot(page, "2-visual-reference")
+        assert rings(page) == ["NB-PH-001"]
+        assert page.locator("agent-widget .fx .ring.referenced").count() == 1
+    # The page went to the server once, as positions and ids; the model read it as text.
+    sent = model.calls[0][1][-1].content
+    assert "2. NB-PH-001 Samsung Galaxy S23 Ultra" in sent
+
+
+def test_two_recommended_products_get_two_numbered_rings(tmp_path: Path) -> None:
+    reply = "Two picks: Galaxy S22 Ultra and Samsung Galaxy Z Flip3 5G."
+    script: list[Step] = [search(category="smartphones", brand="samsung", sort="price_asc"), reply]
+    with shop([script], tmp_path) as (page, _):
+        ask(page, "Samsung phones?")
+        shot(page, "3-two-highlights")
+        assert rings(page) == ["NB-PH-002", "NB-PH-003"]
+        badges = page.locator("agent-widget .fx .ring .badge").all_inner_texts()
+        assert badges == ["1", "2"]
+
+
+def test_a_product_not_on_screen_gets_a_preview_card_that_opens_it(tmp_path: Path) -> None:
+    lookup = [ToolCall("c1", "get_product", {"product_id": "NB-LP-002"})]
+    with shop([[lookup, "It has 8 GB of RAM."]], tmp_path) as (page, _):
+        ask(page, "How much RAM does the Surface Pro 9 have?")
+        card = page.locator("agent-widget .card")
+        assert "Microsoft Surface Pro 9" in card.inner_text() and "4,999 SAR" in card.inner_text()
+        shot(page, "4-preview-card")
+        card.locator("button").click()
+        page.wait_for_selector('#main .pp[data-sku="NB-LP-002"]')
+
+
+def test_a_conversation_turn_without_tools_leaves_the_page_alone(tmp_path: Path) -> None:
+    with shop([["Hello! How can I help?"]], tmp_path) as (page, _):
+        before = grid(page)
+        assert ask(page, "hello") == "Hello! How can I help?"
+        assert grid(page) == before and rings(page) == []
+        shot(page, "6-no-tool")
+    assert acks(tmp_path) == []
+
+
+def test_the_panel_moves_off_a_highlighted_card_it_would_cover(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, model):
+        covered = grid(page)[4]  # the fifth card sits under the open panel at 1280 px
+        model._scripts.append([[ToolCall("c1", "get_product", {"product_id": covered})], "Sure."])
+        ask(page, "the fifth one?")
+        shot(page, "5-panel-docked")
+        assert rings(page) == [covered]
+        assert page.locator("agent-widget").get_attribute("data-dock") == "start"
+        assert page.locator("agent-widget .msg.user").first.get_attribute("dir") == "auto"
+
+
+def test_a_cart_offer_adds_only_on_the_visitors_click_and_only_once(tmp_path: Path) -> None:
+    offer = [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "512"})]
+    with shop([[offer, "Confirm on the card to add it."]], tmp_path) as (page, _):
+        ask(page, "add the S23 Ultra 512 to my cart")
+        card = page.locator("agent-widget .card.offer")
+        assert "5,199 SAR" in card.inner_text() and "512" in card.inner_text()
+        assert page.locator("#cart-count").inner_text() == "0"  # offered, not added
+        shot(page, "7-cart-offer")
+        button = card.locator("button.primary")
+        button.dblclick()  # an impatient double click is still one effect
+        page.wait_for_function(
+            "() => document.querySelector('agent-widget').shadowRoot"
+            ".querySelector('.card.offer .note').textContent !== ''"
+        )
+        shot(page, "8-cart-added")
+        assert page.locator("#cart-count").inner_text() == "1"
+    effects = [r for r in _records(tmp_path) if r["kind"] == "cart_effect"]
+    assert [e["status"] for e in effects] == ["added"]
+    assert [(a["type"], a["status"]) for a in acks(tmp_path)][-1] == ("cart_mirror", "done")
+
+
+def _records(tmp_path: Path) -> list[dict[str, Any]]:
+    time.sleep(0.3)
+    lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]

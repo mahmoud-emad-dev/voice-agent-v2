@@ -1,5 +1,8 @@
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
+from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.config import Settings
 from vagent.main import create_app
 
@@ -33,3 +36,18 @@ def test_each_app_has_its_own_settings_and_state() -> None:
 
     assert second.state.settings.runtime.service_name == "other"
     assert first.state.settings is not second.state.settings
+
+
+def test_the_widget_is_served_for_host_pages(tmp_path: Path) -> None:
+    widget = tmp_path / "widget"
+    widget.mkdir()
+    (widget / "widget.js").write_text("export {};", encoding="utf-8")
+    settings = Settings(
+        _env_file=None, http={"widget_dir": widget, "cors_origins": ["https://shop.example"]}
+    )
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        response = client.get("/widget/widget.js", headers={"Origin": "https://shop.example"})
+
+    # Module scripts load cross-origin, so the allowed shop origin must get CORS headers.
+    assert response.status_code == 200 and "javascript" in response.headers["content-type"]
+    assert response.headers["access-control-allow-origin"] == "https://shop.example"

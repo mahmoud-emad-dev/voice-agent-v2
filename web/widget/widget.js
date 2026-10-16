@@ -1,0 +1,410 @@
+// The embeddable agent widget. Load it as a module script:
+//   <script type="module" src="<api>/widget/widget.js" data-api="<api>" data-site="<site id>"></script>
+// It mounts in a Shadow DOM (styles cannot leak either way), talks to the host page only
+// through host.js, and to the agent only through stream.js. All text is set with
+// textContent; nothing from the server or the page is ever parsed as HTML.
+
+import { Effects } from "./effects.js";
+import { findHost } from "./host.js";
+import { AgentApi } from "./stream.js";
+
+const script = document.currentScript || document.querySelector('script[src*="/widget/widget.js"]');
+const BASE = new URL(".", import.meta.url);
+const API = script?.dataset.api || new URL("..", BASE).href;
+const SITE = script?.dataset.site;
+const MAX_LOG = 40;
+
+const TEXT = {
+  en: {
+    title: "Shopping assistant", open: "Chat with the assistant", close: "Close", send: "Send",
+    placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
+    retry: "Try again", failed: "Something went wrong.", offline: "You are offline.", openProduct: "Open",
+    outOfStock: "Out of stock",
+    add: "Add to cart", notNow: "Not now", adding: "Adding…",
+    offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
+             expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added" },
+    tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
+             get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
+             propose_add_to_cart: "Preparing your cart…" },
+  },
+  ar: {
+    title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
+    placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
+    retry: "حاول مرة أخرى", failed: "حدث خطأ.", offline: "أنت غير متصل.", openProduct: "افتح",
+    outOfStock: "غير متوفر",
+    add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
+    offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
+             expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة" },
+    tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
+             get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
+             propose_add_to_cart: "أجهز السلة…" },
+  },
+};
+
+class AgentWidget extends HTMLElement {
+  connectedCallback() {
+    if (this.shadowRoot) return;
+    this.host = findHost();
+    this.api = new AgentApi(API, SITE);
+    this.sessionKey = `vagent:${SITE}:session`;
+    this.logKey = `vagent:${SITE}:log`;
+    this.lang = document.documentElement.lang === "en" ? "en" : "ar";
+    this.lastPage = null; // JSON of the page state last sent: send it again only when it changed
+    this.recent = [];
+    this.turnId = null;
+    this.busy = false;
+    this.render();
+    this.host?.onChange((page) => this.pageChanged(page));
+    this.host?.getPage().then((page) => (this.page = page), () => {});
+  }
+
+  render() {
+    const root = this.attachShadow({ mode: "open" });
+    const css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = new URL("widget.css", BASE).href;
+    root.append(css);
+    root.append(...this.make(`
+      <div class="fx" aria-hidden="true"></div>
+      <button class="launcher" type="button"><span class="orb"></span></button>
+      <section class="panel" role="dialog" hidden>
+        <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
+          <button class="close" type="button">×</button></header>
+        <ol class="log"></ol>
+        <form><textarea rows="1" maxlength="2000"></textarea><button class="send" type="submit">➤</button></form>
+      </section>`));
+    const $ = (s) => root.querySelector(s);
+    this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
+                input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send") };
+    this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
+                               matchMedia("(prefers-reduced-motion: reduce)").matches,
+                               (elements) => this.dockAway(elements));
+    this.ui.launcher.addEventListener("click", () => this.toggle(true));
+    this.ui.close.addEventListener("click", () => this.toggle(false));
+    this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
+    // Typed text takes its own direction; the empty field (its placeholder) the widget's.
+    const direction = () => { this.ui.input.dir = this.ui.input.value ? "auto" : ""; };
+    this.ui.input.addEventListener("input", direction);
+    this.ui.input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.submit(); }
+    });
+    addEventListener("offline", () => this.setStatus(this.t.offline, "error"));
+    addEventListener("online", () => this.setStatus(this.t.ready));
+    this.applyLanguage();
+    for (const item of this.savedLog()) this.addBubble(item.role, item.text, false);
+  }
+
+  make(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html.trim(); // static markup only, never server or page text
+    return [...template.content.childNodes];
+  }
+
+  get t() { return TEXT[this.lang]; }
+
+  applyLanguage() {
+    const dir = this.lang === "ar" ? "rtl" : "ltr";
+    this.setAttribute("dir", dir);
+    this.ui.title.textContent = this.t.title;
+    this.ui.launcher.setAttribute("aria-label", this.t.open);
+    this.ui.close.setAttribute("aria-label", this.t.close);
+    this.ui.send.setAttribute("aria-label", this.t.send);
+    this.ui.input.placeholder = this.t.placeholder;
+    this.ui.panel.setAttribute("aria-label", this.t.title);
+    if (!this.busy) this.setStatus(this.t.ready);
+  }
+
+  toggle(open) {
+    this.ui.panel.hidden = !open;
+    this.ui.launcher.hidden = open;
+    if (open) this.ui.input.focus();
+    else this.ui.launcher.focus();
+  }
+
+  // ---- page state ----------------------------------------------------------------------
+
+  pageChanged(page) {
+    const before = this.page;
+    this.page = page;
+    if (page.lang !== this.lang) { this.lang = page.lang; this.applyLanguage(); }
+    if (!before) return;
+    const step = describeChange(before, page);
+    if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
+  }
+
+  async pageToSend() {
+    if (!this.host) return null;
+    try { this.page = await this.host.getPage(); } catch { return null; }
+    const page = { ...this.page, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent };
+    const json = JSON.stringify(page);
+    if (json === this.lastPage) return null; // unchanged: the server still has it
+    this.lastPage = json;
+    return page;
+  }
+
+  // ---- a turn ----------------------------------------------------------------------------
+
+  async submit(retryText) {
+    const text = (retryText ?? this.ui.input.value).trim();
+    if (!text || this.busy) return;
+    if (!retryText) { this.ui.input.value = ""; this.ui.input.dir = ""; this.addBubble("user", text); }
+    this.busy = true;
+    this.ui.send.disabled = true;
+    this.effects.clear(); // an old highlight must not outlive the turn it belonged to
+    this.setStatus(this.t.thinking, "busy");
+    const reply = this.addBubble("assistant", "", false);
+    reply.classList.add("streaming");
+    let replyText = "";
+    let turn = null;
+    let chain = Promise.resolve(); // page commands run one after another, in order
+    const acks = [];
+    let failure = null;
+
+    const onEvent = (event) => {
+      switch (event.type) {
+        case "turn_started":
+          turn = event.turn_id;
+          this.turnId = turn;
+          sessionStorage.setItem(this.sessionKey, event.session_id);
+          break;
+        case "tool_started":
+          this.setStatus(this.t.tools[event.name] || this.t.thinking, "busy");
+          break;
+        case "tool_finished":
+          this.setStatus(this.t.thinking, "busy");
+          break;
+        case "ui_commands":
+          event.commands.forEach((command, i) => {
+            const received = performance.now();
+            chain = chain.then(async () => {
+              const outcome = turn === this.turnId
+                ? await this.effects.run(command, { turn, seq: event.seq + i })
+                : { status: "stale" };
+              acks.push({ seq: event.seq + i, type: String(command.type).slice(0, 40), ...outcome,
+                          ms: Math.round(performance.now() - received) });
+            });
+          });
+          break;
+        case "assistant_text_delta":
+          replyText += event.text;
+          reply.textContent = replyText;
+          this.scrollLog();
+          break;
+        case "assistant_done":
+          replyText = event.result.reply;
+          reply.textContent = replyText;
+          break;
+        case "error":
+          failure = event;
+          break;
+      }
+    };
+
+    try {
+      const page = await this.pageToSend();
+      const sessionId = sessionStorage.getItem(this.sessionKey);
+      await this.api.turn({ sessionId, message: text, page }, onEvent);
+      if (failure?.code === "unknown_session" && sessionId) {
+        sessionStorage.removeItem(this.sessionKey); // expired: start a new conversation
+        this.lastPage = null;
+        reply.remove();
+        this.busy = false;
+        return this.submit(text);
+      }
+    } catch {
+      failure = { code: "network", retryable: true };
+    }
+    await chain;
+    reply.classList.remove("streaming");
+    if (failure || !replyText) {
+      this.lastPage = null; // the server may not have the page: send it again next time
+      reply.remove();
+      this.addError(text, failure?.retryable !== false);
+    } else {
+      this.saveLog("assistant", replyText);
+      this.setStatus(this.t.ready);
+    }
+    if (turn) this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
+    this.busy = false;
+    this.ui.send.disabled = false;
+  }
+
+  /** Move the panel to the other side of the screen when it would cover highlighted products.
+   * Only horizontal overlap counts: it does not change while the page scrolls. */
+  dockAway(elements) {
+    const panel = this.ui.panel.getBoundingClientRect();
+    if (this.ui.panel.hidden || panel.width >= innerWidth * 0.9) return; // closed, or a mobile sheet
+    const covered = (left, right) =>
+      elements.filter((e) => { const r = e.getBoundingClientRect(); return r.left < right && r.right > left; }).length;
+    const flipped = innerWidth - panel.right; // the panel's left edge on the other side
+    if (covered(flipped, flipped + panel.width) < covered(panel.left, panel.right)) {
+      this.dataset.dock = this.dataset.dock === "start" ? "end" : "start";
+    }
+  }
+
+  // ---- transcript ------------------------------------------------------------------------
+
+  addBubble(role, text, save = true) {
+    const item = document.createElement("li");
+    item.className = `msg ${role}`;
+    item.dir = "auto"; // an English reply on an Arabic page keeps its punctuation in place
+    item.textContent = text;
+    this.ui.log.append(item);
+    if (save && text) this.saveLog(role, text);
+    this.scrollLog();
+    return item;
+  }
+
+  addCard(card) {
+    const item = document.createElement("li");
+    item.className = "card";
+    item.dir = "auto";
+    if (card.image) {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.addEventListener("error", () => img.remove()); // no photo is better than a broken one
+      img.src = new URL(card.image, document.baseURI).href;
+      item.append(img);
+    }
+    const body = document.createElement("div");
+    const name = document.createElement("strong");
+    name.textContent = card.name;
+    const price = document.createElement("span");
+    price.className = "price";
+    const amount = card.kind === "offer" ? card.unit_price * card.quantity : card.price;
+    price.textContent = `${amount.toLocaleString("en")} ${card.currency}`;
+    body.append(name, price);
+    item.dataset.productId = card.product_id;
+    if (card.kind === "offer") {
+      this.fillOffer(item, body, card);
+      return;
+    }
+    if (card.key) {
+      const key = document.createElement("small");
+      key.textContent = card.key;
+      body.append(key);
+    }
+    if (!card.in_stock) {
+      const stock = document.createElement("small");
+      stock.className = "stock";
+      stock.textContent = this.t.outOfStock;
+      body.append(stock);
+    }
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = this.t.openProduct;
+    open.addEventListener("click", () => this.host?.openProduct(card.product_id)); // a visitor click
+    body.append(open);
+    item.append(body);
+    item.dataset.productId = card.product_id;
+    this.ui.log.append(item);
+    this.scrollLog();
+  }
+
+  /** An exact cart offer: nothing is added until the visitor clicks Add (an explicit event). */
+  fillOffer(item, body, card) {
+    item.classList.add("offer");
+    const terms = document.createElement("small");
+    const options = Object.values(card.options || {}).join(" · ");
+    terms.textContent = [options, `× ${card.quantity}`].filter(Boolean).join("  ");
+    const note = document.createElement("small");
+    note.className = "note";
+    note.setAttribute("role", "status");
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "primary";
+    add.textContent = this.t.add;
+    const later = document.createElement("button");
+    later.type = "button";
+    later.textContent = this.t.notNow;
+    const actions = document.createElement("p");
+    actions.className = "actions";
+    actions.append(add, later);
+    body.append(terms, actions, note);
+    item.append(body);
+    this.ui.log.append(item);
+    this.scrollLog();
+
+    const settle = (text) => { actions.remove(); note.textContent = text; };
+    later.addEventListener("click", () => settle(this.t.offer.dismissed));
+    // One key per offer: a retry or second click is the same effect. (randomUUID needs a
+    // secure context; getRandomValues does not.)
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    add.addEventListener("click", async () => {
+      add.disabled = later.disabled = true;
+      add.textContent = this.t.adding;
+      const sessionId = sessionStorage.getItem(this.sessionKey);
+      const result = await this.api.confirm(card.proposal_id, sessionId, key);
+      if (result.status === "error") {
+        add.disabled = later.disabled = false;
+        add.textContent = this.t.add;
+        note.textContent = this.t.offer.error;
+        return;
+      }
+      settle(this.t.offer[result.status] || this.t.offer.error);
+      if (result.status !== "added") return;
+      // Our cart changed; the page's own cart follows it (a mirror, reported as an ack).
+      let mirror = { status: "done", detail: "no host cart" };
+      try {
+        const done = await this.host?.addToCart?.(card.product_id, { quantity: card.quantity, options: card.options });
+        if (done) mirror = done.ok === false ? { status: "failed", detail: String(done.error).slice(0, 120) } : { status: "done" };
+      } catch (error) {
+        mirror = { status: "failed", detail: String(error?.message || error).slice(0, 120) };
+      }
+      if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);
+    });
+  }
+
+  addError(text, retryable) {
+    const item = this.addBubble("error", this.t.failed, false);
+    if (retryable) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = this.t.retry;
+      button.addEventListener("click", () => { item.remove(); this.submit(text); });
+      item.append(" ", button);
+    }
+    this.setStatus(this.t.failed, "error");
+  }
+
+  setStatus(text, state = "idle") {
+    this.ui.status.textContent = text;
+    this.dataset.state = state;
+  }
+
+  scrollLog() {
+    this.ui.log.scrollTop = this.ui.log.scrollHeight;
+  }
+
+  savedLog() {
+    try { return JSON.parse(sessionStorage.getItem(this.logKey) || "[]"); } catch { return []; }
+  }
+
+  saveLog(role, text) {
+    const log = [...this.savedLog(), { role, text }].slice(-MAX_LOG);
+    sessionStorage.setItem(this.logKey, JSON.stringify(log));
+  }
+}
+
+function cleanAck(ack) {
+  const { seq, type, status, detail, ms } = ack;
+  return { seq, type, status, ms, detail: detail ? String(detail).slice(0, 120) : null };
+}
+
+// One short line for what the visitor did, e.g. "category earbuds", "sort price_asc".
+function describeChange(a, b) {
+  if (b.view === "product" && b.product && b.product.id !== a.product?.id) return `opened ${b.product.id}`;
+  if (b.category !== a.category && b.category) return `category ${b.category}`;
+  if (b.query !== a.query && b.query) return `search ${b.query}`.slice(0, 80);
+  if (b.sort !== a.sort && b.sort) return `sort ${b.sort}`;
+  if (JSON.stringify(b.filters) !== JSON.stringify(a.filters)) return "changed filters";
+  if (b.view !== a.view) return `view ${b.view}`;
+  if (b.cart_count !== a.cart_count && b.cart_count != null) return `cart ${b.cart_count} items`;
+  return null;
+}
+
+if (!customElements.get("agent-widget")) customElements.define("agent-widget", AgentWidget);
+const element = document.createElement("agent-widget");
+const host = findHost();
+if (host?.mount) host.mount(element);
+else document.body.append(element);

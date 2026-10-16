@@ -9,6 +9,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.domain.page import PageState
+from vagent.domain.ui_commands import UICommand
+
 Role = Literal["user", "assistant"]
 
 MAX_MESSAGE_CHARS = 2000
@@ -32,6 +35,9 @@ class TurnRequest(BaseModel):
     # Absent on the first turn: the server creates the session and returns its id.
     session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    # What the visitor sees, when it changed since the last turn; otherwise the session's
+    # last page state is used. Untrusted description (see domain/page.py).
+    page: PageState | None = None
 
 
 class Usage(BaseModel):
@@ -68,6 +74,13 @@ class ModelInfo(BaseModel):
     reported_model: str | None = None  # what the provider says answered (it may reroute)
 
 
+class ToolUse(BaseModel):
+    """A tool the turn used and how it ended (see application/tools/runner.py)."""
+
+    name: str
+    status: str
+
+
 class TurnResult(BaseModel):
     turn_id: str
     session_id: str
@@ -79,3 +92,102 @@ class TurnResult(BaseModel):
     usage: Usage | None
     cost_usd: float | None  # None when the provider reported no usage
     timing: ModelTiming
+    tools: list[ToolUse] = []
+    # Allow-listed page commands derived from this turn's verified events, in order.
+    ui: list[UICommand] = []
+
+
+# ---- streamed turn events (SSE) -------------------------------------------------------
+# A turn can be followed while it runs: these are the events a client receives, in order.
+# Small and typed; the widget ignores event types it does not know and rejects unknown
+# UI command types.
+
+
+class _TurnEvent(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+
+class TurnStarted(_TurnEvent):
+    type: Literal["turn_started"] = "turn_started"
+    turn_id: str
+    session_id: str
+
+
+class ToolStarted(_TurnEvent):
+    """A tool call began ("Searching..."). No arguments: the visitor sees activity only."""
+
+    type: Literal["tool_started"] = "tool_started"
+    name: str
+    call_id: str
+
+
+class ToolFinished(_TurnEvent):
+    type: Literal["tool_finished"] = "tool_finished"
+    name: str
+    call_id: str
+    status: str
+
+
+class UICommands(_TurnEvent):
+    """Page commands; `seq` numbers the first one (the next ones follow) for acks."""
+
+    type: Literal["ui_commands"] = "ui_commands"
+    seq: int
+    commands: list[UICommand]
+
+
+class TextDelta(_TurnEvent):
+    type: Literal["assistant_text_delta"] = "assistant_text_delta"
+    text: str
+
+
+class TurnDone(_TurnEvent):
+    type: Literal["assistant_done"] = "assistant_done"
+    result: TurnResult
+
+
+class TurnFailed(_TurnEvent):
+    type: Literal["error"] = "error"
+    code: str
+    retryable: bool
+
+
+TurnEvent = (
+    TurnStarted | ToolStarted | ToolFinished | UICommands | TextDelta | TurnDone | TurnFailed
+)
+
+
+class UIAck(BaseModel):
+    """What the widget did with one page command (by its `seq` in the turn)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    seq: int = Field(ge=0, le=100)
+    type: str = Field(max_length=40)
+    # done: executed; failed: the host could not (e.g. product not on the page);
+    # rejected: unknown type or invalid; stale: a newer turn had already started.
+    status: Literal["done", "failed", "rejected", "stale"]
+    detail: str | None = Field(default=None, max_length=120)
+    ms: float | None = Field(default=None, ge=0)  # from receipt to done, in the browser
+
+
+class UIAckRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    acks: list[UIAck] = Field(min_length=1, max_length=20)
+
+
+class CartConfirmRequest(BaseModel):
+    """The visitor's click on a cart proposal's confirm button.
+
+    `idempotency_key` is made by the widget once per click and reused by its retries;
+    the proposal itself is applied at most once whatever the keys.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")

@@ -16,8 +16,15 @@ setup (model, system instruction) -> the bounded history and the user message as
   `maxOutputTokens` counts them all: a cap sized for text cuts a spoken reply off mid-sentence.
 - Transcript chunks arrive at about the pace of speech, so the full reply takes seconds.
   Time to first token is the first transcript text; the reply is complete at
-  `generationComplete`. Usage comes with `turnComplete`, which can follow seconds later
-  while the server waits for playback, so usage is awaited only for a short grace period.
+  `generationComplete`. Usage comes with `turnComplete`, which follows 3-7 s later while
+  the server waits for playback time. The reply is returned at `generationComplete`; the
+  socket stays open in the background for at most `usage_wait_s` to collect the usage
+  (`ModelResponse.late_usage`), so the visitor never waits for billing data.
+- Tools are declared in the setup with `behavior: BLOCKING`, so the model waits for the
+  result and answers in the same turn (probed on 3.8 and 4 Live: the call comes ~0.3 s
+  after the message). A `toolCall` message is answered with `toolResponse` on the same
+  socket. The tool set cannot change mid-session, so past the round limit the handler's
+  limit replies are the only brake.
 - Errors arrive as WebSocket close codes: 1007 invalid request, 1008 policy or auth,
   1011 internal error or quota ("exceeded your current quota").
 """
@@ -25,14 +32,23 @@ setup (model, system instruction) -> the bounded history and the user message as
 import asyncio
 import json
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
 from vagent.adapters.outbound.llm.openai_chat import error_kind_for_status
-from vagent.application.ports import ModelError, ModelErrorKind, ModelResponse
+from vagent.application.ports import (
+    ModelError,
+    ModelErrorKind,
+    ModelResponse,
+    TextSink,
+    ToolCall,
+    ToolDeclaration,
+    ToolHandler,
+)
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
 
@@ -46,7 +62,7 @@ class GeminiLiveTextModel:
         api_key: str,
         max_output_tokens: int,
         timeout_s: float,
-        usage_grace_s: float = 3.0,
+        usage_wait_s: float = 12.0,
     ) -> None:
         self.info = ModelInfo(route=route, protocol="gemini_live", model_id=model_id, lane="live")
         self._url = url
@@ -54,29 +70,38 @@ class GeminiLiveTextModel:
         self._headers = {"x-goog-api-key": api_key}
         self._max_output_tokens = max_output_tokens
         self._timeout_s = timeout_s
-        self._usage_grace_s = usage_grace_s
+        self._usage_wait_s = usage_wait_s
 
     async def aclose(self) -> None:
         return None  # a session per turn: nothing stays open between turns
 
-    async def generate(self, system: str, messages: Sequence[Message]) -> ModelResponse:
+    async def generate(
+        self,
+        system: str,
+        messages: Sequence[Message],
+        *,
+        tools: ToolHandler | None = None,
+        on_text: TextSink | None = None,
+    ) -> ModelResponse:
         model_id = self.info.model_id
         started = time.perf_counter()
+        session: ClientConnection | None = None
         try:
-            async with (
-                asyncio.timeout(self._timeout_s),
-                connect(
+            async with asyncio.timeout(self._timeout_s):
+                session = await connect(
                     self._url,
                     additional_headers=self._headers,
                     open_timeout=self._timeout_s,
                     max_size=None,  # audio frames can exceed the 1 MiB default
-                ) as session,
-            ):
-                await self._open(session, model_id, system)
+                )
+                await self._open(session, model_id, system, tools)
                 connected = time.perf_counter()
                 await session.send(json.dumps(_client_content(messages), ensure_ascii=False))
-                return await self._read_reply(session, model_id, started, connected)
+                response = await self._read_reply(
+                    session, model_id, started, connected, tools, on_text
+                )
         except TimeoutError as error:
+            await _close(session)
             raise ModelError("timeout", f"no complete answer in {self._timeout_s}s") from error
         except ConnectionClosed as error:
             code = error.rcvd.code if error.rcvd else None
@@ -90,10 +115,22 @@ class GeminiLiveTextModel:
                 error_kind_for_status(status), f"handshake {status}", status=status
             ) from error
         except (InvalidHandshake, OSError) as error:
+            await _close(session)
             raise ModelError("unavailable", type(error).__name__) from error
+        except BaseException:
+            await _close(session)
+            raise
+        if response.usage is not None:
+            await _close(session)
+            return response
+        # The socket now belongs to the background usage reader, which closes it.
+        late = asyncio.ensure_future(self._late_usage(session))
+        return replace(response, late_usage=late)
 
-    async def _open(self, session: ClientConnection, model_id: str, system: str) -> None:
-        setup = {
+    async def _open(
+        self, session: ClientConnection, model_id: str, system: str, tools: ToolHandler | None
+    ) -> None:
+        setup: dict[str, Any] = {
             "model": f"models/{model_id}",
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
@@ -102,39 +139,66 @@ class GeminiLiveTextModel:
             "systemInstruction": {"parts": [{"text": system}]},
             "outputAudioTranscription": {},
         }
+        if tools is not None:
+            setup["tools"] = [{"functionDeclarations": [_function(d) for d in tools.declarations]}]
         await session.send(json.dumps({"setup": setup}, ensure_ascii=False))
         if "setupComplete" not in _decode(await session.recv()):
             raise ModelError("malformed", "the session did not confirm the setup")
 
     async def _read_reply(
-        self, session: ClientConnection, model_id: str, started: float, connected: float
+        self,
+        session: ClientConnection,
+        model_id: str,
+        started: float,
+        connected: float,
+        tools: ToolHandler | None,
+        on_text: TextSink | None,
     ) -> ModelResponse:
+        """Read until the reply is complete; usage is kept only if it came with it."""
         parts: list[str] = []
         first: float | None = None
-        complete: float | None = None
         usage: dict[str, Any] | None = None
+        rounds = 0
+        waiting = False  # tool results sent, the answer not started yet
         while True:
-            if complete is None:
-                raw = await session.recv()
-            else:
-                # The reply is complete; wait briefly for usage, which comes with turnComplete.
-                remaining = self._usage_grace_s - (time.perf_counter() - complete)
-                try:
-                    raw = await asyncio.wait_for(session.recv(), max(remaining, 0))
-                except TimeoutError:
-                    break
-            message = _decode(raw)
+            message = _decode(await session.recv())
+            if "toolCall" in message:
+                if tools is None:
+                    raise ModelError("malformed", "tool call in a session without tools")
+                calls = [
+                    ToolCall(
+                        c.get("id") or f"call_{rounds}_{i}", c.get("name", ""), c.get("args") or {}
+                    )
+                    for i, c in enumerate(message["toolCall"].get("functionCalls") or [])
+                ]
+                replies = await tools(calls)
+                rounds, waiting = rounds + 1, True
+                responses = [
+                    {"id": r.call_id, "name": r.name, "response": dict(r.content)} for r in replies
+                ]
+                await session.send(
+                    json.dumps(
+                        {"toolResponse": {"functionResponses": responses}}, ensure_ascii=False
+                    )
+                )
+                continue
             content = message.get("serverContent") or {}
             text = (content.get("outputTranscription") or {}).get("text")
             if text:
                 first = first or time.perf_counter()
                 parts.append(text)
+                if on_text:
+                    on_text(text)
+                waiting = False
             usage = message.get("usageMetadata") or usage
-            if content.get("generationComplete") or content.get("interrupted"):
-                complete = complete or time.perf_counter()
-            if content.get("turnComplete"):
-                complete = complete or time.perf_counter()
+            done = any(
+                content.get(k) for k in ("generationComplete", "interrupted", "turnComplete")
+            )
+            # A turn can close right after a call (non-blocking behaviour); the answer
+            # then comes in a new generation, so keep reading.
+            if done and not waiting:
                 break
+        complete = time.perf_counter()
 
         reply = "".join(parts).strip()
         if not reply:
@@ -150,7 +214,52 @@ class GeminiLiveTextModel:
             ),
             reported_model=model_id,
             finish_reason="stop",
+            model_calls=rounds + 1,
         )
+
+    async def _late_usage(self, session: ClientConnection) -> Usage | None:
+        """Wait (bounded) for the usage that comes with turnComplete; never raises."""
+        try:
+            async with asyncio.timeout(self._usage_wait_s):
+                while True:
+                    message = _decode(await session.recv())
+                    if message.get("usageMetadata"):
+                        return _usage(message["usageMetadata"])
+                    if (message.get("serverContent") or {}).get("turnComplete"):
+                        return None
+        except TimeoutError, ConnectionClosed, ModelError:
+            return None
+        finally:
+            await _close(session)
+
+
+async def _close(session: ClientConnection | None) -> None:
+    if session is not None:
+        await session.close()
+
+
+def _function(declaration: ToolDeclaration) -> dict[str, Any]:
+    # BLOCKING: the model waits for our response and answers in the same turn. Without
+    # it (non-blocking default) the turn ends at the call and a second generation follows.
+    return {
+        "name": declaration.name,
+        "description": declaration.description,
+        "parameters": _gemini_schema(declaration.parameters),
+        "behavior": "BLOCKING",
+    }
+
+
+def _gemini_schema(schema: Mapping[str, Any]) -> dict[str, Any]:
+    """JSON Schema types in the API's upper-case enum (OBJECT, STRING...), recursively."""
+    out: dict[str, Any] = {}
+    for key, value in schema.items():
+        if key == "type":
+            out[key] = str(value).upper()
+        elif key == "properties":
+            out[key] = {name: _gemini_schema(prop) for name, prop in value.items()}
+        else:
+            out[key] = value
+    return out
 
 
 def _client_content(messages: Sequence[Message]) -> dict[str, Any]:

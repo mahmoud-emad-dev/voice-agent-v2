@@ -1,0 +1,105 @@
+from functools import cache
+from pathlib import Path
+
+import pytest
+
+from scripts.build_fixture import build
+from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
+from vagent.domain.catalog import Catalog
+
+FIXTURE = Path(__file__).parents[1] / "src" / "vagent" / "fixtures" / "demo-electronics"
+
+
+@cache
+def service() -> CatalogService:
+    return CatalogService(Catalog.model_validate_json((FIXTURE / "catalog.json").read_text()))
+
+
+def ids(query: ProductQuery) -> list[str]:
+    return [p.id for p in service().search(query).products]
+
+
+def test_fixture_is_a_realistic_store() -> None:
+    catalog = service().catalog
+    assert 150 <= len(catalog.products) <= 250
+    assert len({p.id for p in catalog.products}) == len(catalog.products)
+    assert len({p.category for p in catalog.products}) >= 20
+
+
+def test_structured_search_filters_and_sorts() -> None:
+    outcome = service().search(
+        ProductQuery(category="smartphones", brand="Samsung", max_price=5000, sort="price_asc")
+    )
+    assert outcome.query.brand == "samsung"  # names resolve to the slug the page uses
+    assert outcome.total == len(outcome.products) > 0
+    prices = [p.price for p in outcome.products]
+    assert prices == sorted(prices) and max(prices) <= 5000
+    assert {p.brand for p in outcome.products} == {"samsung"}
+
+
+def test_a_parent_category_includes_its_subcategories() -> None:
+    outcome = service().search(ProductQuery(category="audio", limit=50))
+    assert {"headphones", "earbuds", "speakers"} <= {p.category for p in outcome.products}
+
+
+def test_default_order_is_the_store_featured_order() -> None:
+    outcome = service().search(ProductQuery(category="smartphones", limit=10))
+    ranks = [(-p.rank, -p.featured, -p.rating_count) for p in outcome.products]
+    assert ranks == sorted(ranks) and outcome.query.sort == "featured"
+
+
+def test_query_matches_names_in_both_languages() -> None:
+    assert ids(ProductQuery(query="iphone 15 pro")) == ["NB-PH-009"]
+    arabic = service().search(ProductQuery(query="جوال سامسونج", limit=20))
+    # Brand names stay Latin in Arabic product names, so the brand word relaxes the match.
+    assert arabic.total > 0
+
+
+def test_colour_family_word_matches_named_colours() -> None:
+    green = service().search(ProductQuery(color="green", limit=50))
+    assert green.total > 0
+    assert all(any("green" in c for c in p.colors) for p in green.products)
+
+
+@pytest.mark.parametrize(
+    ("query", "code"),
+    [
+        (ProductQuery(brand="Lenovo"), "unknown_brand"),
+        (ProductQuery(category="fridges"), "unknown_category"),
+        (ProductQuery(color="plaid"), "unknown_color"),
+        (ProductQuery(min_price=500, max_price=100), "bad_price_range"),
+    ],
+)
+def test_requests_the_catalog_cannot_answer_say_how_to_fix_them(
+    query: ProductQuery, code: str
+) -> None:
+    with pytest.raises(CatalogError) as error:
+        service().search(query)
+    assert error.value.code == code and error.value.hint
+
+
+def test_get_is_exact_and_rejects_unknown_ids() -> None:
+    assert service().get("nb-ph-001").id == "NB-PH-001"
+    with pytest.raises(CatalogError, match="unknown_product"):
+        service().get("NB-XX-999")
+
+
+def test_converter_keeps_ids_and_derives_price_bands() -> None:
+    product = {
+        "sku": "NB-T-1", "slug": "t", "name": {"en": "T", "ar": "ت"}, "brand": "b",
+        "category": "c", "regular_price": 100, "sale_price": None, "attributes": [],
+        "color": "black", "variations": [], "stock_status": "instock", "stock_quantity": 3,
+        "short_description": {"en": "", "ar": ""}, "features": [], "specs": [],
+        "compatibility": [], "tags": ["value"], "rating": {"average": 4, "count": 1},
+        "showcase_rank": 0, "featured": False, "date_created": "2026-01-01",
+        "warranty_months": 12, "shipping_class": "standard", "images": [],
+    }  # fmt: skip
+    catalog = {
+        "currency": "SAR", "prices_include_vat": True, "spec_labels": {}, "categories": [],
+        "brands": [], "colors": [],
+        "products": [product, {**product, "sku": "NB-T-2", "regular_price": 50},
+                     {**product, "sku": "NB-T-3", "regular_price": 900, "tags": []}],
+    }  # fmt: skip
+    fixture, _ = build(catalog, {"policies": []}, "2026-10-10")
+    tags = {p["id"]: p["fixture_tags"] for p in fixture["products"]}
+    assert tags == {"NB-T-1": ["budget"], "NB-T-2": ["budget"], "NB-T-3": ["premium"]}

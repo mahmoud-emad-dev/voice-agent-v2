@@ -113,9 +113,11 @@ ADAPTERS: dict[
 async def test_a_reply_carries_text_usage_and_timing(protocol: str) -> None:
     async with ADAPTERS[protocol]("ok") as (model, seen):
         response = await model.generate(SYSTEM, MESSAGES)
+        # Usage comes with the reply, or (Live) after it without holding the reply.
+        usage = response.usage or (await response.late_usage if response.late_usage else None)
 
     assert response.text == "Citrus Breeze بـ 650 جنيه."
-    assert response.usage is not None and response.usage.input_tokens > 0
+    assert usage is not None and usage.input_tokens > 0
     assert response.timing.ttft_ms is not None and response.timing.total_ms > 0
     # System instructions travel apart from the conversation, whose roles keep their order.
     assert seen() == [{"system": [SYSTEM], "roles": ["user", "assistant", "user"]}]

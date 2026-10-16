@@ -2,29 +2,42 @@
 
 request -> site -> session (created, or loaded by id) -> summary of older messages if due
 -> context sections (policy, site profile, summary, recent turns, page, user input)
--> assembled context -> model -> session append -> result, ledger record, log.
+-> assembled context -> model (with the site's tools: model -> ToolRunner -> model, bounded)
+-> session append -> result, ledger record, log.
 Cascade voice will call this service directly; realtime voice gets its own coordinator but
 shares the same domain contracts, context rules and measurement records.
 """
 
+import asyncio
 import hashlib
 import json
+import re
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from typing import Literal
 
 import structlog
 
+from vagent.application.cart import CartService, Confirmation
 from vagent.application.context import (
     TOKEN_ESTIMATE_METHOD,
     AssembledContext,
     ContextBudget,
     ContextSection,
     assemble,
+    estimate_tokens,
 )
+from vagent.application.interaction import InteractionDispatcher
 from vagent.application.model_profiles import ModelProfile
+from vagent.application.page_context import (
+    DEFAULT_PAGE_POLICY,
+    PagePolicy,
+    RenderedPage,
+    render_page,
+)
 from vagent.application.ports import (
     ModelError,
     ModelResponse,
@@ -33,11 +46,48 @@ from vagent.application.ports import (
     UnknownSession,
 )
 from vagent.application.prompts import PromptRegistry
+from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer
+from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
+from vagent.application.tools.shop import site_vocab
+from vagent.application.tools.spec import ToolContext
+from vagent.domain.catalog import PolicyBook
+from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
+from vagent.domain.page import PageState
 from vagent.domain.sessions import Session, SessionMessage
 from vagent.domain.sites import Site
-from vagent.domain.turns import TurnRequest, TurnResult
-from vagent.observability.measurement import SectionRecord, SummaryRecord, TurnRecord
+from vagent.domain.turns import (
+    CartConfirmRequest,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+    ToolUse,
+    TurnDone,
+    TurnEvent,
+    TurnRequest,
+    TurnResult,
+    TurnStarted,
+    UIAckRequest,
+    UICommands,
+    Usage,
+)
+from vagent.domain.ui_commands import (
+    HighlightProducts,
+    ShowCartProposal,
+    ShowProductPreview,
+    ShowProducts,
+    UICommand,
+)
+from vagent.observability.measurement import (
+    CartEffectRecord,
+    EventRecord,
+    SectionRecord,
+    SummaryRecord,
+    ToolCallRecord,
+    TurnRecord,
+    UIAckRecord,
+    UICommandRecord,
+)
 
 logger = structlog.stdlib.get_logger("vagent.turns")
 
@@ -77,7 +127,10 @@ class SessionBusy(Exception):
 
 @dataclass(frozen=True)
 class PageContext:
-    """Text from the page the visitor is on. Always untrusted data; no request field yet."""
+    """Text from the page the visitor is on, always untrusted data.
+
+    Normally rendered from the request's PageState; evaluations can pass page text directly.
+    """
 
     text: str
     source: str
@@ -95,6 +148,12 @@ class TurnService:
         sessions: SessionStore,
         summarizer: Summarizer,
         record: Callable[[TurnRecord], None],
+        catalogs: Mapping[str, CatalogService] | None = None,
+        policies: Mapping[str, PolicyBook] | None = None,
+        page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
+        tools: ToolRunner | None = None,
+        record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
+        cart: CartService | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -106,11 +165,34 @@ class TurnService:
         self._sessions = sessions
         self._summarizer = summarizer
         self._record = record
+        # Records that are not turns: widget acks, cart effects.
+        self._record_effects = record_effects or (lambda _: None)
+        self._catalogs = catalogs or {}
+        self._policies = policies or {}
+        self._page_policy = page_policy
+        self._cart = cart or CartService(sessions)
+        # Tools are offered only to a model whose profile says it can call them.
+        self._tools = tools if profile.tools else None
         # One process holds the sessions (in-memory store), so a set is enough to keep two
         # turns of one session from interleaving their appends.
         self._running: set[str] = set()
+        # Records waiting for usage that arrives after the reply (see _record_late).
+        self._pending: set[asyncio.Future[None]] = set()
 
-    async def handle(self, request: TurnRequest, page: PageContext | None = None) -> TurnResult:
+    async def aclose(self) -> None:
+        """Let records still waiting for late usage finish (each wait is bounded)."""
+        if self._pending:
+            await asyncio.gather(*self._pending, return_exceptions=True)
+
+    async def handle(
+        self,
+        request: TurnRequest,
+        page: PageContext | None = None,
+        *,
+        emit: Callable[[TurnEvent], object] | None = None,
+    ) -> TurnResult:
+        """Run one turn. `emit`, if given, receives the turn's events as they happen
+        (tool activity, page commands, reply text), ending with TurnDone."""
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
@@ -123,9 +205,57 @@ class TurnService:
             with structlog.contextvars.bound_contextvars(
                 turn_id=turn_id, session_id=session.session_id
             ):
-                return await self._run(turn_id, site, session, request, page)
+                send = emit or _ignore
+                send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
+                result = await self._run(turn_id, site, session, request, page, send)
+                send(TurnDone(result=result))
+                return result
         finally:
             self._running.discard(session.session_id)
+
+    async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
+        """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
+        session = await self._sessions.get(request.session_id)
+        if session is None or session.site_id != request.site_id:
+            raise UnknownSession(request.session_id)
+        self._record_effects(
+            UIAckRecord(
+                at=datetime.now(UTC),
+                turn_id=turn_id,
+                session_id=session.session_id,
+                site_id=session.site_id,
+                acks=request.acks,
+            )
+        )
+
+    async def confirm_cart(self, proposal_id: str, request: CartConfirmRequest) -> Confirmation:
+        """The visitor clicked confirm on a cart proposal card: apply it once, revalidated.
+
+        Raises UnknownSession when the session is gone or belongs to another site.
+        """
+        catalog = self._catalogs.get(request.site_id)
+        session = await self._sessions.get(request.session_id)
+        if session is None or session.site_id != request.site_id or catalog is None:
+            raise UnknownSession(request.session_id)
+        done = await self._cart.confirm(
+            catalog, session.session_id, proposal_id, request.idempotency_key
+        )
+        line = done.line
+        self._record_effects(
+            CartEffectRecord(
+                at=datetime.now(UTC),
+                session_id=session.session_id,
+                site_id=session.site_id,
+                proposal_id=proposal_id,
+                idempotency_key=request.idempotency_key,
+                status=done.status,
+                sku=line.sku if line else None,
+                quantity=line.quantity if line else None,
+                unit_price=line.unit_price if line else None,
+                detail=done.detail or None,
+            )
+        )
+        return done
 
     async def _session(self, request: TurnRequest) -> Session:
         if request.session_id is None:
@@ -143,13 +273,22 @@ class TurnService:
         session: Session,
         request: TurnRequest,
         page: PageContext | None,
+        emit: Callable[[TurnEvent], object],
     ) -> TurnResult:
         started = time.perf_counter()
         stored_messages = len(session.messages)
+        rendered, page_source = None, "none"
+        if page is None:
+            page, rendered, page_source = await self._page(site, session, request)
+        else:
+            page_source = "text"
         session, summary = await self._summarizer.compress(session)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
-        context = assemble(self._sections(site, session, request, page), self._context.budget)
+        tools = self._turn_tools(site, session, request)
+        dispatcher = self._dispatcher(site, request.page or session.page, tools)
+        sections = self._sections(site, session, request, page, tools=tools is not None)
+        context = assemble(sections, self._context.budget)
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
@@ -171,18 +310,43 @@ class TurnService:
             message_chars=len(request.message),
             summary=SummaryRecord(**asdict(summary)) if summary else None,
             **_context_fields(context),
+            **_page_fields(page_source, rendered),
+            **self._tool_set_fields(site, tools),
         )
 
+        text_at: list[float] = []
+        streamed: list[str] = []
+
+        def on_text(delta: str) -> None:
+            text_at.append(time.perf_counter())
+            streamed.append(delta)
+            emit(TextDelta(text=delta))
+            if dispatcher:  # highlight a product as soon as the reply names it
+                _send_ui(emit, dispatcher, dispatcher.on_reply("".join(streamed)))
+
+        if tools:
+            _observe(tools, dispatcher, emit)
+        model_started = time.perf_counter()
         try:
-            response = await self._model.generate(context.system, context.messages)
-        except ModelError as error:
+            response = await self._model.generate(
+                context.system, context.messages, tools=tools, on_text=on_text
+            )
+        except (ModelError, ToolLoopLimit) as error:
             # Failed calls are measured too: the error rate is a metric, not noise. The
             # session is left as it was, so the visitor can simply send the message again.
+            kind = error.kind if isinstance(error, ModelError) else "tool_loop"
             failed = record.model_copy(
-                update={"outcome": "error", "error_kind": error.kind, "turn_ms": _ms_since(started)}
+                update={
+                    "outcome": "error",
+                    "error_kind": kind,
+                    "turn_ms": _ms_since(started),
+                    **_tool_fields(tools, model_started, text_at),
+                }
             )
             self._record(failed)
-            logger.warning("turn failed", error_kind=error.kind, status=error.status)
+            logger.warning("turn failed", error_kind=kind)
+            if isinstance(error, ToolLoopLimit):
+                raise ModelError("malformed", "the model did not stop calling tools") from error
             raise
 
         now = datetime.now(UTC)
@@ -195,7 +359,22 @@ class TurnService:
         )
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)
-        self._record(_completed(record, response, result, _ms_since(started)))
+        if tools:
+            result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
+        if dispatcher:
+            _send_ui(emit, dispatcher, dispatcher.on_reply(response.text))
+            result.ui = list(dispatcher.commands)
+        completed = _completed(record, response, result, _ms_since(started)).model_copy(
+            update=_tool_fields(tools, model_started, text_at)
+            | _ui_fields(tools, dispatcher, result)
+        )
+        if response.usage is None and response.late_usage is not None:
+            # The visitor has the reply now; the record follows when the usage arrives.
+            task = asyncio.ensure_future(self._record_late(completed, response.late_usage))
+            self._pending.add(task)
+            task.add_done_callback(self._pending.discard)
+        else:
+            self._record(completed)
         logger.info(
             "turn completed",
             route=result.model.route,
@@ -208,8 +387,80 @@ class TurnService:
         )
         return result
 
+    def _turn_tools(self, site: Site, session: Session, request: TurnRequest) -> TurnTools | None:
+        if self._tools is None:
+            return None
+        catalog, policies = self._catalogs.get(site.site_id), self._policies.get(site.site_id)
+        context = ToolContext(
+            site_id=site.site_id,
+            session=session,
+            lang=_language(request.message, site.primary_language),
+            catalog=catalog,
+            policies=policies,
+            cart=self._cart,
+        )
+        tools = self._tools.for_turn(context, site_vocab(catalog, policies))
+        return tools if tools.declarations else None
+
+    def _dispatcher(
+        self, site: Site, page: PageState | None, tools: TurnTools | None
+    ) -> InteractionDispatcher | None:
+        """The turn's InteractionDispatcher, fed by every tool call's verified events."""
+        catalog = self._catalogs.get(site.site_id)
+        if tools is None or catalog is None:
+            return None
+        return InteractionDispatcher(catalog=catalog, currency=site.currency, page=page)
+
+    def _tool_set_fields(self, site: Site, tools: TurnTools | None) -> dict[str, object]:
+        if tools is None or self._tools is None:
+            return {}
+        vocab = site_vocab(self._catalogs.get(site.site_id), self._policies.get(site.site_id))
+        schema = json.dumps([asdict(d) for d in tools.declarations], ensure_ascii=False)
+        return {
+            "tools_version": self._tools.registry.version(vocab),
+            "tool_schema_tokens": estimate_tokens(schema),
+        }
+
+    async def _page(
+        self, site: Site, session: Session, request: TurnRequest
+    ) -> tuple[PageContext | None, RenderedPage | None, str]:
+        """The visitor's page: sent with this turn, or the last one the session holds."""
+        state, source = request.page, "request"
+        if state is not None:
+            await self._sessions.set_page(session.session_id, state)
+        else:
+            state, source = session.page, "session"
+        if state is None:
+            return None, None, "none"
+        policy = self._page_policy
+        rendered = render_page(
+            state, self._catalogs.get(site.site_id), policy.format, policy.max_items
+        )
+        text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
+        return text, rendered, source
+
+    async def _record_late(self, record: TurnRecord, late_usage: Awaitable[Usage | None]) -> None:
+        usage = await late_usage
+        if usage is None:
+            update: dict[str, object] = {"usage_missing_reason": "not reported after the reply"}
+        else:
+            update = {
+                "usage_source": "provider_late",
+                "input_tokens": usage.input_tokens,
+                "output_tokens": usage.output_tokens,
+                "cached_input_tokens": usage.cached_input_tokens,
+                "cost_usd": self._profile.pricing.cost_usd(usage),
+            }
+        self._record(record.model_copy(update=update))
+
     def _sections(
-        self, site: Site, session: Session, request: TurnRequest, page: PageContext | None
+        self,
+        site: Site,
+        session: Session,
+        request: TurnRequest,
+        page: PageContext | None,
+        *,
+        tools: bool,
     ) -> list[ContextSection]:
         prompts, overlay, summary = self._prompts, self._overlay, session.summary
         sections = [ContextSection("system_policy", "core", prompts.core.source, prompts.core.text)]
@@ -219,7 +470,9 @@ class TurnService:
             )
         site_source = f"site:{site.site_id}|{prompts.site.source}"
         sections.append(
-            ContextSection("site_profile", "site", site_source, prompts.render_site(site))
+            ContextSection(
+                "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
+            )
         )
         if summary:
             sections.append(
@@ -269,6 +522,121 @@ def _context_fields(context: AssembledContext) -> dict[str, object]:
     }
 
 
+def _page_fields(source: str, rendered: RenderedPage | None) -> dict[str, object]:
+    if rendered is None:
+        return {"page_source": source}
+    return {
+        "page_source": source,
+        "page_format": rendered.format,
+        "page_tokens": rendered.tokens,
+        "page_bytes": rendered.bytes,
+        "page_items": len(rendered.visible_ids),
+        "page_ids": rendered.visible_ids,
+    }
+
+
+def _tool_fields(
+    tools: TurnTools | None, model_started: float, text_at: list[float]
+) -> dict[str, object]:
+    """Tool calls and the latency breakdown of a tool turn (see TurnRecord)."""
+    if tools is None or not tools.spans:
+        return {}
+    first_call, last_reply = tools.spans[0][0], tools.spans[-1][1]
+    resumed = next((t for t in text_at if t >= last_reply), None)
+    return {
+        "tool_rounds": tools.rounds,
+        "tool_calls": [
+            ToolCallRecord(
+                round=e.round,
+                call_id=e.call_id,
+                name=e.name,
+                status=e.status,
+                args=e.args,
+                error=e.error,
+                ms=e.ms,
+                result_tokens=e.result_tokens,
+            )
+            for e in tools.executions
+        ],
+        "tool_decision_ms": _ms(model_started, first_call),
+        "tool_exec_ms": round(sum(end - start for start, end in tools.spans) * 1000, 1),
+        "model_resume_ms": _ms(last_reply, resumed) if resumed else None,
+    }
+
+
+def _ignore(event: TurnEvent) -> None:
+    return None
+
+
+def _observe(
+    tools: TurnTools,
+    dispatcher: InteractionDispatcher | None,
+    emit: Callable[[TurnEvent], object],
+) -> None:
+    """Stream tool activity, and the page commands each verified result gives."""
+    tools.on_started.append(lambda call: emit(ToolStarted(name=call.name, call_id=call.id)))
+
+    def finished(execution: ToolExecution) -> None:
+        emit(ToolFinished(name=execution.name, call_id=execution.call_id, status=execution.status))
+        if dispatcher:
+            _send_ui(emit, dispatcher, dispatcher.on_events(execution.events))
+
+    tools.on_finished.append(finished)
+
+
+def _send_ui(
+    emit: Callable[[TurnEvent], object],
+    dispatcher: InteractionDispatcher,
+    commands: list[UICommand],
+) -> None:
+    if commands:
+        seq = len(dispatcher.commands) - len(commands)
+        emit(UICommands(seq=seq, commands=commands))
+
+
+def _ui_fields(
+    tools: TurnTools | None, dispatcher: InteractionDispatcher | None, result: TurnResult
+) -> dict[str, object]:
+    """The turn's verified events and the UI commands derived from them (ids only)."""
+    if tools is None:
+        return {}
+    sources = dispatcher.sources if dispatcher else []
+    return {
+        "events": [_event_record(e) for e in tools.events],
+        "ui_commands": [
+            UICommandRecord(type=c.type, product_ids=_command_ids(c), source=source)
+            for c, source in zip(result.ui, sources, strict=True)
+        ],
+    }
+
+
+def _event_record(event: DomainEvent) -> EventRecord:
+    match event:
+        case ProductsFound():
+            return EventRecord(kind=event.kind, product_ids=event.product_ids)
+        case ProductViewed() | CartLineProposed():
+            return EventRecord(kind=event.kind, product_ids=[event.product_id])
+    return EventRecord(kind=event.kind)
+
+
+def _command_ids(command: UICommand) -> list[str]:
+    if isinstance(command, (ShowProducts, HighlightProducts)):
+        return list(command.product_ids)
+    if isinstance(command, (ShowProductPreview, ShowCartProposal)):
+        return [command.product_id]
+    return []
+
+
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+
+def _language(message: str, default: Literal["ar", "en"]) -> Literal["ar", "en"]:
+    """The language of the visitor's message, for localized fields in tool results."""
+    if _ARABIC.search(message):
+        return "ar"
+    return "en" if re.search(r"[A-Za-z]", message) else default
+
+
 def _completed(
     record: TurnRecord, response: ModelResponse, result: TurnResult, turn_ms: float
 ) -> TurnRecord:
@@ -276,6 +644,8 @@ def _completed(
     return record.model_copy(
         update={
             "outcome": "ok",
+            "usage_source": "provider" if usage else "missing",
+            "usage_missing_reason": None if usage or response.late_usage else "not reported",
             "reported_model": response.reported_model,
             "finish_reason": response.finish_reason,
             "input_tokens": usage.input_tokens if usage else None,
@@ -288,9 +658,14 @@ def _completed(
             "connect_ms": response.timing.connect_ms,
             "turn_ms": turn_ms,
             "reply_chars": len(response.text),
+            "model_calls": response.model_calls,
         }
     )
 
 
 def _ms_since(started: float) -> float:
     return round((time.perf_counter() - started) * 1000, 1)
+
+
+def _ms(start: float, end: float) -> float:
+    return round((end - start) * 1000, 1)

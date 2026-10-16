@@ -27,6 +27,9 @@ class HttpSettings(BaseModel):
     # Browser origins allowed to call the API (e.g. the chat client in development).
     # Empty means no cross-origin access.
     cors_origins: list[str] = []
+    # The embeddable widget's files, served at /widget/ when the folder exists (sites load
+    # <api>/widget/widget.js). None: not served by this process.
+    widget_dir: Path | None = Path("web/widget")
 
 
 class ObservabilitySettings(BaseModel):
@@ -55,9 +58,12 @@ class ModelSettings(BaseModel):
     # "automatic_prefix" only when verified for this provider and model.
     prompt_caching: Literal["none", "automatic_prefix", "unknown"] = "unknown"
     timeout_s: float = Field(default=20, gt=0)
-    # Live models report usage at turnComplete, which can come seconds after the reply
-    # (after playback time); a longer wait gets the usage at the cost of a longer turn.
-    usage_wait_s: float = Field(default=3.0, ge=0)
+    # Live models report usage at turnComplete, 3-7 s after the reply (after playback
+    # time). The reply never waits for it: usage is collected in the background for at
+    # most this long and written to the turn record when it arrives.
+    usage_wait_s: float = Field(default=12.0, ge=0)
+    # The model may call the site's tools (only once its adapter and evals support it).
+    tools: bool = False
     # Sent only when set, to providers that support it (e.g. "low", "none").
     reasoning_effort: str | None = None
     price_input_per_m: float = Field(default=0, ge=0)
@@ -66,7 +72,7 @@ class ModelSettings(BaseModel):
 
 
 class TurnSettings(BaseModel):
-    prompt_version: str = Field(default="base_v2", pattern=r"^[a-z0-9_]+$")
+    prompt_version: str = Field(default="base_v3", pattern=r"^[a-z0-9_]+$")
     site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
 
 
@@ -86,6 +92,24 @@ class ContextSettings(BaseModel):
     summary_budget_tokens: int = Field(default=400, gt=0)
     recent_budget_tokens: int = Field(default=1500, gt=0)
     page_budget_tokens: int = Field(default=600, gt=0)
+
+
+class PageSettings(BaseModel):
+    """How the visitor's page state is shown to the model (application/page_context.py)."""
+
+    format: Literal["lines_v1", "lines_min", "json_v1"] = "lines_v1"
+    # Visible products listed, in screen order; the rest are counted, not listed.
+    max_items: int = Field(default=8, ge=0, le=30)
+
+
+class ToolSettings(BaseModel):
+    """The model -> tool -> model loop (application/tools/runner.py)."""
+
+    # Tool rounds per turn; one round is every call the model makes at once. Past it the
+    # model is told to answer, and a further call ends the turn.
+    max_rounds: int = Field(default=3, ge=1, le=6)
+    # Offer only these tools (names); None: every tool the site's data supports.
+    only: list[str] | None = None
 
 
 class SessionSettings(BaseModel):
@@ -120,6 +144,8 @@ class Settings(BaseSettings):
     turns: TurnSettings = TurnSettings()
     context: ContextSettings = ContextSettings()
     sessions: SessionSettings = SessionSettings()
+    page: PageSettings = PageSettings()
+    tools: ToolSettings = ToolSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

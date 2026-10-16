@@ -4,22 +4,30 @@ This evaluates our agent as configured (VAGENT_* settings), not a model in isola
 same prompts, context policy, session handling and adapter the service uses. Promptfoo
 calls `call_api` once per test. A case's `history` (and `summary`, if any) is loaded into a
 fresh server session first, as if those turns had happened; `other_session` becomes another
-visitor's session in the same store; `page_context` is passed as untrusted page text. Then
-`message` is sent as the next turn.
+visitor's session in the same store; `page_context` is passed as untrusted page text, or
+`page` names a page state in evals/tools/pages.yaml that the turn sends as the widget would.
+Then `message` is sent as the next turn. The response metadata carries the turn's tool
+calls and measurements from its turn record.
 """
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.ports import ModelError
 from vagent.application.turn_service import PageContext
 from vagent.bootstrap import build_model, build_turn_service
 from vagent.config import Settings
+from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionMessage, SessionSummary
 from vagent.domain.turns import TurnRequest
+from vagent.observability.measurement import TurnRecord
 
 SITE_ID = "demo-perfume"
+PAGES = Path(__file__).parent / "tools" / "pages.yaml"
 
 
 async def call_api(prompt: str, options: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
@@ -37,18 +45,26 @@ async def call_api(prompt: str, options: dict[str, Any], context: dict[str, Any]
     page = None
     if case_vars.get("page_context"):
         page = PageContext(text=case_vars["page_context"], source="eval:page_context")
+    state = None
+    if case_vars.get("page"):
+        pages = yaml.safe_load(PAGES.read_text(encoding="utf-8"))
+        state = PageState.model_validate(pages[case_vars["page"]])
+    records: list[TurnRecord] = []
 
     # A model per call: Promptfoo may run each call on its own event loop.
     model = build_model(settings.model)
     summary_model = build_model(settings.summary_model) if settings.summary_model else None
     try:
-        service = build_turn_service(settings, model, summary_model=summary_model, sessions=store)
-        result = await service.handle(
-            TurnRequest(site_id=site_id, session_id=session_id, message=case_vars["message"]),
-            page,
+        service = build_turn_service(
+            settings, model, summary_model=summary_model, sessions=store, record=records.append
         )
+        request = TurnRequest(
+            site_id=site_id, session_id=session_id, message=case_vars["message"], page=state
+        )
+        result = await service.handle(request, page)
+        await service.aclose()  # late usage, if any, is written before the record is read
     except ModelError as error:
-        return {"error": f"{error.kind}: {error.detail}"}
+        return {"error": f"{error.kind}: {error.detail}", "metadata": _measured(records)}
     finally:
         await model.aclose()
         if summary_model:
@@ -73,7 +89,31 @@ async def call_api(prompt: str, options: dict[str, Any], context: dict[str, Any]
             "ttft_ms": result.timing.ttft_ms,
             "recent_messages": result.recent_messages,
             "summary_used": result.summary_used,
+            **_measured(records),
         },
+    }
+
+
+def _measured(records: list[TurnRecord]) -> dict[str, Any]:
+    """Tool calls and measurements from the turn's last record (late usage included)."""
+    if not records:
+        return {}
+    record = records[-1]
+    return {
+        "tool_calls": [c.model_dump() for c in record.tool_calls],
+        "tools_version": record.tools_version,
+        "tool_schema_tokens": record.tool_schema_tokens,
+        "tool_decision_ms": record.tool_decision_ms,
+        "tool_exec_ms": record.tool_exec_ms,
+        "model_resume_ms": record.model_resume_ms,
+        "model_calls": record.model_calls,
+        "turn_ms": record.turn_ms,
+        "page_tokens": record.page_tokens,
+        "page_format": record.page_format,
+        "input_tokens": record.input_tokens,
+        "output_tokens": record.output_tokens,
+        "cost_usd": record.cost_usd,
+        "error_kind": record.error_kind,
     }
 
 
