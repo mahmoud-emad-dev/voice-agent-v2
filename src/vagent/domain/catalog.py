@@ -1,8 +1,13 @@
 """Shop data the agent may state as fact: products, variants and policies of one site.
 
-In P3 it comes from a fixture snapshot of the demo store (`fixtures/<site>/`); later phases
-read it from the shop. It is authoritative inside the application: a price or stock level
-seen in the browser is only a description of the page, never a substitute for these values.
+It comes from a fixture snapshot of the demo store (`fixtures/<site>/`); later phases read
+it from the shop. It is authoritative inside the application: a price or stock level seen in
+the browser is only a description of the page, never a substitute for these values.
+
+Two kinds of product facts live here. Descriptive facts (names, brand, category, text,
+specs, provenance) change rarely and may be copied into a search index. Live facts (price,
+stock, variants' availability) stand in for the shop's live API: they are read from here
+when a tool answers, and never from a search index (see application/retrieval).
 """
 
 from typing import Literal
@@ -35,6 +40,7 @@ class Brand(BaseModel):
 
     slug: str
     name: str
+    aliases: list[str] = []  # other spellings shoppers use, e.g. Arabic "سامسونج"
 
 
 class Color(BaseModel):
@@ -55,6 +61,17 @@ class Variant(BaseModel):
     stock_quantity: int | None  # None: not tracked (pre-order)
 
 
+class Provenance(BaseModel):
+    """Where a product's descriptive facts come from."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: str  # e.g. "wikipedia", "amazon-berkeley-objects"
+    source_id: str  # the record's key in that source
+    source_url: str | None
+    licence: str | None  # of the photo and data reused from the source, when known
+
+
 class Product(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -72,6 +89,7 @@ class Product(BaseModel):
     options: dict[str, list[str]]  # variation axes and their values
     variants: list[Variant]
     short: Localized
+    description: Localized
     features: list[str]
     key_specs: list[str]
     specs: dict[str, str]
@@ -86,6 +104,9 @@ class Product(BaseModel):
     warranty_months: int
     shipping_class: str
     image: str | None  # relative to the storefront's base URL
+    # Other names shoppers use for this product (Arabic spellings of its model names).
+    aliases: list[str]
+    provenance: Provenance
 
     @property
     def in_stock(self) -> bool:
@@ -97,12 +118,14 @@ class Product(BaseModel):
 
 
 class Catalog(BaseModel):
-    """One site's catalog snapshot (fixture schema 1)."""
+    """One site's catalog snapshot (fixture schema 2)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_: Literal[1] = Field(alias="schema")
-    snapshot: str
+    schema_: Literal[2] = Field(alias="schema")
+    source: str  # the export this snapshot was built from
+    snapshot: str  # date of the export
+    version: str  # hash of the product data: changes whenever any product changes
     currency: str
     prices_include_vat: bool
     notice: str
@@ -128,11 +151,23 @@ class Policy(BaseModel):
     sections: list[PolicySection]
 
 
+class FaqEntry(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    topic: str
+    q: Localized
+    a: Localized
+
+
 class PolicyBook(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_: Literal[1] = Field(alias="schema")
+    schema_: Literal[2] = Field(alias="schema")
+    source: str
+    effective: str  # date the shop's texts were taken; a change makes a new version
     policies: list[Policy]
+    faq: list[FaqEntry]
 
     def get(self, policy_id: str) -> Policy | None:
         return next((p for p in self.policies if p.id == policy_id), None)

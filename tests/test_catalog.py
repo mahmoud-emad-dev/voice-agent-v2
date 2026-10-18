@@ -84,22 +84,56 @@ def test_get_is_exact_and_rejects_unknown_ids() -> None:
         service().get("NB-XX-999")
 
 
+PRODUCT = {
+    "sku": "NB-T-1", "slug": "t", "name": {"en": "Galaxy T", "ar": "ت"}, "brand": "b",
+    "category": "c", "regular_price": 100, "sale_price": None, "attributes": [],
+    "color": "black", "variations": [], "stock_status": "instock", "stock_quantity": 3,
+    "short_description": {"en": "", "ar": ""}, "description": {"en": "", "ar": ""},
+    "features": [], "specs": [], "compatibility": [], "tags": ["value"],
+    "rating": {"average": 4, "count": 1}, "showcase_rank": 0, "featured": False,
+    "date_created": "2026-01-01", "warranty_months": 12, "shipping_class": "standard",
+    "images": [], "source": "amazon-berkeley-objects", "source_key": "abo-x",
+    "spec_source": {"abo": "X"},
+}  # fmt: skip
+
+
+def _export(*products: dict[str, object]) -> dict[str, object]:
+    return {
+        "store": "s", "schema_version": 2, "currency": "SAR", "prices_include_vat": True,
+        "spec_labels": {}, "categories": [], "brands": [], "colors": [], "products": products,
+    }  # fmt: skip
+
+
+STORE = {"schema_version": 1, "policies": [], "faq": []}
+
+
 def test_converter_keeps_ids_and_derives_price_bands() -> None:
-    product = {
-        "sku": "NB-T-1", "slug": "t", "name": {"en": "T", "ar": "ت"}, "brand": "b",
-        "category": "c", "regular_price": 100, "sale_price": None, "attributes": [],
-        "color": "black", "variations": [], "stock_status": "instock", "stock_quantity": 3,
-        "short_description": {"en": "", "ar": ""}, "features": [], "specs": [],
-        "compatibility": [], "tags": ["value"], "rating": {"average": 4, "count": 1},
-        "showcase_rank": 0, "featured": False, "date_created": "2026-01-01",
-        "warranty_months": 12, "shipping_class": "standard", "images": [],
-    }  # fmt: skip
-    catalog = {
-        "currency": "SAR", "prices_include_vat": True, "spec_labels": {}, "categories": [],
-        "brands": [], "colors": [],
-        "products": [product, {**product, "sku": "NB-T-2", "regular_price": 50},
-                     {**product, "sku": "NB-T-3", "regular_price": 900, "tags": []}],
-    }  # fmt: skip
-    fixture, _ = build(catalog, {"policies": []}, "2026-10-10")
+    fixture, _ = build(
+        _export(
+            PRODUCT,
+            {**PRODUCT, "sku": "NB-T-2", "regular_price": 50},
+            {**PRODUCT, "sku": "NB-T-3", "regular_price": 900, "tags": []},
+        ),
+        STORE,
+        "2026-10-10",
+    )
     tags = {p["id"]: p["fixture_tags"] for p in fixture["products"]}
     assert tags == {"NB-T-1": ["budget"], "NB-T-2": ["budget"], "NB-T-3": ["premium"]}
+
+
+def test_converter_records_provenance_aliases_and_a_content_version() -> None:
+    fixture, _ = build(_export(PRODUCT), STORE, "2026-10-18")
+    product = fixture["products"][0]
+    assert product["provenance"]["source"] == "amazon-berkeley-objects"
+    assert product["provenance"]["source_id"] == "abo-x"
+    assert "جالكسي" in product["aliases"]  # from the model word "Galaxy" in the name
+    # The version follows the product data, not the build date.
+    assert build(_export(PRODUCT), STORE, "2026-10-18")[0]["version"] == fixture["version"]
+    changed = build(_export({**PRODUCT, "regular_price": 101}), STORE, "2026-10-18")[0]
+    assert changed["version"] != fixture["version"]
+
+
+def test_every_fixture_product_names_its_source() -> None:
+    for product in service().catalog.products:
+        assert product.provenance.source in {"wikipedia", "amazon-berkeley-objects"}
+        assert product.provenance.source_url and product.description.en

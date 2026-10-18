@@ -11,19 +11,51 @@ when the store's catalogue changes.
 `fixture_tags` are curated fixture metadata for intent words ("budget", "premium",
 "gaming"...): the store's own tags plus a price band within the product's category. They let
 B3 test intent mapping without semantic retrieval and are not a retrieval system.
+
+Schema 2 adds what retrieval needs: the full description, where each product's facts come
+from (provenance), Arabic spellings of brand and model names (aliases: shoppers write
+"سامسونج" and "ايفون" while the store writes Samsung and iPhone even in Arabic names), a
+catalog version that changes whenever any product does, and the store's FAQ.
 """
 
 import argparse
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA = 1
+SCHEMA = 2
 # Store tags that already name an intent a shopper says, mapped to the fixture vocabulary.
 TAG_ALIASES = {"value": "budget", "flagship": "premium", "creator": "creator"}
 KEEP_TAGS = {"gaming", "gift", "portable", "student", "compact", "kids", "sport", "home", "smart"}
 KEY_SPECS = 3
+# Arabic spellings shoppers use for brand names and for model words in product names. Hand
+# written from common usage; a model word gets its aliases wherever it appears in a name.
+BRAND_ALIASES = {
+    "amazon": ["امازون"], "amazon-basics": ["امازون بيسكس", "امازون"], "anker": ["انكر"],
+    "apple": ["ابل", "آبل"], "bose": ["بوز"], "dji": ["دي جي اي"], "google": ["جوجل", "قوقل"],
+    "gopro": ["جوبرو", "قوبرو"], "jbl": ["جي بي ال"], "kobo": ["كوبو"], "logitech": ["لوجيتك"],
+    "meta": ["ميتا"], "microsoft": ["مايكروسوفت"], "nintendo": ["نينتندو"],
+    "nothing": ["ناثنج"], "philips-hue": ["فيليبس هيو", "فيلبس"], "fairphone": ["فيرفون"],
+    "raspberry-pi": ["راسبيري باي"], "samsung": ["سامسونج", "سامسونغ"], "sonos": ["سونوس"],
+    "sony": ["سوني"],
+}  # fmt: skip
+NAME_ALIASES = {
+    "iphone": ["ايفون", "آيفون"], "ipad": ["ايباد", "آيباد"], "macbook": ["ماك بوك", "ماكبوك"],
+    "airpods": ["ايربودز", "اير بودز"], "galaxy": ["جالكسي", "جالاكسي", "قالكسي"],
+    "pixel": ["بكسل"], "playstation": ["بلايستيشن", "بلاي ستيشن"], "xbox": ["اكس بوكس"],
+    "switch": ["سويتش"], "quest": ["كويست"], "kindle": ["كيندل"], "watch": ["ساعة"],
+    "surface": ["سيرفس"], "echo": ["ايكو"], "chromecast": ["كروم كاست"], "hue": ["هيو"],
+    "dualsense": ["دول سنس"], "buds": ["بودز"], "pro": ["برو"], "ultra": ["الترا"],
+    "max": ["ماكس"], "mini": ["ميني"],
+}  # fmt: skip
+# Per source: what the record's key and link are, and the licence of reused data and photos.
+SOURCES = {
+    "curated": ("wikipedia", "wiki", "CC BY-SA 4.0"),
+    "amazon-berkeley-objects": ("amazon-berkeley-objects", "abo", "CC BY 4.0"),
+}
+ABO_INDEX = "https://amazon-berkeley-objects.s3.amazonaws.com/index.html"
 
 
 def _price(variant_or_product: dict[str, Any]) -> tuple[float, float]:
@@ -37,6 +69,22 @@ def _spec_text(spec: dict[str, Any], labels: dict[str, Any]) -> str:
     if isinstance(value, bool):
         value = "yes" if value else "no"
     return f"{value} {unit}".strip() if unit else str(value)
+
+
+def _aliases(name: str) -> list[str]:
+    words = name.lower().replace("(", " ").replace(")", " ").split()
+    return [alias for word in words for alias in NAME_ALIASES.get(word, [])]
+
+
+def _provenance(p: dict[str, Any]) -> dict[str, Any]:
+    source, key, licence = SOURCES[p["source"]]
+    link = p["spec_source"].get(key)
+    return {
+        "source": source,
+        "source_id": p["source_key"],
+        "source_url": link if source == "wikipedia" else ABO_INDEX,
+        "licence": licence,
+    }
 
 
 def _product(p: dict[str, Any], labels: dict[str, Any]) -> dict[str, Any]:
@@ -70,6 +118,7 @@ def _product(p: dict[str, Any], labels: dict[str, Any]) -> dict[str, Any]:
         "options": options,
         "variants": variants,
         "short": p["short_description"],
+        "description": p["description"],
         "features": [f["en"] for f in p["features"]][:5],
         "key_specs": [_spec_text(s, labels) for s in p["specs"][:KEY_SPECS]],
         "specs": {s["key"]: _spec_text(s, labels) for s in p["specs"]},
@@ -83,6 +132,8 @@ def _product(p: dict[str, Any], labels: dict[str, Any]) -> dict[str, Any]:
         "warranty_months": p["warranty_months"],
         "shipping_class": p["shipping_class"],
         "image": p["images"][0]["src"] if p["images"] else None,
+        "aliases": _aliases(p["name"]["en"]),
+        "provenance": _provenance(p),
     }
 
 
@@ -108,9 +159,14 @@ def build(
     labels = catalog["spec_labels"]
     products = [_product(p, labels) for p in catalog["products"]]
     _price_bands(products)
+    version = hashlib.sha256(
+        json.dumps(products, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()[:12]
     fixture = {
         "schema": SCHEMA,
+        "source": f"{catalog['store']} catalog export, schema {catalog['schema_version']}",
         "snapshot": snapshot,
+        "version": version,
         "currency": catalog["currency"],
         "prices_include_vat": catalog["prices_include_vat"],
         "notice": "Demo data: real product names and specifications, demo prices and stock.",
@@ -118,26 +174,43 @@ def build(
             {"slug": c["slug"], "parent": c["parent"], "name": c["name"]}
             for c in catalog["categories"]
         ],
-        "brands": [{"slug": b["slug"], "name": b["name"]["en"]} for b in catalog["brands"]],
+        "brands": [
+            {
+                "slug": b["slug"],
+                "name": b["name"]["en"],
+                "aliases": BRAND_ALIASES.get(b["slug"], []),
+            }
+            for b in catalog["brands"]
+        ],
         "colors": [{"slug": c["slug"], "name": c["name"]} for c in catalog["colors"]],
         "products": products,
     }
     policies = {
         "schema": SCHEMA,
+        "source": f"{catalog['store']} store texts, schema {store['schema_version']}",
+        "effective": snapshot,
         "policies": [
             {"id": p["id"], "title": p["title"], "summary": p["summary"], "sections": p["sections"]}
             for p in store["policies"]
+        ],
+        "faq": [
+            {"id": f"faq-{i:02d}", "topic": f["topic"], "q": f["q"], "a": f["a"]}
+            for i, f in enumerate(store["faq"], 1)
         ],
     }
     return fixture, policies
 
 
-def _dump(data: dict[str, Any], rows: str) -> str:
-    """JSON with one row per line: small diffs when the store changes one product."""
-    head = {k: v for k, v in data.items() if k != rows}
-    lines = [f" {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}," for k, v in head.items()]
-    items = ",\n".join(f"  {json.dumps(r, ensure_ascii=False)}" for r in data[rows])
-    return "{\n" + "\n".join(lines) + f"\n {json.dumps(rows)}: [\n{items}\n ]\n}}\n"
+def _dump(data: dict[str, Any], *rows: str) -> str:
+    """JSON with one row per line in the `rows` lists: small diffs when one product changes."""
+
+    def value(key: str) -> str:
+        if key not in rows:
+            return json.dumps(data[key], ensure_ascii=False)
+        items = ",\n".join(f"  {json.dumps(r, ensure_ascii=False)}" for r in data[key])
+        return f"[\n{items}\n ]"
+
+    return "{\n" + ",\n".join(f" {json.dumps(k)}: {value(k)}" for k in data) + "\n}\n"
 
 
 def main() -> None:
@@ -153,11 +226,11 @@ def main() -> None:
         args.snapshot or datetime.now(UTC).date().isoformat(),
     )
     args.out.mkdir(parents=True, exist_ok=True)
-    for name, data, rows in (
-        ("catalog.json", fixture, "products"),
-        ("policies.json", policies, "policies"),
+    for name, text in (
+        ("catalog.json", _dump(fixture, "products")),
+        ("policies.json", _dump(policies, "policies", "faq")),
     ):
-        (args.out / name).write_text(_dump(data, rows), encoding="utf-8")
+        (args.out / name).write_text(text, encoding="utf-8")
     counts = f"{len(fixture['products'])} products, {len(policies['policies'])} policies"
     print(f"{counts} -> {args.out}")
 
