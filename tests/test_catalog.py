@@ -4,7 +4,12 @@ from pathlib import Path
 import pytest
 
 from scripts.build_fixture import build
-from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
+from vagent.application.services.catalog import (
+    CatalogError,
+    CatalogService,
+    ProductQuery,
+    normalize,
+)
 from vagent.domain.catalog import Catalog
 
 FIXTURE = Path(__file__).parents[1] / "src" / "vagent" / "fixtures" / "demo-electronics"
@@ -122,14 +127,14 @@ def test_converter_keeps_ids_and_derives_price_bands() -> None:
 
 
 def test_converter_records_provenance_aliases_and_a_content_version() -> None:
-    fixture, _ = build(_export(PRODUCT), STORE, "2026-10-18")
+    fixture, _ = build(_export(PRODUCT), STORE, "2026-10-20")
     product = fixture["products"][0]
     assert product["provenance"]["source"] == "amazon-berkeley-objects"
     assert product["provenance"]["source_id"] == "abo-x"
     assert "جالكسي" in product["aliases"]  # from the model word "Galaxy" in the name
     # The version follows the product data, not the build date.
-    assert build(_export(PRODUCT), STORE, "2026-10-18")[0]["version"] == fixture["version"]
-    changed = build(_export({**PRODUCT, "regular_price": 101}), STORE, "2026-10-18")[0]
+    assert build(_export(PRODUCT), STORE, "2026-10-20")[0]["version"] == fixture["version"]
+    changed = build(_export({**PRODUCT, "regular_price": 101}), STORE, "2026-10-20")[0]
     assert changed["version"] != fixture["version"]
 
 
@@ -137,3 +142,9 @@ def test_every_fixture_product_names_its_source() -> None:
     for product in service().catalog.products:
         assert product.provenance.source in {"wikipedia", "amazon-berkeley-objects"}
         assert product.provenance.source_url and product.description.en
+
+
+def test_arabic_digits_survive_normalization() -> None:
+    # The diacritics range must stop before the Arabic-Indic digits (U+0660-0669).
+    assert normalize("أقل من ٥٠٠ ريال") == "اقل من 500 ريال"  # noqa: RUF001
+    assert normalize("مُمْتاز") == "ممتاز"

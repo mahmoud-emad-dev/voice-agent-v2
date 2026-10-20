@@ -63,7 +63,7 @@ class SearchOutcome:
     relaxed: bool  # no product matched every query word; these match all but one
 
 
-_DIACRITICS = re.compile(r"[ً-ٰٟـ]")
+_DIACRITICS = re.compile("[\u064b-\u065f\u0670\u0640]")  # not the Arabic digits at U+0660
 _NON_WORD = re.compile(r"[^\w+.]+")
 # Words around a request that never narrow it.
 _STOP = {
