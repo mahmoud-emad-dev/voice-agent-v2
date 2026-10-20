@@ -102,8 +102,8 @@ class CatalogService:
             if category.parent:
                 self._children.setdefault(category.parent, []).append(category.slug)
         self._categories = {c.slug: c for c in catalog.categories}
-        self._brands = {normalize(b.slug): b.slug for b in catalog.brands} | {
-            normalize(b.name): b.slug for b in catalog.brands
+        self._brands = {
+            normalize(name): b.slug for b in catalog.brands for name in (b.slug, b.name, *b.aliases)
         }
         self._colors = {c.slug: c for c in catalog.colors}
         self._text = {p.id: self._index_text(p) for p in catalog.products}
@@ -194,7 +194,12 @@ class CatalogService:
             return key
         raise CatalogError("unknown_color", "colours: " + ", ".join(self._colors))
 
-    def _color_matches(self, product: Product, color: str) -> bool:
+    def in_category(self, product: Product, category: str) -> bool:
+        """The product is in the category or one of its subcategories."""
+        return product.category in (category, *self._children.get(category, []))
+
+    def color_matches(self, product: Product, color: str) -> bool:
+        """The product comes in the colour (slug) or a colour of that family ("green")."""
         for slug in product.colors:
             known = self._colors.get(slug)
             words = (
@@ -207,11 +212,11 @@ class CatalogService:
         return False
 
     def _matches(self, p: Product, q: ProductQuery) -> bool:
-        if q.category and p.category not in (q.category, *self._children.get(q.category, [])):
+        if q.category and not self.in_category(p, q.category):
             return False
         if q.brand and p.brand != q.brand:
             return False
-        if q.color and not self._color_matches(p, q.color):
+        if q.color and not self.color_matches(p, q.color):
             return False
         if q.min_price is not None and p.price < q.min_price:
             return False

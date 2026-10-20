@@ -148,3 +148,14 @@ def test_arabic_digits_survive_normalization() -> None:
     # The diacritics range must stop before the Arabic-Indic digits (U+0660-0669).
     assert normalize("أقل من ٥٠٠ ريال") == "اقل من 500 ريال"  # noqa: RUF001
     assert normalize("مُمْتاز") == "ممتاز"
+
+
+def test_brand_names_resolve_from_arabic_spellings() -> None:
+    outcome = service().search(ProductQuery(brand="سامسونج", category="smartphones"))
+    assert outcome.query.brand == "samsung" and outcome.total > 0
+
+
+def test_fixture_knows_shoppers_words_for_categories_and_unsold_brands() -> None:
+    categories = {c.slug: c for c in service().catalog.categories}
+    assert "جوال" in categories["smartphones"].aliases
+    assert "Lenovo" in service().catalog.other_brands

@@ -33,6 +33,7 @@ class Category(BaseModel):
     slug: str
     parent: str | None
     name: Localized
+    aliases: list[str] = []  # other words shoppers use for it (normalized Arabic)
 
 
 class Brand(BaseModel):
@@ -132,6 +133,7 @@ class Catalog(BaseModel):
     categories: list[Category]
     brands: list[Brand]
     colors: list[Color]
+    other_brands: list[str] = []  # known brands the shop does not sell (any spelling)
     products: list[Product]
 
 

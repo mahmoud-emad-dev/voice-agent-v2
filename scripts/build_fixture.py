@@ -44,12 +44,58 @@ BRAND_ALIASES = {
 NAME_ALIASES = {
     "iphone": ["ايفون", "آيفون"], "ipad": ["ايباد", "آيباد"], "macbook": ["ماك بوك", "ماكبوك"],
     "airpods": ["ايربودز", "اير بودز"], "galaxy": ["جالكسي", "جالاكسي", "قالكسي"],
-    "pixel": ["بكسل"], "playstation": ["بلايستيشن", "بلاي ستيشن"], "xbox": ["اكس بوكس"],
+    "pixel": ["بكسل", "بيكسل"], "playstation": ["بلايستيشن", "بلاي ستيشن"], "xbox": ["اكس بوكس"],
     "switch": ["سويتش"], "quest": ["كويست"], "kindle": ["كيندل"], "watch": ["ساعة"],
     "surface": ["سيرفس"], "echo": ["ايكو"], "chromecast": ["كروم كاست"], "hue": ["هيو"],
     "dualsense": ["دول سنس"], "buds": ["بودز"], "pro": ["برو"], "ultra": ["الترا"],
     "max": ["ماكس"], "mini": ["ميني"],
 }  # fmt: skip
+# Words shoppers use for each category (EN, MSA, Gulf, Egyptian), beyond its own names. A
+# word may name several categories ("سماعة" is a headphone or a speaker).
+CATEGORY_ALIASES = {
+    "smartphones": ["phone", "phones", "smartphone", "mobile", "cellphone", "جوال", "جوالات",
+                    "موبايل", "موبايلات", "تليفون", "تلفون", "هاتف", "هواتف"],
+    "tablets": ["tablet", "tablets", "ipad", "e-reader", "ereader", "تابلت",
+                "ايباد", "لوحي", "قارئ"],
+    "smartwatches": ["smartwatch", "watch", "watches", "ساعه", "ساعات"],
+    "laptops": ["laptop", "laptops", "notebook", "لابتوب", "لاب توب", "لابتوبات", "حاسوب محمول",
+                "كمبيوتر محمول"],
+    "keyboards-mice": ["keyboard", "keyboards", "mouse", "mice", "كيبورد", "لوحه مفاتيح",
+                       "ماوس", "فاره"],
+    "hubs-docks": ["hub", "dock", "docking", "هب", "موزع", "هارد", "drive"],
+    "stands-mounts": ["stand", "stands", "mount", "holder", "ستاند", "حامل", "قاعده"],
+    "headphones": ["headphone", "headphones", "headset", "سماعه", "سماعات", "هيدفون"],
+    "earbuds": ["earbuds", "earphones", "earbud", "headphones", "headphone", "سماعه", "سماعات",
+                "ايربودز"],
+    "speakers": ["speaker", "speakers", "سماعه", "سماعات", "مكبر صوت", "سبيكر"],
+    "microphones": ["microphone", "mic", "mics", "مايك", "مايكروفون", "ميكروفون"],
+    "smart-speakers": ["smart speaker", "smart display", "سماعه ذكيه", "شاشه ذكيه"],
+    "smart-lighting": ["bulb", "bulbs", "lights", "lighting", "لمبه", "لمبات", "اضاءه"],
+    "tvs-streaming": ["tv", "television", "streaming", "تلفزيون", "تلفاز", "شاشه تلفزيون"],
+    "consoles": ["console", "consoles", "بلايستيشن", "اكس بوكس", "جهاز العاب"],
+    "controllers": ["controller", "gamepad", "يد تحكم", "دراع", "جوستيك"],
+    "vr": ["vr", "headset vr", "نظاره واقع افتراضي"],
+    "cameras": ["camera", "cameras", "كاميرا", "كاميرات"],
+    "drones": ["drone", "drones", "درون", "درونز", "طائره"],
+    "chargers": ["charger", "chargers", "شاحن", "شواحن"],
+    "power-banks": ["power bank", "powerbank", "باور بانك", "باوربانك", "شاحن متنقل"],
+    "batteries": ["battery", "batteries", "بطاريه", "بطاريات", "حجارة"],
+    "cables-adapters": ["cable", "cables", "adapter", "adapters", "كابل", "كيبل", "سلك", "وصله",
+                        "محول"],
+    "cases-sleeves": ["case", "cases", "sleeve", "cover", "bag", "جراب", "كفر", "شنطه", "حقيبه"],
+}  # fmt: skip
+# Well-known electronics brands this shop does not sell, with Arabic spellings: a visitor
+# asking for one gets "we don't carry it", not the nearest other brand.
+OTHER_BRANDS = [
+    "Lenovo", "لينوفو", "Xiaomi", "شاومي", "شاومى", "Redmi", "ريدمي", "Huawei", "هواوي",
+    "Honor", "هونر", "Oppo", "اوبو", "Vivo", "فيفو", "Realme", "ريلمي", "OnePlus", "ون بلس",
+    "Motorola", "موتورولا", "Nokia", "نوكيا", "Dell", "ديل", "HP", "اتش بي", "Asus", "اسوس",
+    "Acer", "ايسر", "MSI", "Razer", "ريزر", "LG", "ال جي", "Hisense", "هايسنس", "TCL",
+    "Panasonic", "باناسونيك", "Canon", "كانون", "Nikon", "نيكون", "Fujifilm", "فوجي",
+    "Garmin", "جارمن", "Fitbit", "فيتبيت", "Beats", "بيتس", "Sennheiser", "سنهايزر",
+    "Marshall", "مارشال", "Belkin", "بيلكن", "Ugreen", "يوجرين", "Baseus", "باسيوس",
+    "Nvidia", "انفيديا", "AMD", "Intel", "انتل", "Tecno", "تكنو", "Infinix", "انفنكس",
+]  # fmt: skip
 # Per source: what the record's key and link are, and the licence of reused data and photos.
 SOURCES = {
     "curated": ("wikipedia", "wiki", "CC BY-SA 4.0"),
@@ -171,7 +217,12 @@ def build(
         "prices_include_vat": catalog["prices_include_vat"],
         "notice": "Demo data: real product names and specifications, demo prices and stock.",
         "categories": [
-            {"slug": c["slug"], "parent": c["parent"], "name": c["name"]}
+            {
+                "slug": c["slug"],
+                "parent": c["parent"],
+                "name": c["name"],
+                "aliases": CATEGORY_ALIASES.get(c["slug"], []),
+            }
             for c in catalog["categories"]
         ],
         "brands": [
@@ -183,6 +234,7 @@ def build(
             for b in catalog["brands"]
         ],
         "colors": [{"slug": c["slug"], "name": c["name"]} for c in catalog["colors"]],
+        "other_brands": OTHER_BRANDS,
         "products": products,
     }
     policies = {
