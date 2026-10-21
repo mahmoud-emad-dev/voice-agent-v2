@@ -96,7 +96,7 @@ def test_policies_split_by_section_and_faq_with_provenance() -> None:
     book = PolicyBook.model_validate_json((FIXTURE / "policies.json").read_text())
     docs = policy_docs(book)
     assert len(docs) == sum(len(p.sections) for p in book.policies) + len(book.faq)
-    shipping = next(d for d in docs if d.id == "policy:shipping#1")
+    shipping = next(d for d in docs if d.id == "policy:shipping#fees")
     assert shipping.title.startswith("Shipping and delivery > ")
     assert shipping.version == book.effective and shipping.source == book.source
     ranked = BM25Index(docs, AR).search("كم رسوم التوصيل", 3)

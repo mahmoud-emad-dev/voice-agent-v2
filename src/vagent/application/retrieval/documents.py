@@ -11,6 +11,7 @@ No template includes price, stock or price-band tags: those are live facts, read
 catalog when a tool answers, never from an index.
 """
 
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -26,7 +27,7 @@ PRODUCT_TEMPLATES: tuple[ProductTemplate, ...] = ("names_v1", "short_v1", "full_
 class SearchDoc:
     """One retrieval unit: its id, the text indexed for it, and what to cite."""
 
-    id: str  # product id, "policy:<id>#<n>" or "faq:<id>"
+    id: str  # product id, "policy:<id>#<heading-slug>" or "faq:<id>"
     kind: UnitKind
     text: str  # what lexical and dense retrieval see (both languages)
     title: str  # short English label for traces and evidence
@@ -73,14 +74,18 @@ def product_docs(catalog: CatalogService, template: ProductTemplate) -> list[Sea
     ]
 
 
+def _slug(heading: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-")
+
+
 def policy_docs(book: PolicyBook) -> list[SearchDoc]:
     """One unit per policy section and per FAQ entry, both languages in each."""
     docs = []
     for policy in book.policies:
-        for n, section in enumerate(policy.sections, 1):
+        for section in policy.sections:
             docs.append(
                 SearchDoc(
-                    id=f"policy:{policy.id}#{n}",
+                    id=f"policy:{policy.id}#{_slug(section.h.en)}",
                     kind="policy_section",
                     text="\n".join(
                         (
