@@ -11,7 +11,10 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 
+from vagent.application.ports import EmbeddingPort
+from vagent.application.retrieval.dense import VectorIndex
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
+from vagent.application.retrieval.fusion import dbsf, rrf
 from vagent.application.retrieval.lexical import BM25Index, Scored
 from vagent.application.retrieval.profile import RetrievalProfile
 from vagent.application.retrieval.query import (
@@ -26,6 +29,18 @@ from vagent.domain.catalog import PolicyBook
 
 # A model number: letters and digits together ("s26", "1000xm4", "m2"), not a bare number.
 _MODEL_NUMBER = re.compile(r"^(?=.*[a-z])(?=.*\d)[a-z0-9]+$")
+
+
+@dataclass(frozen=True)
+class DenseLeg:
+    """A built vector index and the embedder for queries in the same vector space."""
+
+    index: VectorIndex
+    embedder: EmbeddingPort
+
+    def __post_init__(self) -> None:
+        if self.index.model_key != self.embedder.info.key:
+            raise ValueError(f"index {self.index.model_key} != embedder {self.embedder.info.key}")
 
 
 @dataclass
@@ -48,6 +63,7 @@ class RetrievalTrace:
     lexical: list[tuple[str, float]] = field(default_factory=list)
     dense: list[tuple[str, float]] = field(default_factory=list)
     dense_model: str | None = None
+    query_tokens: int | None = None  # embedding input tokens for this query
     fusion: str = "none"
     fused: list[tuple[str, float]] = field(default_factory=list)
     reranked: list[str] | None = None
@@ -91,6 +107,7 @@ class Retriever:
         allowed_ids: Callable[[ProductFilters], set[str]] | None = None,
         exact_ids: Callable[[Sequence[str]], list[str]] | None = None,
         extract_filters: Callable[[str], ProductFilters] | None = None,
+        dense: DenseLeg | None = None,
     ) -> None:
         self.profile = profile
         self.corpus_version = corpus_version
@@ -98,6 +115,13 @@ class Retriever:
         self._allowed_ids = allowed_ids
         self._exact_ids = exact_ids
         self._extract_filters = extract_filters
+        if profile.dense.enabled:
+            if dense is None:
+                raise ValueError(f"{profile.label} needs a dense index")
+            expected = f"{profile.dense.model}@{profile.dense.dims}"
+            if dense.index.model_key != expected:
+                raise ValueError(f"{profile.label} wants {expected}, got {dense.index.model_key}")
+        self._dense = dense if profile.dense.enabled else None
         lexical = profile.lexical
         self._bm25 = BM25Index(docs, profile.normalization, k1=lexical.k1, b=lexical.b)
 
@@ -139,11 +163,27 @@ class Retriever:
             trace.lexical = [(h.id, round(h.score, 4)) for h in lexical]
         clock.lap("lexical")
 
-        fused = lexical
-        trace.fused = trace.lexical
+        dense: list[Scored] = []
+        if self._dense:
+            embedded = await self._dense.embedder.embed([query.semantic], "query")
+            clock.lap("embed_query")
+            dense = self._dense.index.search(embedded.vectors[0], p.dense.depth, allowed)
+            trace.dense = [(h.id, round(h.score, 4)) for h in dense]
+            trace.dense_model, trace.query_tokens = self._dense.index.model_key, embedded.tokens
+        clock.lap("dense")
+
+        trace.fusion = p.fusion.method
+        legs = [(lexical, p.fusion.lexical_weight), (dense, p.fusion.dense_weight)]
+        if p.fusion.method == "rrf":
+            fused = rrf(legs, p.fusion.rrf_k)
+        elif p.fusion.method == "dbsf":
+            fused = dbsf(legs)
+        else:
+            fused = lexical or dense
+        trace.fused = [(h.id, round(h.score, 6)) for h in fused]
         clock.lap("fusion")
 
-        reason = self._abstain_reason(query, lexical, exact)
+        reason = self._abstain_reason(query, lexical, dense, exact)
         ranked = [] if reason else _merge(exact, fused)
         hits = ranked[: p.top_k]
         trace.abstained, trace.abstain_reason = reason is not None, reason
@@ -154,7 +194,11 @@ class Retriever:
         )
 
     def _abstain_reason(
-        self, query: RetrievalQuery, lexical: list[Scored], exact: list[str]
+        self,
+        query: RetrievalQuery,
+        lexical: list[Scored],
+        dense: list[Scored],
+        exact: list[str],
     ) -> str | None:
         if exact:
             return None
@@ -167,10 +211,19 @@ class Retriever:
             ]
             if unknown:
                 return f"unknown model number: {', '.join(unknown)}"
-        if not lexical:
+        if not (lexical or dense):
             return "no candidate"
-        if rule.min_lexical_score is not None and lexical[0].score < rule.min_lexical_score:
-            return f"best lexical score {lexical[0].score:.2f} < {rule.min_lexical_score}"
+        # Each leg that has a threshold votes "no match" when its best score is below it;
+        # the ladder abstains only when every thresholded leg agrees.
+        weak = []
+        if rule.min_lexical_score is not None:
+            best = lexical[0].score if lexical else 0.0
+            weak.append(best < rule.min_lexical_score)
+        if rule.min_dense_score is not None and self._dense:
+            best = dense[0].score if dense else 0.0
+            weak.append(best < rule.min_dense_score)
+        if weak and all(weak):
+            return "best scores below the abstain thresholds"
         return None
 
 
@@ -181,7 +234,9 @@ def _merge(exact: list[str], ranked: list[Scored]) -> list[Scored]:
     return head + [h for h in ranked if h.id not in exact]
 
 
-def product_retriever(catalog: CatalogService, profile: RetrievalProfile) -> Retriever:
+def product_retriever(
+    catalog: CatalogService, profile: RetrievalProfile, dense: DenseLeg | None = None
+) -> Retriever:
     if profile.unit != "product":
         raise ValueError(f"{profile.label} is not a product profile")
     products = catalog.catalog.products
@@ -204,10 +259,13 @@ def product_retriever(catalog: CatalogService, profile: RetrievalProfile) -> Ret
         allowed_ids=allowed_ids,
         exact_ids=exact_ids,
         extract_filters=lambda raw: extract_filters(raw, catalog),
+        dense=dense,
     )
 
 
-def policy_retriever(book: PolicyBook, profile: RetrievalProfile) -> Retriever:
+def policy_retriever(
+    book: PolicyBook, profile: RetrievalProfile, dense: DenseLeg | None = None
+) -> Retriever:
     if profile.unit != "policy":
         raise ValueError(f"{profile.label} is not a policy profile")
-    return Retriever(policy_docs(book), profile, corpus_version=book.effective)
+    return Retriever(policy_docs(book), profile, corpus_version=book.effective, dense=dense)
