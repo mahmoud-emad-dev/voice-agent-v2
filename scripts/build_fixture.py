@@ -95,6 +95,19 @@ OTHER_BRANDS = [
     "Garmin", "جارمن", "Fitbit", "فيتبيت", "Beats", "بيتس", "Sennheiser", "سنهايزر",
     "Marshall", "مارشال", "Belkin", "بيلكن", "Ugreen", "يوجرين", "Baseus", "باسيوس",
     "Nvidia", "انفيديا", "AMD", "Intel", "انتل", "Tecno", "تكنو", "Infinix", "انفنكس",
+    "GeForce", "RTX", "Radeon", "Ryzen",
+]  # fmt: skip
+# Kinds of product people ask an electronics shop for that it does not sell: the answer is
+# "we don't carry them", not the nearest gadget. Only words that never name a sold category.
+OTHER_CATEGORIES = [
+    "refrigerator", "refrigerators", "fridge", "fridges", "ثلاجه", "ثلاجات", "تلاجه", "تلاجات",
+    "washing machine", "washing machines", "غساله", "غسالات",
+    "air conditioner", "air conditioners", "مكيف", "مكيفات", "تكييف",
+    "microwave", "ميكروويف", "مايكرويف", "oven", "فرن",
+    "vacuum cleaner", "مكنسه كهربائيه", "printer", "printers", "طابعه", "طابعات",
+    "graphics card", "graphics cards", "كرت شاشه", "كارت شاشه", "كروت شاشه",
+    "router", "راوتر", "projector", "بروجكتور", "بروجكتر",
+    "perfume", "perfumes", "عطر", "عطور", "furniture", "اثاث", "clothes", "ملابس",
 ]  # fmt: skip
 # Per source: what the record's key and link are, and the licence of reused data and photos.
 SOURCES = {
@@ -235,6 +248,7 @@ def build(
         ],
         "colors": [{"slug": c["slug"], "name": c["name"]} for c in catalog["colors"]],
         "other_brands": OTHER_BRANDS,
+        "other_categories": OTHER_CATEGORIES,
         "products": products,
     }
     policies = {

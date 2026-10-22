@@ -134,6 +134,7 @@ class Catalog(BaseModel):
     brands: list[Brand]
     colors: list[Color]
     other_brands: list[str] = []  # known brands the shop does not sell (any spelling)
+    other_categories: list[str] = []  # kinds of product the shop does not sell (any spelling)
     products: list[Product]
 
 

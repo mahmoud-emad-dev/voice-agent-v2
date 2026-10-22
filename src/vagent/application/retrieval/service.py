@@ -205,6 +205,8 @@ class Retriever:
         rule = self.profile.abstain
         if query.filters.unsold_brand:
             return f"the shop does not sell {query.filters.unsold_brand}"
+        if query.filters.unsold_category:
+            return f"the shop does not sell {query.filters.unsold_category}"
         if rule.unknown_identifier:
             unknown = [
                 t for t in query.identifiers if _MODEL_NUMBER.match(t) and not self._bm25.known(t)

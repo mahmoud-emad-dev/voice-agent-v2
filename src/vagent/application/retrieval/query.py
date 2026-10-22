@@ -71,6 +71,7 @@ class ProductFilters:
     # A brand the visitor named that the shop does not sell: retrieval says so instead of
     # offering the nearest other brand.
     unsold_brand: str | None = None
+    unsold_category: str | None = None  # the same for a kind of product
     source: FilterSource = "none"
 
     def is_empty(self) -> bool:
@@ -94,6 +95,8 @@ class ProductFilters:
             out["options"] = {"storage": self.storage}
         if self.unsold_brand:
             out["unsold_brand"] = self.unsold_brand
+        if self.unsold_category:
+            out["unsold_category"] = self.unsold_category
         return out
 
 
@@ -179,6 +182,12 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
             None,
         )
         found = replace(found, unsold_brand=unsold)
+    if not categories:
+        unsold = next(
+            (n for n in catalog.catalog.other_categories if _phrase_in(normalize(n), text, words)),
+            None,
+        )
+        found = replace(found, unsold_category=unsold)
     for color in catalog.catalog.colors:
         if any(_phrase_in(normalize(n), text, words) for n in (color.name.en, color.name.ar)):
             found = replace(found, color=color.slug)

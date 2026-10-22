@@ -60,6 +60,10 @@ def test_query_keeps_raw_normalized_and_identifier_forms() -> None:
         ("Nintendo Switch accessories under 80", {"price_max": 80.0}),
         ("جراب ايفون", {"category": ["cases-sleeves"]}),
         ("Xiaomi phone", {"category": ["smartphones"], "unsold_brand": "Xiaomi"}),
+        ("عندكم تلاجات؟", {"unsold_category": "تلاجات"}),
+        ("RTX graphics card", {"unsold_brand": "RTX", "unsold_category": "graphics card"}),
+        # A sold category wins: a phone case is not a "case" the shop lacks, a stand is sold.
+        ("laptop stand for my printer", {"category": ["stands-mounts"]}),
         ("black wireless mouse", {"category": ["keyboards-mice"], "color": "black"}),
     ],
 )  # fmt: skip
@@ -103,6 +107,8 @@ def test_a_brand_the_shop_does_not_sell_abstains_with_a_reason() -> None:
     result = search("Xiaomi phone")
     assert result.hits == [] and result.trace.abstained
     assert result.trace.abstain_reason == "the shop does not sell Xiaomi"
+    fridges = search("عندكم ثلاجات؟")
+    assert fridges.hits == [] and fridges.trace.abstain_reason == "the shop does not sell ثلاجات"
 
 
 def test_trace_shows_every_stage() -> None:
