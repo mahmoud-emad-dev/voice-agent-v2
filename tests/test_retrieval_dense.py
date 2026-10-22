@@ -22,12 +22,16 @@ def s(*pairs: tuple[str, float]) -> list[Scored]:
 def test_rrf_uses_ranks_only_and_rewards_agreement() -> None:
     lexical = s(("A", 12.8), ("C", 9.0), ("B", 1.0))
     dense = s(("B", 0.83), ("A", 0.81), ("E", 0.5))
-    fused = rrf([(lexical, 1.0), (dense, 1.0)], k=60)
+    fused = rrf([(lexical, 1.0), (dense, 1.0)], k=2)
     assert [h.id for h in fused][:2] == ["A", "B"]  # high in both lists
-    assert fused[0].score == pytest.approx(1 / 61 + 1 / 62)
+    assert fused[0].score == pytest.approx(1 / 2 + 1 / 3)  # Qdrant: 1/(k + rank), rank from 0
     # Scaling one leg's scores changes nothing: only ranks count.
     louder = [Scored(h.id, h.score * 100) for h in lexical]
-    assert rrf([(louder, 1.0), (dense, 1.0)], k=60) == fused
+    assert rrf([(louder, 1.0), (dense, 1.0)], k=2) == fused
+    # A weight w turns rank r into (r + 1) / w - 1: a heavier dense leg lifts its own items.
+    weighted = {h.id: h.score for h in rrf([(lexical, 1.0), (dense, 2.0)], k=2)}
+    assert weighted["B"] == pytest.approx(1 / (2 + 3 - 1) + 1 / (2 + 0.5 - 1))
+    assert weighted["E"] > weighted["C"]  # dense-only E now beats lexical-only C
 
 
 def test_dbsf_normalizes_each_leg_and_applies_weights() -> None:
@@ -36,7 +40,9 @@ def test_dbsf_normalizes_each_leg_and_applies_weights() -> None:
     assert [h.id for h in dbsf([(lexical, 1.0), (dense, 0.0)])] == ["A", "B", "C"]
     assert dbsf([(lexical, 0.0), (dense, 1.0)])[0].id == "C"
     fused = dbsf([(lexical, 1.0), (dense, 1.0)])
-    assert all(0 <= h.score <= 2 for h in fused)  # each leg contributes 0..1
+    # Mean +/- 3 sample sd spans 0..1, so with few candidates each leg adds 0..1 (unclipped).
+    assert all(0 <= h.score <= 2 for h in fused)
+    assert dbsf([(s(("X", 0.4)), 1.0)])[0].score == 0.5  # one candidate: no spread
 
 
 class FakeEmbedder:

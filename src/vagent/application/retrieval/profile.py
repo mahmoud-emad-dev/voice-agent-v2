@@ -35,9 +35,9 @@ class DenseConfig(_Knobs):
 
 class FusionConfig(_Knobs):
     method: Literal["none", "rrf", "dbsf"] = "none"
-    # RRF: score = sum over legs of w / (k + rank), rank from 1. Small k lets the top ranks
-    # dominate; large k flattens. Chosen on dev, not inherited.
-    rrf_k: float = Field(default=60, gt=0)
+    # RRF k with Qdrant's semantics (fusion.py): small k lets the top ranks dominate, large k
+    # flattens. Default = Qdrant's 2; the dev set ranked k 2 >= 5 > 20 ~ 61.
+    rrf_k: float = Field(default=2, gt=0)
     lexical_weight: float = Field(default=1.0, ge=0)
     dense_weight: float = Field(default=1.0, ge=0)
 
