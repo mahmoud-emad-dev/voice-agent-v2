@@ -23,11 +23,19 @@ ModelErrorKind = Literal["timeout", "rate_limited", "unavailable", "rejected", "
 
 
 class ModelError(Exception):
-    def __init__(self, kind: ModelErrorKind, detail: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        kind: ModelErrorKind,
+        detail: str,
+        *,
+        status: int | None = None,
+        retry_after_s: float | None = None,
+    ) -> None:
         super().__init__(f"{kind}: {detail}")
         self.kind: ModelErrorKind = kind
         self.detail = detail
         self.status = status  # provider HTTP status, when there was one
+        self.retry_after_s = retry_after_s  # the provider's own "try again in", when given
 
 
 @dataclass(frozen=True)

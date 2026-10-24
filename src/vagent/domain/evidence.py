@@ -34,3 +34,5 @@ class EvidencePack(_Frozen):
     items: list[EvidenceItem]  # best first; empty when abstained
     abstained: bool = False
     abstain_reason: str | None = None
+    # "dense_unavailable": the dense leg failed and the ranking is the lexical leg's alone.
+    degraded: str | None = None

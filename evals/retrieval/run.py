@@ -160,7 +160,12 @@ def row(query_id: str, result: RetrievalResult) -> dict[str, Any]:
             "profile": t.profile,
             "dense_model": t.dense_model,
             "query_tokens": t.query_tokens,
+            "embed_attempts": t.embed_attempts,
+            "embed_wait_ms": t.embed_wait_ms,
         },
+        "dense_status": t.dense_status,
+        "dense_error": t.dense_error,
+        "degraded": t.degraded,
     }
 
 
@@ -173,14 +178,15 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[str, 
     leg, build = await dense_leg(
         product_profile, product_docs(catalog, product_profile.template), args.vectors
     )
-    products = product_retriever(catalog, product_profile, leg)
+    budget = args.retry_budget
+    products = product_retriever(catalog, product_profile, leg, embed_retry_budget_s=budget)
     policies: Retriever | None = None
     embedded = build is not None and not build.cached
     if args.policies:
         policy_profile = load_profile(args.policies)
         policy_leg, policy_build = await dense_leg(policy_profile, policy_docs(book), args.vectors)
         embedded |= policy_build is not None and not policy_build.cached
-        policies = policy_retriever(book, policy_profile, policy_leg)
+        policies = policy_retriever(book, policy_profile, policy_leg, embed_retry_budget_s=budget)
     queries = [
         json.loads(line) for line in args.set.read_text(encoding="utf-8").splitlines() if line
     ]
@@ -211,6 +217,12 @@ def main() -> None:
         help="do not wait a minute after embedding the units",
     )
     parser.add_argument(
+        "--retry-budget",
+        type=float,
+        default=120.0,
+        help="seconds a query may wait on rate-limit retries (the service default is 0.5)",
+    )
+    parser.add_argument(
         "--cached-queries",
         action="store_true",
         help="reuse query vectors from earlier runs (parameter sweeps; latency not measured)",
@@ -220,13 +232,24 @@ def main() -> None:
     global CACHE_QUERIES
     CACHE_QUERIES = args.cached_queries
     head, rows = asyncio.run(run(args))
+    # A run measures one configuration: a row whose dense leg failed measured another one
+    # (lexical only), so such a run is refused, not written.
+    failed = [r["query_id"] for r in rows if r["dense_status"] == "failed"]
+    head["dense"] = {
+        "failed": len(failed),
+        "retried_queries": sum(r["trace"]["embed_attempts"] > 1 for r in rows),
+        "retries": sum(max(0, r["trace"]["embed_attempts"] - 1) for r in rows),
+        "wait_ms": round(sum(r["trace"]["embed_wait_ms"] for r in rows), 1),
+    }
+    if failed:
+        raise SystemExit(f"dense leg failed on {len(failed)} queries {failed[:10]}: no run written")
     head["query_vectors"] = "cached" if args.cached_queries else "live"
     args.out.parent.mkdir(parents=True, exist_ok=True)
     lines = [{"_meta": head}, *rows]
     args.out.write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in lines), encoding="utf-8"
     )
-    print(f"{len(rows)} queries -> {args.out}")
+    print(f"{len(rows)} queries -> {args.out}; dense: {head['dense']}")
 
 
 if __name__ == "__main__":

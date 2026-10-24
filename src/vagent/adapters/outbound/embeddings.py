@@ -15,6 +15,7 @@ is a cosine similarity. Large inputs are sent in batches; no call is retried her
 
 import asyncio
 import math
+import re
 import time
 from collections import deque
 from collections.abc import Sequence
@@ -45,12 +46,27 @@ async def _post(client: httpx2.AsyncClient, path: str, body: dict[str, Any]) -> 
             error_kind_for_status(response.status_code),
             response.text[:_DETAIL],
             status=response.status_code,
+            retry_after_s=_retry_after(response),
         )
     try:
         data: dict[str, Any] = response.json()
     except ValueError as error:
         raise ModelError("malformed", "response is not JSON") from error
     return data
+
+
+def _retry_after(response: httpx2.Response) -> float | None:
+    """The wait a rate-limited provider asks for: the Retry-After header (seconds), or
+    Gemini's RetryInfo in the error body ("retryDelay": "23s")."""
+    header = response.headers.get("retry-after", "")
+    if header.replace(".", "", 1).isdigit():
+        return float(header)
+    if m := _RETRY_DELAY.search(response.text):
+        return float(m[1])
+    return None
+
+
+_RETRY_DELAY = re.compile(r'"retryDelay":\s*"(\d+(?:\.\d+)?)s"')
 
 
 class _Pacer:

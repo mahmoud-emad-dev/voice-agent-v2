@@ -6,6 +6,7 @@ run the same ladder over different units: products add structured filters and ex
 policies have neither.
 """
 
+import asyncio
 import re
 import time
 from collections import OrderedDict
@@ -14,7 +15,7 @@ from dataclasses import dataclass, field, replace
 
 import structlog
 
-from vagent.application.ports import EmbeddingPort, ModelError
+from vagent.application.ports import EmbeddingPort, Embeddings, ModelError
 from vagent.application.retrieval.dense import VectorIndex
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
 from vagent.application.retrieval.fusion import dbsf, rrf
@@ -73,10 +74,15 @@ class RetrievalTrace:
     dense: list[tuple[str, float]] = field(default_factory=list)
     dense_model: str | None = None
     query_tokens: int | None = None  # embedding input tokens for this query
-    query_cached: bool = False  # the query vector came from the per-process cache
-    # The dense leg failed (provider down, timeout) and the ladder answered from the lexical
-    # leg alone: never hidden, always in the trace and the log.
-    dense_error: str | None = None
+    # "off" (no dense leg), "ok", "cached" (vector from the per-process cache) or "failed".
+    dense_status: str = "off"
+    dense_error: str | None = None  # the provider error kind when it failed
+    embed_attempts: int = 0  # query embedding calls made (retries included)
+    embed_wait_ms: float = 0.0  # time spent waiting before retries
+    # Set when the result is not what the profile promises: "dense_unavailable" means the
+    # dense leg failed and the ranking is the lexical leg's alone. Never hidden: it is in
+    # the trace, the evidence pack, the log and every evaluation row.
+    degraded: str | None = None
     fusion: str = "none"
     fused: list[tuple[str, float]] = field(default_factory=list)
     reranked: list[str] | None = None
@@ -121,8 +127,12 @@ class Retriever:
         exact_ids: Callable[[Sequence[str]], list[str]] | None = None,
         extract_filters: Callable[[str], ProductFilters] | None = None,
         dense: DenseLeg | None = None,
+        embed_retry_budget_s: float = 1.0,
     ) -> None:
+        """`embed_retry_budget_s`: the most a query may wait for retries after a rate
+        limit (the provider's own retry delay, if it fits); then the dense leg fails."""
         self.profile = profile
+        self.embed_retry_budget_s = embed_retry_budget_s
         self.corpus_version = corpus_version
         self._docs = {d.id: d for d in docs}
         self._allowed_ids = allowed_ids
@@ -241,23 +251,43 @@ class Retriever:
         cached = self._query_vectors.get(text)
         if cached is not None:
             self._query_vectors.move_to_end(text)
-            trace.query_cached = True
+            trace.dense_status = "cached"
             return cached
         try:
-            embedded = await self._dense.embedder.embed([text], "query")
+            embedded = await self._embed_query(text, trace)
         except ModelError as error:
+            trace.dense_status, trace.dense_error = "failed", error.kind
+            logger.warning("dense leg failed", profile=self.profile.label, error=error.kind,
+                           attempts=trace.embed_attempts, detail=error.detail[:200])  # fmt: skip
             if not self.profile.lexical.enabled:
                 raise
-            # Explicit degrade: the lexical leg still answers (0.89 hit@5 on dev alone).
-            trace.dense_error = error.kind
-            logger.warning("dense leg failed; lexical only", profile=self.profile.label,
-                           error=error.kind, detail=error.detail[:200])  # fmt: skip
+            # A visible degrade: the lexical leg answers alone (0.89 hit@5 on dev).
+            trace.degraded = "dense_unavailable"
             return None
+        trace.dense_status = "ok"
         trace.query_tokens = embedded.tokens
         self._query_vectors[text] = embedded.vectors[0]
         if len(self._query_vectors) > QUERY_CACHE_SIZE:
             self._query_vectors.popitem(last=False)
         return embedded.vectors[0]
+
+    async def _embed_query(self, text: str, trace: RetrievalTrace) -> Embeddings:
+        """One call, plus retries after a rate limit while the provider's delay (or a short
+        backoff) fits the budget. Each attempt and wait is in the trace."""
+        assert self._dense is not None
+        waited, backoff = 0.0, 0.2
+        while True:
+            trace.embed_attempts += 1
+            try:
+                return await self._dense.embedder.embed([text], "query")
+            except ModelError as error:
+                delay = error.retry_after_s if error.retry_after_s is not None else backoff
+                if error.kind != "rate_limited" or waited + delay > self.embed_retry_budget_s:
+                    raise
+                await asyncio.sleep(delay)
+                waited += delay
+                backoff *= 2
+                trace.embed_wait_ms = round(waited * 1000, 1)
 
     def _abstain_reason(
         self,
@@ -317,6 +347,7 @@ def evidence(result: RetrievalResult) -> EvidencePack:
         ],
         abstained=t.abstained,
         abstain_reason=t.abstain_reason,
+        degraded=t.degraded,
     )
 
 
@@ -336,7 +367,11 @@ def _merge(exact: list[str], ranked: list[Scored]) -> list[Scored]:
 
 
 def product_retriever(
-    catalog: CatalogService, profile: RetrievalProfile, dense: DenseLeg | None = None
+    catalog: CatalogService,
+    profile: RetrievalProfile,
+    dense: DenseLeg | None = None,
+    *,
+    embed_retry_budget_s: float = 1.0,
 ) -> Retriever:
     if profile.unit != "product":
         raise ValueError(f"{profile.label} is not a product profile")
@@ -361,12 +396,23 @@ def product_retriever(
         exact_ids=exact_ids,
         extract_filters=lambda raw: extract_filters(raw, catalog),
         dense=dense,
+        embed_retry_budget_s=embed_retry_budget_s,
     )
 
 
 def policy_retriever(
-    book: PolicyBook, profile: RetrievalProfile, dense: DenseLeg | None = None
+    book: PolicyBook,
+    profile: RetrievalProfile,
+    dense: DenseLeg | None = None,
+    *,
+    embed_retry_budget_s: float = 1.0,
 ) -> Retriever:
     if profile.unit != "policy":
         raise ValueError(f"{profile.label} is not a policy profile")
-    return Retriever(policy_docs(book), profile, corpus_version=book.effective, dense=dense)
+    return Retriever(
+        policy_docs(book),
+        profile,
+        corpus_version=book.effective,
+        dense=dense,
+        embed_retry_budget_s=embed_retry_budget_s,
+    )

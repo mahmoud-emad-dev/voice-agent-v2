@@ -218,11 +218,13 @@ async def build_retrieval(
         if products is None:
             continue
         leg = await dense(products, product_docs(catalog, products.template))
-        product_side = product_retriever(catalog, products, leg)
+        budget = settings.embedding_retry_budget_s
+        product_side = product_retriever(catalog, products, leg, embed_retry_budget_s=budget)
         policy_side = None
         book = policies.get(site_id)
         if book is not None and policy is not None:
-            policy_side = policy_retriever(book, policy, await dense(policy, policy_docs(book)))
+            policy_leg = await dense(policy, policy_docs(book))
+            policy_side = policy_retriever(book, policy, policy_leg, embed_retry_budget_s=budget)
         sites[site_id] = SiteRetrieval(product_side, policy_side)
     return Retrieval(sites, list(embedders.values()))
 

@@ -128,3 +128,17 @@ def test_openai_compatible_adapter_reports_errors_and_cost() -> None:
     with pytest.raises(ModelError) as error:
         asyncio.run(bad.embed(["a"], "query"))
     assert error.value.kind == "rate_limited"
+
+
+def test_a_rate_limit_carries_the_providers_retry_delay() -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = {"error": {"code": 429, "details": [{"retryDelay": "23s"}]}}
+        return httpx2.Response(429, json=body)
+
+    embedder = make_embedder(
+        "gemini/gemini-embedding-2", 2, base_url="https://x/v1beta", api_key="k", timeout_s=5
+    )
+    embedder._client._transport = httpx2.MockTransport(handler)
+    with pytest.raises(ModelError) as caught:
+        asyncio.run(embedder.embed(["q"], "query"))
+    assert caught.value.kind == "rate_limited" and caught.value.retry_after_s == 23.0

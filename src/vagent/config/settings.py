@@ -129,6 +129,9 @@ class RetrievalSettings(BaseModel):
     # A query embedding slower than this fails the dense leg for that query; the lexical
     # leg answers alone and the trace says so. Well under the search tool's own 2 s limit.
     embedding_timeout_s: float = Field(default=1.5, gt=0)
+    # After a rate limit, retry a query embedding only while the total wait stays under
+    # this (the provider's own retry delay when it gives one); each wait is traced.
+    embedding_retry_budget_s: float = Field(default=0.5, ge=0)
     vector_dir: Path = Path(".cache/vectors")
 
 

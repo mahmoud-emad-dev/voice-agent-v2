@@ -134,12 +134,17 @@ class HashEmbedder:
         self.info = EmbeddingInfo("fake", "hash", 8)
         self.query_calls = 0
         self.down = False
+        self.rate_limited = 0  # the next n query calls answer 429
+        self.retry_after_s: float | None = None
 
     async def embed(self, texts: Sequence[str], task: EmbedTask) -> Embeddings:
         if task == "query":
             self.query_calls += 1
             if self.down:
                 raise ModelError("timeout", "no answer in 1.5 s")
+            if self.rate_limited:
+                self.rate_limited -= 1
+                raise ModelError("rate_limited", "429", retry_after_s=self.retry_after_s)
         vectors = []
         for text in texts:
             digest = hashlib.sha256(text.encode()).digest()
@@ -152,7 +157,7 @@ class HashEmbedder:
         pass
 
 
-def hybrid(catalog: CatalogService, embedder: HashEmbedder) -> SiteRetrieval:
+def hybrid(catalog: CatalogService, embedder: HashEmbedder, budget: float = 1.0) -> SiteRetrieval:
     profile = RetrievalProfile.model_validate(
         LEXICAL.model_dump()
         | {
@@ -163,7 +168,8 @@ def hybrid(catalog: CatalogService, embedder: HashEmbedder) -> SiteRetrieval:
     )
     docs = product_docs(catalog, profile.template)
     index, _ = asyncio.run(build_index(docs, embedder, None))
-    return SiteRetrieval(product_retriever(catalog, profile, DenseLeg(index, embedder)))
+    leg = DenseLeg(index, embedder)
+    return SiteRetrieval(product_retriever(catalog, profile, leg, embed_retry_budget_s=budget))
 
 
 def test_a_repeated_query_reuses_its_vector() -> None:
@@ -172,8 +178,9 @@ def test_a_repeated_query_reuses_its_vector() -> None:
     _, first = run_search(ctx, query="wireless earbuds")
     _, again = run_search(ctx, query="wireless earbuds")
     assert embedder.query_calls == 1
-    assert first is not None and not first["query_cached"]
-    assert again is not None and again["query_cached"] and again["dense"] == first["dense"]
+    assert first is not None and first["dense_status"] == "ok"
+    assert again is not None and again["dense_status"] == "cached"
+    assert again["dense"] == first["dense"]
 
 
 def test_a_failed_dense_leg_degrades_to_lexical_visibly() -> None:
@@ -182,7 +189,24 @@ def test_a_failed_dense_leg_degrades_to_lexical_visibly() -> None:
     embedder.down = True
     result, trace = run_search(ctx, query="Galaxy S23 Ultra")
     assert result["products"][0]["id"] == "NB-PH-001"  # the lexical leg still answers
-    assert trace is not None and trace["dense_error"] == "timeout" and trace["dense"] == []
+    assert trace is not None and trace["dense"] == []
+    assert trace["dense_status"] == "failed" and trace["dense_error"] == "timeout"
+    assert trace["degraded"] == "dense_unavailable"
+    assert trace["evidence"]["degraded"] == "dense_unavailable"
+
+
+def test_a_rate_limit_is_retried_within_the_budget_and_traced() -> None:
+    catalog, embedder = fresh_catalog(), HashEmbedder()
+    ctx = context(catalog, hybrid(catalog, embedder, budget=0.5))
+    embedder.rate_limited, embedder.retry_after_s = 1, 0.01  # the provider's own delay
+    _, trace = run_search(ctx, query="wireless earbuds")
+    assert trace is not None and trace["dense_status"] == "ok" and trace["degraded"] is None
+    assert trace["embed_attempts"] == 2 and trace["embed_wait_ms"] == 10.0
+    # A delay past the budget is not waited for: the leg fails, visibly.
+    embedder.rate_limited, embedder.retry_after_s = 1, 30.0
+    _, trace = run_search(ctx, query="usb c charger")
+    assert trace is not None and trace["embed_attempts"] == 1
+    assert trace["dense_status"] == "failed" and trace["degraded"] == "dense_unavailable"
 
 
 def test_a_dense_only_profile_does_not_hide_a_provider_failure() -> None:
