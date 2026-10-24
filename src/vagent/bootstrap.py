@@ -3,11 +3,15 @@
 Switching the model is a settings change; nothing in the application layer changes.
 """
 
+import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from functools import partial
 from pathlib import Path
 
+import structlog
+
+from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
@@ -15,14 +19,23 @@ from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
 from vagent.application.page_context import PagePolicy
-from vagent.application.ports import SessionStore, TextModelPort
+from vagent.application.ports import EmbeddingPort, SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.retrieval.dense import build_index
+from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
+from vagent.application.retrieval.profile import RetrievalProfile
+from vagent.application.retrieval.service import (
+    DenseLeg,
+    SiteRetrieval,
+    policy_retriever,
+    product_retriever,
+)
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.turn_service import ContextPolicy, TurnService
-from vagent.config import ContextSettings, ModelSettings, Settings
+from vagent.config import ContextSettings, ModelSettings, RetrievalSettings, Settings
 from vagent.domain.catalog import Catalog, PolicyBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
@@ -32,6 +45,10 @@ PACKAGE_DIR = Path(__file__).parent
 PROMPT_DIR = PACKAGE_DIR / "prompts"
 SITES_FILE = PACKAGE_DIR / "sites.toml"
 FIXTURE_DIR = PACKAGE_DIR / "fixtures"
+RETRIEVAL_FILE = PACKAGE_DIR / "retrieval.toml"
+EMBEDDING_ROUTES = {"gemini": "https://generativelanguage.googleapis.com/v1beta"}
+
+logger = structlog.stdlib.get_logger("vagent")
 
 
 def load_sites(path: Path = SITES_FILE) -> dict[str, Site]:
@@ -137,6 +154,79 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
     )
 
 
+def load_retrieval_profiles(path: Path = RETRIEVAL_FILE) -> dict[str, RetrievalProfile]:
+    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    return {name: RetrievalProfile(name=name, **values) for name, values in raw.items()}
+
+
+class Retrieval:
+    """Every site's retrievers, and the embedding clients to close at shutdown."""
+
+    def __init__(self, sites: dict[str, SiteRetrieval], embedders: list[EmbeddingPort]) -> None:
+        self.sites = sites
+        self._embedders = embedders
+
+    async def aclose(self) -> None:
+        for embedder in self._embedders:
+            await embedder.aclose()
+
+
+async def build_retrieval(
+    settings: RetrievalSettings,
+    catalogs: Mapping[str, CatalogService],
+    policies: Mapping[str, PolicyBook],
+) -> Retrieval:
+    """Build each site's retrievers. A dense leg loads its unit vectors from the cache or
+    embeds them now, so the first visitor never waits on indexing; a failure here stops
+    the startup (a configured dense leg that cannot be built is a configuration error)."""
+    profiles = load_retrieval_profiles()
+    embedders: dict[str, EmbeddingPort] = {}
+
+    def profile(name: str | None, unit: str) -> RetrievalProfile | None:
+        if name is None:
+            return None
+        if name not in profiles or profiles[name].unit != unit:
+            raise ValueError(f"no {unit} retrieval profile {name!r} in {RETRIEVAL_FILE.name}")
+        return profiles[name]
+
+    async def dense(p: RetrievalProfile, docs: list[SearchDoc]) -> DenseLeg | None:
+        if not p.dense.enabled:
+            return None
+        assert p.dense.model and p.dense.dims  # the profile validates this
+        space = f"{p.dense.model}@{p.dense.dims}"
+        if space not in embedders:
+            route = p.dense.model.partition("/")[0]
+            key = settings.embedding_api_key
+            embedders[space] = make_embedder(
+                p.dense.model,
+                p.dense.dims,
+                base_url=settings.embedding_base_url or EMBEDDING_ROUTES.get(route, ""),
+                api_key=key.get_secret_value() if key else None,
+                timeout_s=settings.embedding_timeout_s,
+            )
+        started = time.perf_counter()
+        index, build = await build_index(docs, embedders[space], settings.vector_dir)
+        logger.info("dense index ready", profile=p.label, model=space, cached=build.cached,
+                    units=len(docs), bytes=build.bytes, tokens=build.tokens,
+                    ms=round((time.perf_counter() - started) * 1000))  # fmt: skip
+        return DenseLeg(index, embedders[space])
+
+    products = profile(settings.products_profile, "product")
+    policy = profile(settings.policies_profile, "policy")
+    sites: dict[str, SiteRetrieval] = {}
+    for site_id, catalog in catalogs.items():
+        if products is None:
+            continue
+        leg = await dense(products, product_docs(catalog, products.template))
+        product_side = product_retriever(catalog, products, leg)
+        policy_side = None
+        book = policies.get(site_id)
+        if book is not None and policy is not None:
+            policy_side = policy_retriever(book, policy, await dense(policy, policy_docs(book)))
+        sites[site_id] = SiteRetrieval(product_side, policy_side)
+    return Retrieval(sites, list(embedders.values()))
+
+
 def build_turn_service(
     settings: Settings,
     model: TextModelPort,
@@ -144,9 +234,14 @@ def build_turn_service(
     summary_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
     record: Callable[[TurnRecord], None] | None = None,
+    sites: dict[str, Site] | None = None,
+    catalogs: Mapping[str, CatalogService] | None = None,
+    policies: Mapping[str, PolicyBook] | None = None,
+    retrieval: Retrieval | None = None,
 ) -> TurnService:
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store;
-    `record` (turn records) to appending to the configured turn ledger."""
+    `record` (turn records) to appending to the configured turn ledger; site data to the
+    fixtures; no `retrieval`: free-text search uses the catalog's word matching."""
     if sessions is None:
         sessions = InMemorySessionStore(
             idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
@@ -164,7 +259,8 @@ def build_turn_service(
         ),
         sessions,
     )
-    sites = load_sites()
+    sites = sites or load_sites()
+    catalogs = catalogs if catalogs is not None else load_catalogs(sites)
     return TurnService(
         model,
         sites=sites,
@@ -176,8 +272,9 @@ def build_turn_service(
         sessions=sessions,
         summarizer=summarizer,
         record=record or partial(append_record, settings.observability.turn_ledger_path),
-        catalogs=load_catalogs(sites),
-        policies=load_policies(sites),
+        catalogs=catalogs,
+        policies=policies if policies is not None else load_policies(sites),
+        retrieval=retrieval.sites if retrieval else None,
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
         tools=ToolRunner(
             SHOP_TOOLS.only(settings.tools.only) if settings.tools.only else SHOP_TOOLS,

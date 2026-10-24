@@ -112,6 +112,26 @@ class ToolSettings(BaseModel):
     only: list[str] | None = None
 
 
+class RetrievalSettings(BaseModel):
+    """Which retrieval profiles serve free-text search, and where a dense leg embeds.
+
+    Profiles are named in `src/vagent/retrieval.toml` (values chosen on the dev set). The
+    default is the lexical profile: no network, no key. A profile with a dense leg embeds
+    its units at startup (cached under `vector_dir` per model, dims, template and corpus
+    version) and each query live; the key is the embedding provider's.
+    """
+
+    products_profile: str | None = Field(default="products-lexical", min_length=1)
+    policies_profile: str | None = Field(default="policies-lexical", min_length=1)
+    # The provider's endpoint; empty: the route's public default (route "local" needs one).
+    embedding_base_url: str = ""
+    embedding_api_key: SecretStr | None = None
+    # A query embedding slower than this fails the dense leg for that query; the lexical
+    # leg answers alone and the trace says so. Well under the search tool's own 2 s limit.
+    embedding_timeout_s: float = Field(default=1.5, gt=0)
+    vector_dir: Path = Path(".cache/vectors")
+
+
 class SessionSettings(BaseModel):
     """Server-held conversations (in memory) and when older messages become a summary.
 
@@ -146,6 +166,7 @@ class Settings(BaseSettings):
     sessions: SessionSettings = SessionSettings()
     page: PageSettings = PageSettings()
     tools: ToolSettings = ToolSettings()
+    retrieval: RetrievalSettings = RetrievalSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 
