@@ -1,7 +1,9 @@
 """Run a retrieval configuration over a query set and write a run file for scoring.
 
     uv run python evals/retrieval/run.py --set evals/retrieval/dev.jsonl \
-        --products PROFILE.json [--policies PROFILE.json] --out runs/<config>.jsonl
+        --products products-hybrid [--policies policies-hybrid] --out runs/<config>.jsonl
+
+Profiles are names from src/vagent/retrieval.toml or JSON files (for experiments).
 
 Each query goes to the product or the policy ladder by its `target` (the agent's model makes
 that choice by picking a tool; "none" queries are product requests the shop cannot answer).
@@ -35,6 +37,7 @@ from vagent.application.retrieval.service import (
     product_retriever,
 )
 from vagent.application.services.catalog import CatalogService
+from vagent.bootstrap import load_retrieval_profiles
 from vagent.domain.catalog import Catalog, PolicyBook
 
 FIXTURE = Path(__file__).parents[2] / "src" / "vagent" / "fixtures" / "demo-electronics"
@@ -100,8 +103,16 @@ async def dense_leg(
     return DenseLeg(index, embedder), build
 
 
-def load_profile(path: Path) -> RetrievalProfile:
-    return RetrievalProfile.model_validate_json(path.read_text(encoding="utf-8"))
+def load_profile(name_or_path: str) -> RetrievalProfile:
+    """A profile JSON file, or a profile name from src/vagent/retrieval.toml. Named profiles
+    take their filters from the query text here (the set holds what visitors type)."""
+    path = Path(name_or_path)
+    if path.suffix == ".json":
+        return RetrievalProfile.model_validate_json(path.read_text(encoding="utf-8"))
+    profile = load_retrieval_profiles()[name_or_path]
+    if profile.unit == "product":
+        profile = profile.model_copy(update={"filter_extraction": "rules"})
+    return profile
 
 
 def meta(
@@ -205,8 +216,8 @@ async def run(args: argparse.Namespace) -> tuple[dict[str, Any], list[dict[str, 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--set", type=Path, required=True)
-    parser.add_argument("--products", type=Path, required=True)
-    parser.add_argument("--policies", type=Path)
+    parser.add_argument("--products", required=True, help="profile name or JSON file")
+    parser.add_argument("--policies", help="profile name or JSON file")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--vectors", type=Path, default=Path(".cache/vectors"))
     parser.add_argument("--config-id", help="default: the output file name")

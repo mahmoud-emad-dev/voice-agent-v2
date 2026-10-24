@@ -19,7 +19,14 @@ import yaml
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.ports import ModelError
 from vagent.application.turn_service import PageContext
-from vagent.bootstrap import build_model, build_turn_service
+from vagent.bootstrap import (
+    build_model,
+    build_retrieval,
+    build_turn_service,
+    load_catalogs,
+    load_policies,
+    load_sites,
+)
 from vagent.config import Settings
 from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionMessage, SessionSummary
@@ -54,9 +61,22 @@ async def call_api(prompt: str, options: dict[str, Any], context: dict[str, Any]
     # A model per call: Promptfoo may run each call on its own event loop.
     model = build_model(settings.model)
     summary_model = build_model(settings.summary_model) if settings.summary_model else None
+    # The configured retrieval profiles (lexical by default); unit vectors come from the
+    # on-disk cache after the first call.
+    sites = load_sites()
+    catalogs, policies = load_catalogs(sites), load_policies(sites)
+    retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
     try:
         service = build_turn_service(
-            settings, model, summary_model=summary_model, sessions=store, record=records.append
+            settings,
+            model,
+            summary_model=summary_model,
+            sessions=store,
+            record=records.append,
+            sites=sites,
+            catalogs=catalogs,
+            policies=policies,
+            retrieval=retrieval,
         )
         request = TurnRequest(
             site_id=site_id, session_id=session_id, message=case_vars["message"], page=state
@@ -66,6 +86,7 @@ async def call_api(prompt: str, options: dict[str, Any], context: dict[str, Any]
     except ModelError as error:
         return {"error": f"{error.kind}: {error.detail}", "metadata": _measured(records)}
     finally:
+        await retrieval.aclose()
         await model.aclose()
         if summary_model:
             await summary_model.aclose()
