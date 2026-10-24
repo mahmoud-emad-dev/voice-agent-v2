@@ -74,8 +74,9 @@ def product_docs(catalog: CatalogService, template: ProductTemplate) -> list[Sea
     ]
 
 
-def _slug(heading: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", heading.lower()).strip("-")
+def policy_doc_id(policy_id: str, heading_en: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", heading_en.lower()).strip("-")
+    return f"policy:{policy_id}#{slug}"
 
 
 def policy_docs(book: PolicyBook) -> list[SearchDoc]:
@@ -85,7 +86,7 @@ def policy_docs(book: PolicyBook) -> list[SearchDoc]:
         for section in policy.sections:
             docs.append(
                 SearchDoc(
-                    id=f"policy:{policy.id}#{_slug(section.h.en)}",
+                    id=policy_doc_id(policy.id, section.h.en),
                     kind="policy_section",
                     text="\n".join(
                         (

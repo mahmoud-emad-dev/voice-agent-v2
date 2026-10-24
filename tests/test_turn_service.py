@@ -428,7 +428,7 @@ async def test_a_tool_turn_runs_the_tool_and_records_the_breakdown() -> None:
     assert result.reply == "Cheapest laptop is ..."
     assert [(t.name, t.status) for t in result.tools] == [("search_products", "ok")]
     (record,) = records
-    assert record.schema_version == 4 and record.tools_version and record.tool_schema_tokens
+    assert record.schema_version == 5 and record.tools_version and record.tool_schema_tokens
     assert record.tool_rounds == 1 and record.model_calls == 2
     (call,) = record.tool_calls
     assert call.args == {"category": "laptops", "sort": "price_asc", "limit": 5}

@@ -26,6 +26,7 @@ from pydantic import BaseModel
 
 from vagent.application.cart import CartService
 from vagent.application.ports import ToolDeclaration
+from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import DomainEvent
@@ -46,6 +47,8 @@ class ToolContext:
     catalog: CatalogService | None = None
     policies: PolicyBook | None = None
     cart: CartService | None = None  # proposals only: confirming is the visitor's click
+    # Ranks free-text requests (products, policy questions); None: catalog word matching.
+    retrieval: SiteRetrieval | None = None
 
     def has(self, data: SiteData) -> bool:
         present = {"catalog": self.catalog, "policies": self.policies, "cart": self.cart}
@@ -59,6 +62,8 @@ class ToolOutput:
 
     result: BaseModel
     events: tuple[DomainEvent, ...] = ()
+    # For the turn record only, never the model: e.g. the retrieval trace and evidence pack.
+    trace: dict[str, Any] | None = None
 
 
 Handler = Callable[[Any, ToolContext], Awaitable[ToolOutput]]

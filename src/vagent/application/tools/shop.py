@@ -6,14 +6,24 @@ failures (evals/tools).
 
 Results are small typed objects: enough to answer, cite and refer to the products returned,
 nothing the page or the database needs (no image paths, slugs, ranks or descriptions).
+
+Free-text search goes through the site's retrieval ladder when it has one: the catalog
+service first decides what is allowed (the filters, on live data), the ladder ranks inside
+that set, and every price and stock level in the result is read from the catalog service
+again, never from the index. The evidence pack and the retrieval trace go to the turn
+record, not to the model.
 """
 
 from collections.abc import Sequence
-from typing import Literal
+from dataclasses import replace
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.application.cart import MAX_QUANTITY
+from vagent.application.retrieval.documents import policy_doc_id
+from vagent.application.retrieval.query import ProductFilters
+from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
@@ -89,20 +99,23 @@ class SearchProductsResult(BaseModel):
 
 async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
     catalog = _catalog(ctx)
-    outcome = catalog.search(
-        ProductQuery(
-            query=args.query,
-            category=args.category,
-            brand=args.brand,
-            color=args.color,
-            min_price=args.min_price,
-            max_price=args.max_price,
-            in_stock=args.in_stock,
-            tag=args.use,
-            sort=args.sort,
-            limit=args.limit,
-        )
+    request = ProductQuery(
+        query=args.query,
+        category=args.category,
+        brand=args.brand,
+        color=args.color,
+        min_price=args.min_price,
+        max_price=args.max_price,
+        in_stock=args.in_stock,
+        tag=args.use,
+        sort=args.sort,
+        limit=args.limit,
     )
+    # Retrieval ranks free text by relevance. A listing by filters alone, or in an order the
+    # visitor asked for (cheapest first...), is the storefront's own filter and sort.
+    if ctx.retrieval and args.query and args.sort is None:
+        return await _retrieve_products(request, ctx)
+    outcome = catalog.search(request)
     q = outcome.query
     applied = {
         k: v
@@ -138,6 +151,87 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         ),
         (found,),
     )
+
+
+async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOutput:
+    assert ctx.retrieval is not None and request.query
+    catalog = _catalog(ctx)
+    # Stage A, by the authority on live data: what is allowed (raises on unknown values).
+    valid = catalog.search(replace(request, query=None, sort=None, limit=_ALL))
+    q = valid.query
+    filters = ProductFilters(
+        brands=(q.brand,) if q.brand else (),
+        categories=(q.category,) if q.category else (),
+        color=q.color,
+        min_price=q.min_price,
+        max_price=q.max_price,
+        in_stock=q.in_stock,
+        source="tool_args",
+    )
+    result = await ctx.retrieval.products.retrieve(
+        request.query, filters, within=[p.id for p in valid.products], limit=request.limit
+    )
+    products = [catalog.get(h.id) for h in result.hits]  # live price and stock
+    applied: dict[str, str | float | bool] = {"query": request.query}
+    for key, value in (
+        ("category", q.category),
+        ("brand", q.brand),
+        ("color", q.color),
+        ("min_price", q.min_price),
+        ("max_price", q.max_price),
+        ("use", q.tag),
+        ("in_stock", q.in_stock),
+    ):
+        if value is not None:
+            applied[key] = value
+    applied["sort"] = "relevance"
+    note = None
+    if result.trace.abstained:
+        reason = result.trace.abstain_reason
+        note = f"{reason}: say so; do not suggest products that were not returned"
+    found = ProductsFound(
+        search=SearchFilters.model_validate(applied),
+        product_ids=[p.id for p in products],
+        total=len(products),
+    )
+    return ToolOutput(
+        SearchProductsResult(
+            applied=applied,
+            total=len(products),
+            products=[_brief(p, catalog) for p in products],
+            note=note,
+        ),
+        (found,),
+        trace=_retrieval_trace(result),
+    )
+
+
+_ALL = 10_000  # "every allowed product" for the filter stage
+
+
+def _retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
+    t = result.trace
+    return {
+        "evidence": evidence(result).model_dump(mode="json", exclude_none=True),
+        "lexical_query": t.lexical_query,
+        "semantic_query": t.semantic_query,
+        "identifiers": t.identifiers,
+        "lang": t.lang,
+        "filters": t.filters,
+        "filter_source": t.filter_source,
+        "allowed": t.allowed,
+        "exact": t.exact,
+        "lexical": t.lexical,
+        "dense": t.dense,
+        "dense_model": t.dense_model,
+        "query_tokens": t.query_tokens,
+        "query_cached": t.query_cached,
+        "dense_error": t.dense_error,
+        "fusion": t.fusion,
+        "fused": t.fused[:20],
+        "reranked": t.reranked,
+        "latency_ms": t.latency_ms,
+    }
 
 
 def _brief(p: Product, catalog: CatalogService) -> ProductBrief:
@@ -233,6 +327,17 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
 
 class GetPolicyArgs(_Args):
     topic: str = Field(json_schema_extra={"vocab": "policy"}, max_length=40)
+    question: str | None = Field(
+        default=None,
+        max_length=150,
+        description="The visitor's question in their words, to find the exact passages.",
+    )
+
+
+class PolicyPassage(BaseModel):
+    id: str  # "policy:<topic>#<section>" or "faq:<id>"
+    title: str
+    text: str
 
 
 class PolicyResult(BaseModel):
@@ -240,6 +345,8 @@ class PolicyResult(BaseModel):
     title: str
     summary: str
     sections: dict[str, str]  # heading -> text
+    # With a question: the passages that answer it best, from any policy or the FAQ.
+    passages: list[PolicyPassage] | None = None
 
 
 async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
@@ -249,15 +356,34 @@ async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
         topics = ", ".join(p.id for p in ctx.policies.policies)
         raise CatalogError("unknown_topic", f"topics: {topics}")
     lang = ctx.lang
+    passages, trace = None, None
+    if args.question and ctx.retrieval and ctx.retrieval.policies:
+        result = await ctx.retrieval.policies.retrieve(args.question, limit=3)
+        passages = [_passage(ctx.policies, h.id, lang) for h in result.hits]
+        trace = _retrieval_trace(result)
     return ToolOutput(
         PolicyResult(
             topic=policy.id,
             title=policy.title.get(lang),
             summary=policy.summary.get(lang),
             sections={s.h.get(lang): s.p.get(lang) for s in policy.sections},
+            passages=passages,
         ),
         (PolicyViewed(topic=policy.id),),
+        trace=trace,
     )
+
+
+def _passage(book: PolicyBook, unit_id: str, lang: Literal["ar", "en"]) -> PolicyPassage:
+    """A policy unit's text in the visitor's language (ids as in retrieval/documents.py)."""
+    if unit_id.startswith("faq:"):
+        entry = next(e for e in book.faq if f"faq:{e.id}" == unit_id)
+        return PolicyPassage(id=unit_id, title=entry.q.get(lang), text=entry.a.get(lang))
+    policy_id = unit_id.removeprefix("policy:").partition("#")[0]
+    policy = next(p for p in book.policies if p.id == policy_id)
+    section = next(s for s in policy.sections if policy_doc_id(policy.id, s.h.en) == unit_id)
+    title = f"{policy.title.get(lang)} > {section.h.get(lang)}"
+    return PolicyPassage(id=unit_id, title=title, text=section.p.get(lang))
 
 
 # ---- get_cart -------------------------------------------------------------------------

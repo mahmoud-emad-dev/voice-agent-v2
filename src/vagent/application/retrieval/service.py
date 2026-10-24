@@ -8,10 +8,13 @@ policies have neither.
 
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field, replace
 
-from vagent.application.ports import EmbeddingPort
+import structlog
+
+from vagent.application.ports import EmbeddingPort, ModelError
 from vagent.application.retrieval.dense import VectorIndex
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
 from vagent.application.retrieval.fusion import dbsf, rrf
@@ -26,9 +29,15 @@ from vagent.application.retrieval.query import (
 )
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
+from vagent.domain.evidence import EvidenceItem, EvidencePack
+
+logger = structlog.stdlib.get_logger("vagent.retrieval")
 
 # A model number: letters and digits together ("s26", "1000xm4", "m2"), not a bare number.
 _MODEL_NUMBER = re.compile(r"^(?=.*[a-z])(?=.*\d)[a-z0-9]+$")
+# Query vectors kept per process: a visitor who rephrases back, or many asking the same
+# thing, costs no second embedding call. Small: a vector at 768 dims is ~6 KB.
+QUERY_CACHE_SIZE = 512
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,10 @@ class RetrievalTrace:
     dense: list[tuple[str, float]] = field(default_factory=list)
     dense_model: str | None = None
     query_tokens: int | None = None  # embedding input tokens for this query
+    query_cached: bool = False  # the query vector came from the per-process cache
+    # The dense leg failed (provider down, timeout) and the ladder answered from the lexical
+    # leg alone: never hidden, always in the trace and the log.
+    dense_error: str | None = None
     fusion: str = "none"
     fused: list[tuple[str, float]] = field(default_factory=list)
     reranked: list[str] | None = None
@@ -124,18 +137,47 @@ class Retriever:
         self._dense = dense if profile.dense.enabled else None
         lexical = profile.lexical
         self._bm25 = BM25Index(docs, profile.normalization, k1=lexical.k1, b=lexical.b)
+        self._query_vectors: OrderedDict[str, list[float]] = OrderedDict()
 
-    async def retrieve(self, raw: str, filters: ProductFilters | None = None) -> RetrievalResult:
-        """`filters` from tool arguments; without them, rule-mode profiles read the text."""
+    async def retrieve(
+        self,
+        raw: str,
+        filters: ProductFilters | None = None,
+        *,
+        within: Collection[str] | None = None,
+        limit: int | None = None,
+    ) -> RetrievalResult:
+        """`filters` from tool arguments; without them, rule-mode profiles read the text.
+
+        `within`: the units the caller's authoritative service already allows (it applied
+        the filters on live data); the ladder then ranks inside that set only. `limit`
+        overrides the profile's top_k for this call.
+        """
         p = self.profile
         clock = _Clock()
         query = parse_query(raw, p.normalization, filters)
         clock.lap("normalize")
-        if filters is None and p.filter_extraction == "rules" and self._extract_filters:
-            query = replace(query, filters=self._extract_filters(raw))
+        if self._extract_filters:
+            read = self._extract_filters(raw)
+            if filters is None and p.filter_extraction == "rules":
+                query = replace(query, filters=read)
+            else:
+                # Tool arguments carry what is wanted; a brand or kind of product the shop
+                # does not sell can only show in the words, so it is still read from them.
+                given = query.filters
+                query = replace(
+                    query,
+                    filters=replace(
+                        given,
+                        unsold_brand=None if given.brands else read.unsold_brand,
+                        unsold_category=None if given.categories else read.unsold_category,
+                    ),
+                )
         clock.lap("filter_extraction")
         allowed: set[str] | None = None
-        if self._allowed_ids and not query.filters.is_empty():
+        if within is not None:
+            allowed = set(within)
+        elif self._allowed_ids and not query.filters.is_empty():
             allowed = self._allowed_ids(query.filters)
         clock.lap("filters")
         trace = RetrievalTrace(
@@ -165,11 +207,12 @@ class Retriever:
 
         dense: list[Scored] = []
         if self._dense:
-            embedded = await self._dense.embedder.embed([query.semantic], "query")
+            trace.dense_model = self._dense.index.model_key
+            vector = await self._query_vector(query.semantic, trace)
             clock.lap("embed_query")
-            dense = self._dense.index.search(embedded.vectors[0], p.dense.depth, allowed)
-            trace.dense = [(h.id, round(h.score, 4)) for h in dense]
-            trace.dense_model, trace.query_tokens = self._dense.index.model_key, embedded.tokens
+            if vector is not None:
+                dense = self._dense.index.search(vector, p.dense.depth, allowed)
+                trace.dense = [(h.id, round(h.score, 4)) for h in dense]
         clock.lap("dense")
 
         trace.fusion = p.fusion.method
@@ -185,13 +228,36 @@ class Retriever:
 
         reason = self._abstain_reason(query, lexical, dense, exact)
         ranked = [] if reason else _merge(exact, fused)
-        hits = ranked[: p.top_k]
+        hits = ranked[: limit or p.top_k]
         trace.abstained, trace.abstain_reason = reason is not None, reason
         trace.selected = [h.id for h in hits]
         trace.latency_ms = clock.total()
         return RetrievalResult(
             query=query, hits=hits, docs={h.id: self._docs[h.id] for h in hits}, trace=trace
         )
+
+    async def _query_vector(self, text: str, trace: RetrievalTrace) -> list[float] | None:
+        assert self._dense is not None
+        cached = self._query_vectors.get(text)
+        if cached is not None:
+            self._query_vectors.move_to_end(text)
+            trace.query_cached = True
+            return cached
+        try:
+            embedded = await self._dense.embedder.embed([text], "query")
+        except ModelError as error:
+            if not self.profile.lexical.enabled:
+                raise
+            # Explicit degrade: the lexical leg still answers (0.89 hit@5 on dev alone).
+            trace.dense_error = error.kind
+            logger.warning("dense leg failed; lexical only", profile=self.profile.label,
+                           error=error.kind, detail=error.detail[:200])  # fmt: skip
+            return None
+        trace.query_tokens = embedded.tokens
+        self._query_vectors[text] = embedded.vectors[0]
+        if len(self._query_vectors) > QUERY_CACHE_SIZE:
+            self._query_vectors.popitem(last=False)
+        return embedded.vectors[0]
 
     def _abstain_reason(
         self,
@@ -221,12 +287,45 @@ class Retriever:
         if rule.min_lexical_score is not None:
             best = lexical[0].score if lexical else 0.0
             weak.append(best < rule.min_lexical_score)
-        if rule.min_dense_score is not None and self._dense:
+        if rule.min_dense_score is not None and self._dense and dense:
             best = dense[0].score if dense else 0.0
             weak.append(best < rule.min_dense_score)
         if weak and all(weak):
             return "best scores below the abstain thresholds"
         return None
+
+
+def evidence(result: RetrievalResult) -> EvidencePack:
+    """The provider-neutral pack for one retrieval: ranked units with their provenance."""
+    t = result.trace
+    return EvidencePack(
+        query=t.raw_query,
+        profile=t.profile,
+        corpus_version=t.corpus_version,
+        items=[
+            EvidenceItem(
+                id=h.id,
+                kind=result.docs[h.id].kind,
+                rank=rank,
+                score=round(h.score, 6),
+                title=result.docs[h.id].title,
+                source=result.docs[h.id].source,
+                source_url=result.docs[h.id].source_url,
+                version=result.docs[h.id].version,
+            )
+            for rank, h in enumerate(result.hits, 1)
+        ],
+        abstained=t.abstained,
+        abstain_reason=t.abstain_reason,
+    )
+
+
+@dataclass(frozen=True)
+class SiteRetrieval:
+    """A site's retrievers, built once at startup (dense vectors loaded or embedded then)."""
+
+    products: Retriever
+    policies: Retriever | None = None
 
 
 def _merge(exact: list[str], ranked: list[Scored]) -> list[Scored]:

@@ -1,0 +1,198 @@
+"""Retrieval behind the shop tools: live facts, evidence, explicit degrade, startup wiring."""
+
+import asyncio
+import hashlib
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from vagent.application.ports import EmbeddingInfo, Embeddings, EmbedTask, ModelError
+from vagent.application.retrieval.dense import build_index
+from vagent.application.retrieval.documents import product_docs
+from vagent.application.retrieval.profile import RetrievalProfile
+from vagent.application.retrieval.service import (
+    DenseLeg,
+    SiteRetrieval,
+    policy_retriever,
+    product_retriever,
+)
+from vagent.application.services.catalog import CatalogService
+from vagent.application.tools.shop import (
+    GetPolicyArgs,
+    SearchProductsArgs,
+    get_policy,
+    search_products,
+)
+from vagent.application.tools.spec import ToolContext
+from vagent.bootstrap import load_catalogs, load_policies, load_sites
+from vagent.domain.sessions import Session
+
+SITES = load_sites()
+POLICIES = load_policies(SITES)["demo-electronics"]
+LEXICAL = RetrievalProfile(
+    name="products-lexical", version="v1", unit="product", template="full_v1",
+    filter_extraction="tool_args", lexical={"depth": 10},
+)  # fmt: skip
+POLICY_LEXICAL = RetrievalProfile(name="policies-lexical", version="v1", unit="policy", top_k=3)
+
+
+def fresh_catalog() -> CatalogService:
+    return load_catalogs(SITES)["demo-electronics"]
+
+
+def context(catalog: CatalogService, retrieval: SiteRetrieval | None) -> ToolContext:
+    session = Session(session_id="s" * 16, site_id="demo-electronics", created_at=datetime.now(UTC))
+    return ToolContext(
+        site_id="demo-electronics",
+        session=session,
+        lang="en",
+        catalog=catalog,
+        policies=POLICIES,
+        retrieval=retrieval,
+    )
+
+
+def lexical(catalog: CatalogService) -> SiteRetrieval:
+    return SiteRetrieval(
+        product_retriever(catalog, LEXICAL),
+        policy_retriever(POLICIES, POLICY_LEXICAL),
+    )
+
+
+def run_search(ctx: ToolContext, **args: Any) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    output = asyncio.run(search_products(SearchProductsArgs(**args), ctx))
+    return output.result.model_dump(exclude_none=True), output.trace
+
+
+def test_search_ranks_inside_the_tool_filters_and_cites_its_evidence() -> None:
+    catalog = fresh_catalog()
+    result, trace = run_search(
+        context(catalog, lexical(catalog)), query="noise cancelling", category="headphones"
+    )
+    assert result["products"] and result["applied"]["sort"] == "relevance"
+    assert all(catalog.get(p["id"]).category == "headphones" for p in result["products"])
+    assert trace is not None and trace["filter_source"] == "tool_args"
+    items = trace["evidence"]["items"]
+    assert [i["id"] for i in items] == [p["id"] for p in result["products"]]
+    assert items[0]["rank"] == 1 and items[0]["source"] and items[0]["version"]
+    assert set(trace["latency_ms"]) >= {"normalize", "filters", "lexical", "fusion", "total"}
+
+
+def test_prices_and_stock_come_from_the_catalog_not_the_index() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))  # index built at the snapshot's prices
+    before, _ = run_search(ctx, query="Galaxy S23 Ultra")
+    s23 = catalog.get("NB-PH-001")
+    assert before["products"][0] == {**before["products"][0], "id": s23.id, "price": s23.price}
+    sold_out = {"price": 3999.0, "variants": [], "stock_status": "outofstock"}
+    repriced = s23.model_copy(update=sold_out)
+    products = [repriced if p.id == s23.id else p for p in catalog.catalog.products]
+    catalog._catalog = catalog.catalog.model_copy(update={"products": products})
+    catalog._by_id[s23.id] = repriced
+    after, _ = run_search(ctx, query="Galaxy S23 Ultra")
+    first = after["products"][0]
+    assert first["id"] == s23.id and first["price"] == 3999.0 and first["stock"] == "out_of_stock"
+
+
+def test_an_unsold_kind_of_product_returns_nothing_with_the_reason() -> None:
+    catalog = fresh_catalog()
+    result, trace = run_search(context(catalog, lexical(catalog)), query="عندكم ثلاجات؟")
+    assert result["products"] == [] and "does not sell" in result["note"]
+    assert trace is not None and trace["evidence"]["abstained"]
+
+
+def test_without_retrieval_or_with_a_sort_the_storefront_search_answers() -> None:
+    catalog = fresh_catalog()
+    sorted_result, trace = run_search(
+        context(catalog, lexical(catalog)), query="laptop", sort="price_asc"
+    )
+    assert trace is None and sorted_result["applied"]["sort"] == "price_asc"
+    plain, trace = run_search(context(catalog, None), query="laptop")
+    assert trace is None and plain["products"]
+
+
+def test_a_policy_question_returns_the_passages_that_answer_it() -> None:
+    catalog = fresh_catalog()
+    output = asyncio.run(
+        get_policy(
+            GetPolicyArgs(topic="payment", question="can I split the payment into 4"),
+            context(catalog, lexical(catalog)),
+        )
+    )
+    passages = output.result.model_dump()["passages"]
+    assert passages and len(passages) <= 3
+    assert {"policy:payment#split-in-4", "faq:faq-12"} & {p["id"] for p in passages}
+    assert output.trace is not None
+
+
+class HashEmbedder:
+    """Deterministic 8-d vectors from text; can be switched to fail like a provider outage."""
+
+    def __init__(self) -> None:
+        self.info = EmbeddingInfo("fake", "hash", 8)
+        self.query_calls = 0
+        self.down = False
+
+    async def embed(self, texts: Sequence[str], task: EmbedTask) -> Embeddings:
+        if task == "query":
+            self.query_calls += 1
+            if self.down:
+                raise ModelError("timeout", "no answer in 1.5 s")
+        vectors = []
+        for text in texts:
+            digest = hashlib.sha256(text.encode()).digest()
+            raw = [b - 127.5 for b in digest[:8]]
+            norm = sum(v * v for v in raw) ** 0.5
+            vectors.append([v / norm for v in raw])
+        return Embeddings(vectors, len(texts))
+
+    async def aclose(self) -> None:
+        pass
+
+
+def hybrid(catalog: CatalogService, embedder: HashEmbedder) -> SiteRetrieval:
+    profile = RetrievalProfile.model_validate(
+        LEXICAL.model_dump()
+        | {
+            "name": "products-hybrid",
+            "dense": {"enabled": True, "model": "fake/hash", "dims": 8, "depth": 10},
+            "fusion": {"method": "dbsf"},
+        }
+    )
+    docs = product_docs(catalog, profile.template)
+    index, _ = asyncio.run(build_index(docs, embedder, None))
+    return SiteRetrieval(product_retriever(catalog, profile, DenseLeg(index, embedder)))
+
+
+def test_a_repeated_query_reuses_its_vector() -> None:
+    catalog, embedder = fresh_catalog(), HashEmbedder()
+    ctx = context(catalog, hybrid(catalog, embedder))
+    _, first = run_search(ctx, query="wireless earbuds")
+    _, again = run_search(ctx, query="wireless earbuds")
+    assert embedder.query_calls == 1
+    assert first is not None and not first["query_cached"]
+    assert again is not None and again["query_cached"] and again["dense"] == first["dense"]
+
+
+def test_a_failed_dense_leg_degrades_to_lexical_visibly() -> None:
+    catalog, embedder = fresh_catalog(), HashEmbedder()
+    ctx = context(catalog, hybrid(catalog, embedder))
+    embedder.down = True
+    result, trace = run_search(ctx, query="Galaxy S23 Ultra")
+    assert result["products"][0]["id"] == "NB-PH-001"  # the lexical leg still answers
+    assert trace is not None and trace["dense_error"] == "timeout" and trace["dense"] == []
+
+
+def test_a_dense_only_profile_does_not_hide_a_provider_failure() -> None:
+    catalog, embedder = fresh_catalog(), HashEmbedder()
+    profile = RetrievalProfile(
+        name="d", version="1", unit="product", lexical={"enabled": False},
+        dense={"enabled": True, "model": "fake/hash", "dims": 8},
+    )  # fmt: skip
+    index, _ = asyncio.run(build_index(product_docs(catalog, profile.template), embedder, None))
+    retriever = product_retriever(catalog, profile, DenseLeg(index, embedder))
+    embedder.down = True
+    with pytest.raises(ModelError):
+        asyncio.run(retriever.retrieve("earbuds"))
