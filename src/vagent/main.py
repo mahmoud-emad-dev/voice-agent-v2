@@ -16,7 +16,14 @@ from vagent import __version__
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.application.ports import TextModelPort
-from vagent.bootstrap import build_model, build_turn_service
+from vagent.bootstrap import (
+    build_model,
+    build_retrieval,
+    build_turn_service,
+    load_catalogs,
+    load_policies,
+    load_sites,
+)
 from vagent.config import Settings
 from vagent.observability.logging import configure_logging
 
@@ -34,8 +41,17 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         summary_model = None
         if settings.summary_model and model is None:
             summary_model = build_model(settings.summary_model)
+        sites = load_sites()
+        catalogs, policies = load_catalogs(sites), load_policies(sites)
+        retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
         app.state.turn_service = build_turn_service(
-            settings, text_model, summary_model=summary_model
+            settings,
+            text_model,
+            summary_model=summary_model,
+            sites=sites,
+            catalogs=catalogs,
+            policies=policies,
+            retrieval=retrieval,
         )
         app.state.ready = True
         logger.info("startup complete", version=__version__, **text_model.info.model_dump())
@@ -45,6 +61,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             # Stop advertising readiness before anything is released.
             app.state.ready = False
             await app.state.turn_service.aclose()
+            await retrieval.aclose()
             await text_model.aclose()
             if summary_model:
                 await summary_model.aclose()

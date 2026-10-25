@@ -46,6 +46,7 @@ from vagent.application.ports import (
     UnknownSession,
 )
 from vagent.application.prompts import PromptRegistry
+from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
@@ -154,6 +155,7 @@ class TurnService:
         tools: ToolRunner | None = None,
         record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
         cart: CartService | None = None,
+        retrieval: Mapping[str, SiteRetrieval] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -169,6 +171,7 @@ class TurnService:
         self._record_effects = record_effects or (lambda _: None)
         self._catalogs = catalogs or {}
         self._policies = policies or {}
+        self._retrieval = retrieval or {}
         self._page_policy = page_policy
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
@@ -398,6 +401,7 @@ class TurnService:
             catalog=catalog,
             policies=policies,
             cart=self._cart,
+            retrieval=self._retrieval.get(site.site_id),
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None
@@ -555,6 +559,7 @@ def _tool_fields(
                 error=e.error,
                 ms=e.ms,
                 result_tokens=e.result_tokens,
+                retrieval=e.trace,
             )
             for e in tools.executions
         ],

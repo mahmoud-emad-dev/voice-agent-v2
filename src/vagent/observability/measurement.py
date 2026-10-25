@@ -84,6 +84,9 @@ class ToolCallRecord(BaseModel):
     error: str | None
     ms: float
     result_tokens: int
+    # Free-text search only: the evidence pack (ids, ranks, provenance) and every ladder
+    # stage (query forms, filters, candidates, fusion, latencies). No unit text.
+    retrieval: dict[str, Any] | None = None
 
 
 class EventRecord(BaseModel):
@@ -122,11 +125,13 @@ class TurnRecord(BaseModel):
     `model_resume_ms` from the last results until the next visible text. It also lists the
     verified events and the UI commands they produced, so every page change the agent
     caused traces back to an event.
+    Schema 5 (P4) adds, on each free-text search call, the retrieval trace and its evidence
+    pack (see ToolCallRecord.retrieval).
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[4] = 4
+    schema_version: Literal[5] = 5
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str

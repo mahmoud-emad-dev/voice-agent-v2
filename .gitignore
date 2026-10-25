@@ -18,3 +18,4 @@ node_modules/
 
 # Benchmark ledgers are measured per machine and kept out of the repo
 /benchmarks/*.jsonl
+.cache/

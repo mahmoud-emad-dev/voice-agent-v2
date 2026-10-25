@@ -379,14 +379,14 @@ class LateUsageModel(FakeTextModel):
         response = await super().generate(system, messages, **kw)
 
         async def late() -> Usage | None:
-            await asyncio.sleep(self._after if self._after is not None else 0.5)
+            await asyncio.sleep(self._after if self._after is not None else 1.5)
             return Usage(input_tokens=900, output_tokens=300) if self._after is not None else None
 
         return replace(response, usage=None, late_usage=asyncio.ensure_future(late()))
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("usage_after_s", [0.5, None])
+@pytest.mark.parametrize("usage_after_s", [1.5, None])
 async def test_late_usage_never_holds_the_reply_and_the_record_says_why(
     usage_after_s: float | None,
 ) -> None:
@@ -396,12 +396,13 @@ async def test_late_usage_never_holds_the_reply_and_the_record_says_why(
     started = asyncio.get_running_loop().time()
     result = await service.handle(TurnRequest(site_id="demo-perfume", message="أهلاً"))
     replied_s = asyncio.get_running_loop().time() - started
-    # Margins leave room for a busy machine: usage comes 0.5 s after the reply.
-    assert replied_s < 0.25 and result.usage is None and records == []
+    # Usage comes 1.5 s after the reply; a reply held for it would take >= 1.5 s. The 1.0 s bound
+    # tells the two apart and still passes on a heavily loaded machine.
+    assert replied_s < 1.0 and result.usage is None and records == []
 
     await service.aclose()  # the record is written once the usage arrived or the wait ended
     [record] = records
-    assert record.outcome == "ok" and record.turn_ms is not None and record.turn_ms < 250
+    assert record.outcome == "ok" and record.turn_ms is not None and record.turn_ms < 1000
     if usage_after_s is None:
         assert record.usage_source == "missing" and record.usage_missing_reason
         assert record.cost_usd is None
@@ -428,7 +429,7 @@ async def test_a_tool_turn_runs_the_tool_and_records_the_breakdown() -> None:
     assert result.reply == "Cheapest laptop is ..."
     assert [(t.name, t.status) for t in result.tools] == [("search_products", "ok")]
     (record,) = records
-    assert record.schema_version == 4 and record.tools_version and record.tool_schema_tokens
+    assert record.schema_version == 5 and record.tools_version and record.tool_schema_tokens
     assert record.tool_rounds == 1 and record.model_calls == 2
     (call,) = record.tool_calls
     assert call.args == {"category": "laptops", "sort": "price_asc", "limit": 5}

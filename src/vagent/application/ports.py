@@ -23,11 +23,19 @@ ModelErrorKind = Literal["timeout", "rate_limited", "unavailable", "rejected", "
 
 
 class ModelError(Exception):
-    def __init__(self, kind: ModelErrorKind, detail: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        kind: ModelErrorKind,
+        detail: str,
+        *,
+        status: int | None = None,
+        retry_after_s: float | None = None,
+    ) -> None:
         super().__init__(f"{kind}: {detail}")
         self.kind: ModelErrorKind = kind
         self.detail = detail
         self.status = status  # provider HTTP status, when there was one
+        self.retry_after_s = retry_after_s  # the provider's own "try again in", when given
 
 
 @dataclass(frozen=True)
@@ -111,6 +119,41 @@ class TextModelPort(Protocol):
         retries on its own; exceptions raised by `tools` propagate unchanged.
         """
         ...
+
+    async def aclose(self) -> None: ...
+
+
+EmbedTask = Literal["query", "document"]
+
+
+@dataclass(frozen=True)
+class EmbeddingInfo:
+    route: str  # who serves it: "gemini", "openrouter", a local server...
+    model_id: str
+    dims: int
+    price_per_m: float = 0.0  # list price per million input tokens
+
+    @property
+    def key(self) -> str:
+        """Identity of the vector space: vectors from different keys are not comparable."""
+        return f"{self.route}/{self.model_id}@{self.dims}"
+
+
+@dataclass(frozen=True)
+class Embeddings:
+    vectors: list[list[float]]  # one per input text, in order, unit length
+    tokens: int | None  # input tokens the provider counted, when it reports them
+
+
+class EmbeddingPort(Protocol):
+    """Text -> vectors. Queries and documents may be embedded differently (task types or
+    prefixes); the adapter owns that provider detail, callers say only which one it is.
+    Raises ModelError (same kinds as the text model) and never retries on its own."""
+
+    @property
+    def info(self) -> EmbeddingInfo: ...
+
+    async def embed(self, texts: Sequence[str], task: EmbedTask) -> Embeddings: ...
 
     async def aclose(self) -> None: ...
 

@@ -62,11 +62,14 @@ PROMPTFOO_PYTHON=.venv/bin/python npx promptfoo@0.123.1 eval -c evals/promptfooc
 
 The tool cases (`evals/tools/`) run with `evals/promptfooconfig_tools.yaml` and the model's tools on; `evals/tools/summarize.py` prints the metric matrix. See `docs/EVALUATION.md` for the rubric and the rules.
 
+Retrieval runs a profile over the retrieval sets and scores the run: `uv run python evals/retrieval/run.py --set evals/retrieval/dev.jsonl --products products-lexical --policies policies-lexical --out run.jsonl`, then `uv run python -m evals.retrieval.score --set evals/retrieval/dev.jsonl --run run.jsonl`. Profiles live in `src/vagent/retrieval.toml`; the default is lexical only (no key). See `docs/RETRIEVAL.md`.
+
 ## Docs
 - `docs/00_BRIEF.md`: purpose, goals, non-goals.
 - `docs/ARCHITECTURE.md`: accepted architecture principles.
 - `docs/AUTHORITY.md`: what the agent may do, and who decides.
 - `docs/HOST-CONTRACT.md`: embedding the widget in a site.
+- `docs/RETRIEVAL.md`, `docs/DATA-CARD.md`: how search works, the evidence behind it, and the catalog data.
 - `docs/ENVIRONMENTS.md`: lifecycle and branches.
 - `docs/DECISIONS.md`, `docs/LESSONS.md`, `docs/adr/`: decisions and lessons.
 - `docs/phases/`: phase contracts.

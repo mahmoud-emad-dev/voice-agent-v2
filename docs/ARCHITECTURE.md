@@ -159,6 +159,18 @@ TurnService -> TurnTools (declarations offered to this site, per turn)
 - **Cart effects:** the model may only propose an exact line; the visitor's click confirms it through its own endpoint, revalidated and applied once (AUTHORITY.md).
 - **Widget:** plain ES modules in a Shadow DOM, served by the service at `/widget/` (no build step); text is set as text, never as HTML.
 
+## Retrieval (P4)
+```text
+search_products(query + filters) -> CatalogService: allowed ids (live data)
+  -> Retriever (profile): query contract -> exact ids -> BM25 -> EmbeddingPort + exact cosine
+     -> fusion -> abstain rules -> top k -> RetrievalResult {hits, trace}
+  -> tool result: products with live price and stock (CatalogService), note on abstain
+  -> ToolOutput.trace: EvidencePack + ladder trace -> turn record (schema 5), not the model
+```
+- `application/retrieval/`: `text` (normalization, identifiers), `documents` (retrieval units and versioned templates), `query` (query contract, rule filters for evaluation), `lexical` (BM25), `dense` (vector index and cache), `fusion` (RRF, DBSF), `profile` (the knobs), `service` (the ladder, EvidencePack). `domain/evidence.py` holds the provider-neutral EvidencePack; `adapters/outbound/embeddings.py` the embedding adapters.
+- Retrievers are built once per site at startup (`bootstrap.build_retrieval`), from the profiles named in the settings; dense vectors load from the cache or are embedded then.
+- Retrieval identifies units; it never supplies price or stock. Evidence enters the model's context only as tool results, which are data in the tool protocol; nothing is retrieved before the model asks. Details and evidence: [RETRIEVAL.md](RETRIEVAL.md).
+
 ## Context contract
 A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context-and-sessions.md)):
 
