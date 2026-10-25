@@ -37,6 +37,10 @@ source facts. Specifications are real; nothing was invented for a real product.
   plus a price band within each category. They are not a retrieval signal.
 - `aliases` are hand-written Arabic spellings of brand and model words (سامسونج, ايفون,
   بلايستيشن) that the store does not write itself.
+- `other_brands` and `other_categories` are shop knowledge: well-known brands (and their
+  product lines, such as RTX) and kinds of product (fridges, printers, perfume...) the shop
+  does not sell, in English and Arabic spellings, so the agent can say so instead of offering
+  the nearest item. Written by hand in the converter.
 
 ## Gaps and limits
 
