@@ -133,7 +133,7 @@ def test_converter_records_provenance_aliases_and_a_content_version() -> None:
     assert product["provenance"]["source_id"] == "abo-x"
     assert "جالكسي" in product["aliases"]  # from the model word "Galaxy" in the name
     # The version follows the product data, not the build date.
-    assert build(_export(PRODUCT), STORE, "2026-10-24")[0]["version"] == fixture["version"]
+    assert build(_export(PRODUCT), STORE, "2026-10-25")[0]["version"] == fixture["version"]
     changed = build(_export({**PRODUCT, "regular_price": 101}), STORE, "2026-10-20")[0]
     assert changed["version"] != fixture["version"]
 
