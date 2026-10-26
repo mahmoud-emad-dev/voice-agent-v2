@@ -30,6 +30,9 @@ class HttpSettings(BaseModel):
     # The embeddable widget's files, served at /widget/ when the folder exists (sites load
     # <api>/widget/widget.js). None: not served by this process.
     widget_dir: Path | None = Path("web/widget")
+    # A static host page (e.g. the demo store) served at / on the same origin as the API.
+    # None: nothing is served at /. A configured folder that does not exist stops startup.
+    site_dir: Path | None = None
 
 
 class ObservabilitySettings(BaseModel):

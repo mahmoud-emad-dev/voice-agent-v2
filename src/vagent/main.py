@@ -36,14 +36,19 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        loaded: list[str] = app.state.loaded
         text_model = model or build_model(settings.model)
         # A separate summary model only when configured (and never with an injected model).
         summary_model = None
         if settings.summary_model and model is None:
             summary_model = build_model(settings.summary_model)
+        loaded.append("model")
         sites = load_sites()
+        loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
+        loaded.append("catalogs")
         retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
+        loaded.append("retrieval")
         app.state.turn_service = build_turn_service(
             settings,
             text_model,
@@ -53,13 +58,13 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             policies=policies,
             retrieval=retrieval,
         )
-        app.state.ready = True
+        loaded.append("turns")
         logger.info("startup complete", version=__version__, **text_model.info.model_dump())
         try:
             yield
         finally:
             # Stop advertising readiness before anything is released.
-            app.state.ready = False
+            loaded.clear()
             await app.state.turn_service.aclose()
             await retrieval.aclose()
             await text_model.aclose()
@@ -72,7 +77,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     # "Started server process", so those first lines are JSON too.
     app.state.run_id = configure_logging(settings)
     app.state.settings = settings
-    app.state.ready = False
+    app.state.loaded = []
     if settings.http.cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -86,4 +91,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
         app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
+    if site_dir := settings.http.site_dir:
+        if not site_dir.is_dir():
+            raise ValueError(f"http.site_dir {site_dir} is not a folder")
+        # Last: a mount at / matches every path, so the API and widget routes come first.
+        app.mount("/", StaticFiles(directory=site_dir, html=True), name="site")
     return app
