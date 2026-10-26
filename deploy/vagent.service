@@ -1,0 +1,46 @@
+# systemd unit for one vagent service on a server (template: adjust the port and paths).
+#
+# Layout: releases unpacked in /opt/vagent/releases/<commit>, installed by install.sh, with
+# /opt/vagent/current pointing at the live one; settings in /etc/vagent/vagent.env (root
+# owned, mode 0600: it holds the model and embedding keys); state (turn ledger, vector
+# cache) in /var/lib/vagent, the only place the service may write.
+[Unit]
+Description=Voice Agent V2 (vagent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=vagent
+Group=vagent
+WorkingDirectory=/opt/vagent/current
+EnvironmentFile=/etc/vagent/vagent.env
+# Host and port belong to uvicorn (one source of truth). Workers come from WEB_CONCURRENCY
+# (keep 1: sessions and carts live in process memory). Proxy headers are off here: the app
+# trusts the client-IP header only from the configured proxy addresses (VAGENT_HTTP__*).
+ExecStart=/opt/vagent/current/.venv/bin/uvicorn vagent.main:create_app --factory \
+    --host 0.0.0.0 --port 8000 --no-proxy-headers --no-server-header \
+    --timeout-graceful-shutdown 20
+# Open SSE turns get up to 20 s to finish before uvicorn stops; systemd waits a bit longer.
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=2
+
+StateDirectory=vagent
+StateDirectoryMode=0750
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
