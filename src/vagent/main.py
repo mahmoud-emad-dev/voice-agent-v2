@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from vagent import __version__
+from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.application.ports import TextModelPort
@@ -78,6 +79,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.run_id = configure_logging(settings)
     app.state.settings = settings
     app.state.loaded = []
+    app.state.limits = TurnLimits(settings.limits)
     if settings.http.cors_origins:
         app.add_middleware(
             CORSMiddleware,
@@ -86,6 +88,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             allow_headers=["Content-Type", "X-Request-ID"],
             expose_headers=["X-Request-ID"],
         )
+    app.add_middleware(BodyLimitMiddleware, max_bytes=settings.limits.max_body_bytes)
     app.add_middleware(RequestLoggingMiddleware)
     app.include_router(router)
     widget_dir = settings.http.widget_dir

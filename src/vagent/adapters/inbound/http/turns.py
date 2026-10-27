@@ -16,6 +16,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Path, Request, status
 from fastapi.responses import StreamingResponse
 
+from vagent.adapters.inbound.http.limits import limit_turn
 from vagent.application.ports import ModelError, UnknownSession
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
 from vagent.domain.cart import CartConfirmResult
@@ -44,12 +45,14 @@ _MODEL_ERRORS = {
     responses={
         404: {"description": "unknown site, or unknown or expired session"},
         409: {"description": "a turn for this session is still running"},
+        429: {"description": "a rate limit or the daily turn cap; see Retry-After"},
         502: {},
         503: {},
         504: {},
     },
 )
 async def create_turn(body: TurnRequest, request: Request) -> TurnResult:
+    limit_turn(request, body.site_id)
     service: TurnService = request.app.state.turn_service
     try:
         return await service.handle(body)
@@ -111,8 +114,14 @@ async def confirm_cart(
 _RETRYABLE = {"session_busy", "model_timeout", "model_rate_limited", "model_error"}
 
 
-@router.post("/turns/stream", response_class=StreamingResponse)
+@router.post(
+    "/turns/stream",
+    response_class=StreamingResponse,
+    responses={429: {"description": "a rate limit or the daily turn cap; see Retry-After"}},
+)
 async def stream_turn(body: TurnRequest, request: Request) -> StreamingResponse:
+    # Limits answer before the stream starts, so the client sees a plain 429.
+    limit_turn(request, body.site_id)
     service: TurnService = request.app.state.turn_service
     queue: asyncio.Queue[TurnEvent | None] = asyncio.Queue()
 
