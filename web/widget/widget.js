@@ -18,7 +18,9 @@ const TEXT = {
   en: {
     title: "Shopping assistant", open: "Chat with the assistant", close: "Close", send: "Send",
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
-    retry: "Try again", failed: "Something went wrong.", offline: "You are offline.", openProduct: "Open",
+    retry: "Try again", failed: "Something went wrong.",
+    limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
+               demo_resting: "The demo is resting for today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
     outOfStock: "Out of stock",
     add: "Add to cart", notNow: "Not now", adding: "Adding…",
     offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
@@ -30,7 +32,9 @@ const TEXT = {
   ar: {
     title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
-    retry: "حاول مرة أخرى", failed: "حدث خطأ.", offline: "أنت غير متصل.", openProduct: "افتح",
+    retry: "حاول مرة أخرى", failed: "حدث خطأ.",
+    limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
+               demo_resting: "العرض التجريبي في استراحة اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
     outOfStock: "غير متوفر",
     add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
     offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
@@ -219,7 +223,7 @@ class AgentWidget extends HTMLElement {
     if (failure || !replyText) {
       this.lastPage = null; // the server may not have the page: send it again next time
       reply.remove();
-      this.addError(text, failure?.retryable !== false);
+      this.addError(text, failure?.retryable !== false, this.t.limited[failure?.code]);
     } else {
       this.saveLog("assistant", replyText);
       this.setStatus(this.t.ready);
@@ -355,8 +359,8 @@ class AgentWidget extends HTMLElement {
     });
   }
 
-  addError(text, retryable) {
-    const item = this.addBubble("error", this.t.failed, false);
+  addError(text, retryable, message = this.t.failed) {
+    const item = this.addBubble("error", message, false);
     if (retryable) {
       const button = document.createElement("button");
       button.type = "button";
@@ -364,7 +368,7 @@ class AgentWidget extends HTMLElement {
       button.addEventListener("click", () => { item.remove(); this.submit(text); });
       item.append(" ", button);
     }
-    this.setStatus(this.t.failed, "error");
+    this.setStatus(message, "error");
   }
 
   setStatus(text, state = "idle") {

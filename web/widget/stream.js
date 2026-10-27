@@ -18,6 +18,12 @@ export class AgentApi {
       body: JSON.stringify(body),
       signal,
     });
+    if (response.status === 429) {
+      // A rate limit (wait and retry) or the demo's daily cap (no retry today).
+      const detail = (await response.json().catch(() => ({}))).detail || {};
+      onEvent({ type: "error", code: detail.code || "rate_limited", retryable: detail.code !== "demo_resting" });
+      return;
+    }
     if (!response.ok || !response.body) {
       onEvent({ type: "error", code: response.status === 422 ? "invalid_request" : "http_error", retryable: response.status >= 500 });
       return;
