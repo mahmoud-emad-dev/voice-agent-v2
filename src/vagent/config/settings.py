@@ -57,6 +57,15 @@ class ObservabilitySettings(BaseModel):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
     turn_ledger_path: Path = Path("benchmarks/turns.jsonl")
+    # OTLP/HTTP base URL of a tracing backend (spans go to <url>/v1/traces as protobuf).
+    # Empty: no export; the turn ledger is written either way.
+    otlp_endpoint: str = ""
+    # Sent as the Authorization header when the backend needs one.
+    otlp_authorization: SecretStr | None = None
+    otlp_queue_size: int = Field(default=1000, gt=0)
+    # Visitor-derived content in spans (a tool call's arguments). Off until the retention
+    # and privacy terms of the deployment allow it.
+    trace_visitor_content: bool = False
 
 
 class ModelSettings(BaseModel):

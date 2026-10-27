@@ -4,7 +4,7 @@ Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-lev
 `app`) lets every test and process build an isolated app from its own Settings.
 """
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import structlog
@@ -16,6 +16,7 @@ from vagent import __version__
 from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
+from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.application.ports import TextModelPort
 from vagent.bootstrap import (
     build_model,
@@ -27,6 +28,7 @@ from vagent.bootstrap import (
 )
 from vagent.config import Settings
 from vagent.observability.logging import configure_logging
+from vagent.observability.measurement import TurnRecord, append_record
 
 logger = structlog.stdlib.get_logger("vagent")
 
@@ -50,9 +52,11 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         loaded.append("catalogs")
         retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
         loaded.append("retrieval")
+        exporter = app.state.trace_exporter = _trace_exporter(settings)
         app.state.turn_service = build_turn_service(
             settings,
             text_model,
+            record=_recorder(settings, exporter),
             summary_model=summary_model,
             sites=sites,
             catalogs=catalogs,
@@ -68,6 +72,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             loaded.clear()
             await app.state.turn_service.aclose()
             await retrieval.aclose()
+            if exporter:
+                await exporter.aclose()
             await text_model.aclose()
             if summary_model:
                 await summary_model.aclose()
@@ -100,3 +106,31 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         # Last: a mount at / matches every path, so the API and widget routes come first.
         app.mount("/", StaticFiles(directory=site_dir, html=True), name="site")
     return app
+
+
+def _trace_exporter(settings: Settings) -> TraceExporter | None:
+    obs = settings.observability
+    if not obs.otlp_endpoint:
+        return None
+    exporter = TraceExporter(
+        obs.otlp_endpoint,
+        service=settings.runtime.service_name,
+        environment=settings.runtime.environment,
+        authorization=obs.otlp_authorization.get_secret_value() if obs.otlp_authorization else None,
+        content=obs.trace_visitor_content,
+        queue_size=obs.otlp_queue_size,
+    )
+    exporter.start()
+    return exporter
+
+
+def _recorder(settings: Settings, exporter: TraceExporter | None) -> Callable[[TurnRecord], None]:
+    """Each turn record goes to the ledger, then (when configured) to the trace exporter."""
+    ledger = settings.observability.turn_ledger_path
+
+    def record(turn: TurnRecord) -> None:
+        append_record(ledger, turn)
+        if exporter:
+            exporter.submit(turn)
+
+    return record
