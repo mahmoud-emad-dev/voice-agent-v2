@@ -63,7 +63,7 @@ ln -sfn /opt/vagent/releases/<commit> /opt/vagent/current && systemctl restart v
 curl -fsS localhost:8000/health/ready              # 503 names what is still loading
 ```
 
-Run one worker (`WEB_CONCURRENCY=1`): sessions and carts live in process memory. `VAGENT_HTTP__SITE_DIR` serves a static host page (such as a demo store) at `/` on the same origin as the API and widget. The `Dockerfile` builds the same service as a container image.
+Run one worker (`WEB_CONCURRENCY=1`): sessions and carts live in process memory. uvicorn takes its address from `UVICORN_HOST` and `UVICORN_PORT`. Turns are limited per client IP, per site and per day (`VAGENT_LIMITS__*`; over a limit: 429 with `Retry-After`, and the widget says so); behind a proxy, the client IP comes from its header only when the request arrives from one of `VAGENT_HTTP__TRUSTED_PROXIES`. `VAGENT_HTTP__SITE_DIR` serves a static host page (such as a demo store) at `/` on the same origin as the API and widget. The `Dockerfile` builds the same service as a container image.
 
 ## Evaluation
 The golden cases in `evals/text/` run through the service with the configured model ([Promptfoo](https://www.promptfoo.dev/), Node 22+):

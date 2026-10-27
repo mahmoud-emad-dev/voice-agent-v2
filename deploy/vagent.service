@@ -15,12 +15,12 @@ User=vagent
 Group=vagent
 WorkingDirectory=/opt/vagent/current
 EnvironmentFile=/etc/vagent/vagent.env
-# Host and port belong to uvicorn (one source of truth). Workers come from WEB_CONCURRENCY
-# (keep 1: sessions and carts live in process memory). Proxy headers are off here: the app
-# trusts the client-IP header only from the configured proxy addresses (VAGENT_HTTP__*).
+# Host and port belong to uvicorn (one source of truth): UVICORN_HOST and UVICORN_PORT in
+# the settings file. Workers come from WEB_CONCURRENCY (keep 1: sessions and carts live in
+# process memory). uvicorn's proxy headers are off: the app itself believes the client-IP
+# header only from the configured proxy addresses (VAGENT_HTTP__TRUSTED_PROXIES).
 ExecStart=/opt/vagent/current/.venv/bin/uvicorn vagent.main:create_app --factory \
-    --host 0.0.0.0 --port 8000 --no-proxy-headers --no-server-header \
-    --timeout-graceful-shutdown 20
+    --no-proxy-headers --no-server-header --timeout-graceful-shutdown 20
 # Open SSE turns get up to 20 s to finish before uvicorn stops; systemd waits a bit longer.
 TimeoutStopSec=30
 Restart=on-failure

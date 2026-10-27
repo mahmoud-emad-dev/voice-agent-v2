@@ -25,11 +25,12 @@ COPY web/widget ./web/widget
 ENV PATH=/app/.venv/bin:$PATH \
     VAGENT_OBSERVABILITY__TURN_LEDGER_PATH=/var/lib/vagent/turns.jsonl \
     VAGENT_OBSERVABILITY__RESOURCE_LEDGER_PATH=/var/lib/vagent/resources.jsonl \
-    VAGENT_RETRIEVAL__VECTOR_DIR=/var/lib/vagent/vectors
+    VAGENT_RETRIEVAL__VECTOR_DIR=/var/lib/vagent/vectors \
+    UVICORN_HOST=0.0.0.0 UVICORN_PORT=8000
 USER vagent
 VOLUME /var/lib/vagent
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=120s --retries=3 \
     CMD ["python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health/ready', timeout=2)"]
-CMD ["uvicorn", "vagent.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", \
+CMD ["uvicorn", "vagent.main:create_app", "--factory", \
      "--no-proxy-headers", "--no-server-header", "--timeout-graceful-shutdown", "20"]
