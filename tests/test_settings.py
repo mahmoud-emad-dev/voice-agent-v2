@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from vagent.config import Settings
+from vagent.config import ModelSettings, Settings
 
 
 def test_nested_environment_variables_load_typed_values(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -21,6 +21,31 @@ def test_nested_environment_variables_load_typed_values(monkeypatch: pytest.Monk
     assert settings.observability.resource_ledger_path == Path("/data/ledger.jsonl")
     assert settings.model.protocol == "openai_chat"
     assert "secret-value" not in repr(settings)
+
+
+def test_the_deployment_example_parses_once_its_blanks_are_filled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Every VAGENT_ name in deploy/vagent.env.example must be a real setting, and its sample
+    # values (proxy list, limits) must parse; the operator fills the blank ones.
+    example = Path(__file__).parents[1] / "deploy" / "vagent.env.example"
+    defaults = Settings(_env_file=None)
+    for line in example.read_text(encoding="utf-8").splitlines():
+        name, _, value = line.partition("=")
+        if not name.startswith("VAGENT_"):
+            continue
+        group, field = name.removeprefix("VAGENT_").lower().split("__")
+        # summary_model is unset by default; its fields are ModelSettings'.
+        kind = ModelSettings if group == "summary_model" else type(getattr(defaults, group))
+        assert field in kind.model_fields, name
+        if value:
+            monkeypatch.setenv(name, value)
+    monkeypatch.setenv("VAGENT_HTTP__TRUSTED_PROXIES", '["10.0.0.1", "fd00::/8"]')
+
+    settings = Settings(_env_file=None)
+
+    assert [str(net) for net in settings.http.trusted_proxies] == ["10.0.0.1/32", "fd00::/8"]
+    assert settings.limits.daily_turn_cap == 500
 
 
 @pytest.mark.parametrize(

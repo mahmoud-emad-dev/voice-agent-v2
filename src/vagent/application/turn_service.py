@@ -86,6 +86,7 @@ from vagent.observability.measurement import (
     SummaryRecord,
     ToolCallRecord,
     TurnRecord,
+    TurnText,
     UIAckRecord,
     UICommandRecord,
 )
@@ -311,6 +312,7 @@ class TurnService:
             stored_messages=stored_messages,
             recent_messages=len(context.messages) - 1,
             message_chars=len(request.message),
+            text=TurnText(message=request.message),
             summary=SummaryRecord(**asdict(summary)) if summary else None,
             **_context_fields(context),
             **_page_fields(page_source, rendered),
@@ -663,6 +665,7 @@ def _completed(
             "connect_ms": response.timing.connect_ms,
             "turn_ms": turn_ms,
             "reply_chars": len(response.text),
+            "text": record.text and record.text.model_copy(update={"reply": response.text}),
             "model_calls": response.model_calls,
         }
     )

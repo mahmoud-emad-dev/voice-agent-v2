@@ -12,6 +12,10 @@ things through that API, and draws its own highlight around elements the page lo
 The agent's origin must list the site's origin in `VAGENT_HTTP__CORS_ORIGINS`, because
 module scripts and the API calls are cross-origin.
 
+On load the widget reads `GET /api/v1/widget/config`. When the deployment keeps visitor
+text (`visitor_text_days` set), it shows a one-line notice with the period before the
+first message.
+
 ## `window.AgentHost` (version 1)
 
 | member | what the widget expects |

@@ -1,8 +1,14 @@
+import asyncio
 from pathlib import Path
+from typing import Any
 
+import httpx2
+import pytest
 from fastapi.testclient import TestClient
 
+from vagent.adapters.inbound.http.health import STARTUP_PARTS
 from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.bootstrap import build_retrieval
 from vagent.config import Settings
 from vagent.main import create_app
 
@@ -21,9 +27,49 @@ def test_readiness_follows_the_lifespan() -> None:
     with client:
         response = client.get("/health/ready")
         assert response.status_code == 200
-        assert response.json() == {"status": "ready"}
+        assert response.json() == {"status": "ready", "missing": []}
 
-    assert client.get("/health/ready").json() == {"status": "not_ready"}
+    assert client.get("/health/ready").json()["status"] == "not_ready"
+
+
+def test_readiness_names_the_part_startup_still_waits_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A cold dense index takes minutes to embed; until it is built the app must say so.
+    app = create_app(make_settings(), FakeTextModel())
+    building, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_build(*args: Any) -> Any:
+        building.set()
+        await release.wait()
+        return await build_retrieval(*args)
+
+    monkeypatch.setattr("vagent.main.build_retrieval", slow_build)
+
+    async def run() -> tuple[httpx2.Response, httpx2.Response]:
+        # The transport sends requests only; the lifespan is entered by hand so the test can
+        # look at readiness while startup is still inside the index build.
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(transport=transport, base_url="http://app") as client:
+            startup = asyncio.create_task(_enter(app))
+            await building.wait()
+            during = await client.get("/health/ready")
+            release.set()
+            context = await startup
+            after = await client.get("/health/ready")
+            await context.__aexit__(None, None, None)
+            return during, after
+
+    during, after = asyncio.run(run())
+    assert during.status_code == 503
+    assert during.json() == {"status": "not_ready", "missing": ["retrieval", "turns"]}
+    assert after.status_code == 200
+
+
+async def _enter(app: Any) -> Any:
+    context = app.router.lifespan_context(app)
+    await context.__aenter__()
+    return context
 
 
 def test_each_app_has_its_own_settings_and_state() -> None:
@@ -31,8 +77,8 @@ def test_each_app_has_its_own_settings_and_state() -> None:
     second = create_app(Settings(_env_file=None, runtime={"service_name": "other"}))
 
     with TestClient(first):
-        assert first.state.ready is True
-        assert second.state.ready is False
+        assert first.state.loaded == list(STARTUP_PARTS)
+        assert second.state.loaded == []
 
     assert second.state.settings.runtime.service_name == "other"
     assert first.state.settings is not second.state.settings
@@ -51,3 +97,37 @@ def test_the_widget_is_served_for_host_pages(tmp_path: Path) -> None:
     # Module scripts load cross-origin, so the allowed shop origin must get CORS headers.
     assert response.status_code == 200 and "javascript" in response.headers["content-type"]
     assert response.headers["access-control-allow-origin"] == "https://shop.example"
+
+
+def test_the_host_page_is_served_at_the_root_behind_the_api(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "index.html").write_text("<h1>store</h1>", encoding="utf-8")
+    settings = Settings(_env_file=None, http={"site_dir": site})
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        page = client.get("/")
+        health = client.get("/health/ready")
+
+    assert page.status_code == 200 and "store" in page.text
+    # The mount at / must not shadow the service's own routes.
+    assert health.json()["status"] == "ready"
+
+
+def test_a_configured_host_page_folder_that_is_missing_stops_startup(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="site_dir"):
+        create_app(Settings(_env_file=None, http={"site_dir": tmp_path / "absent"}))
+
+
+def test_no_host_page_is_served_unless_configured() -> None:
+    with TestClient(create_app(make_settings(), FakeTextModel())) as client:
+        assert client.get("/").status_code == 404
+
+
+def test_the_widget_config_names_the_days_visitor_text_is_kept() -> None:
+    def config(**observability: Any) -> Any:
+        settings = Settings(_env_file=None, observability=observability)
+        with TestClient(create_app(settings, FakeTextModel())) as client:
+            return client.get("/api/v1/widget/config").json()
+
+    assert config() == {"visitor_text_days": None}
+    assert config(trace_visitor_content=True, retention_days=14) == {"visitor_text_days": 14}

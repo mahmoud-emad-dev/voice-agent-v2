@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily turn-ledger retention for Voice Agent V2
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=15min
+# Runs after boot if the server was off at the planned time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

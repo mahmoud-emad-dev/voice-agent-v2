@@ -196,8 +196,10 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).
-- Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (startup finished; the app accepts traffic). P0 has no external dependencies, so readiness probes nothing outside the process.
+- Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). Readiness probes nothing outside the process.
 - Product APIs live under `/api/v1/...`. Cross-origin browser calls are allowed only from the origins in `VAGENT_HTTP__CORS_ORIGINS`.
+- Edge limits (P5) guard every turn before any model call: token buckets per client IP and per site, a daily cap on all turns (UTC day), and a request body limit; over a limit the answer is 429 with `Retry-After` (413 for a body). The client IP is the direct peer unless that peer is one of `VAGENT_HTTP__TRUSTED_PROXIES`; only then is the proxy's header believed. Limits live in process memory, like sessions.
+- An optional static folder (`VAGENT_HTTP__SITE_DIR`, e.g. a demo store) is mounted at `/` after every route, so the host page, widget and API share one origin.
 
 ## Runtime and configuration
 - `create_app(settings)` builds an isolated app; there is no module-level `app` and no module-level client. Run it with `uvicorn vagent.main:create_app --factory`.
@@ -212,3 +214,8 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 - Every HTTP request gets a request id (a safe incoming `X-Request-ID` is kept), returned in the response header. If the app fails before responding, the middleware answers 500 with the same header and logs the error once.
 - P0 measures the runtime (startup, memory, CPU) into an append-only JSONL ledger. From P1 every turn appends a `TurnRecord` to the turn ledger. Schema 2 (P2): ids (turn, request, session, site), prompt version, prompt hash (core, site template, overlay), overlay version, context policy, model profile, each context section (source, trust, stability, offered and sent tokens, trimmed and why), estimated tokens by stability, the estimate method, stored and recent message counts, any summary attempt (folded messages, tokens before and after, usage, cost, time, error), reported tokens, cost at list price, time to first token, generation and total time, outcome and error kind. No message text.
 - Turn logs carry `turn_id` and `session_id` through `structlog.contextvars`, next to the request id.
+- From P5 each turn record can also go to a tracing backend as OpenTelemetry spans (turn, model, one per tool call; OpenInference kinds) over OTLP/HTTP protobuf: mapping in `observability/otel.py`, sending in `adapters/outbound/otlp.py` from a bounded queue that drops and counts instead of waiting. Off without `VAGENT_OBSERVABILITY__OTLP_ENDPOINT`; visitor content (message, reply, tool arguments) only with `TRACE_VISITOR_CONTENT`: the record carries the text in memory, never in its ledger line. The ledger stays the evaluation source.
+- Retention: `vagent-prune` deletes turn records older than `RETENTION_DAYS` (default 30; a daily systemd timer on a server). While visitor text is kept, `GET /api/v1/widget/config` says for how long and the widget shows a one-line notice before the first message.
+
+## Running on a server (P5)
+One release is one commit, exported into its own folder and installed from `uv.lock` (`deploy/install.sh`: no dev tools, uv-managed Python, a plain non-editable install). A non-root, sandboxed systemd service runs it with one uvicorn worker (sessions, carts and limits are per process); it may write only to its state folder (ledgers, vector cache). Deploy = switch the `current` link and restart; roll back = point it back. TLS ends at the tunnel or proxy in front. The `Dockerfile` builds the same service for container hosts.

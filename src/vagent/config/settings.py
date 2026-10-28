@@ -11,7 +11,7 @@ one source of truth for where the server listens.
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic import BaseModel, Field, IPvAnyNetwork, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production"]
@@ -30,12 +30,46 @@ class HttpSettings(BaseModel):
     # The embeddable widget's files, served at /widget/ when the folder exists (sites load
     # <api>/widget/widget.js). None: not served by this process.
     widget_dir: Path | None = Path("web/widget")
+    # A static host page (e.g. the demo store) served at / on the same origin as the API.
+    # None: nothing is served at /. A configured folder that does not exist stops startup.
+    site_dir: Path | None = None
+    # Peers whose client-IP header is believed (the tunnel or edge proxy in front, as
+    # addresses or networks). Empty: the client IP is always the direct peer.
+    trusted_proxies: list[IPvAnyNetwork] = []
+    # The header such a proxy sets; for a list (X-Forwarded-For) the last entry is used.
+    client_ip_header: str = Field(default="CF-Connecting-IP", min_length=1)
+
+
+class LimitSettings(BaseModel):
+    """Edge limits on turns (adapters/inbound/http/limits.py). Each turn may cost a model
+    call on a shared quota; over a limit the caller gets 429 with Retry-After."""
+
+    turns_per_minute_per_ip: int = Field(default=10, gt=0)
+    turns_per_minute_per_site: int = Field(default=30, gt=0)
+    # Turns of all visitors per UTC day; past it the widget says the demo is resting.
+    # 0: no daily cap.
+    daily_turn_cap: int = Field(default=500, ge=0)
+    # Largest request body; a turn with a full page state is a few kilobytes.
+    max_body_bytes: int = Field(default=65536, gt=0)
 
 
 class ObservabilitySettings(BaseModel):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
     turn_ledger_path: Path = Path("benchmarks/turns.jsonl")
+    # OTLP/HTTP base URL of a tracing backend (spans go to <url>/v1/traces as protobuf).
+    # Empty: no export; the turn ledger is written either way.
+    otlp_endpoint: str = ""
+    # Sent as the Authorization header when the backend needs one.
+    otlp_authorization: SecretStr | None = None
+    otlp_queue_size: int = Field(default=1000, gt=0)
+    # Visitor content in spans: the message, the reply and tool arguments. Off unless the
+    # deployment keeps it for a stated time and tells the visitor (the widget shows a notice
+    # while it is on).
+    trace_visitor_content: bool = False
+    # Turn-ledger records older than this are deleted by `vagent-prune` (a daily timer on a
+    # server). The tracing backend keeps spans for the same time (its own setting).
+    retention_days: int = Field(default=30, ge=1)
 
 
 class ModelSettings(BaseModel):
@@ -162,6 +196,7 @@ class Settings(BaseSettings):
 
     runtime: RuntimeSettings = RuntimeSettings()
     http: HttpSettings = HttpSettings()
+    limits: LimitSettings = LimitSettings()
     observability: ObservabilitySettings = ObservabilitySettings()
     model: ModelSettings = ModelSettings()
     turns: TurnSettings = TurnSettings()

@@ -1,0 +1,27 @@
+# Deletes turn-ledger records older than VAGENT_OBSERVABILITY__RETENTION_DAYS (default 30).
+# Started daily by vagent-prune.timer; same user, settings and state folder as vagent.service.
+[Unit]
+Description=Voice Agent V2: delete turn records past the retention period
+
+[Service]
+Type=oneshot
+User=vagent
+Group=vagent
+WorkingDirectory=/opt/vagent/current
+EnvironmentFile=/etc/vagent/vagent.env
+ExecStart=/opt/vagent/current/.venv/bin/vagent-prune
+
+StateDirectory=vagent
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
