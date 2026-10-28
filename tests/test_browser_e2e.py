@@ -33,13 +33,19 @@ ARTIFACTS = os.environ.get("VAGENT_E2E_ARTIFACTS")
 
 @contextmanager
 def shop(
-    scripts: list[list[Step]], tmp_path: Path, limits: dict[str, int] | None = None
+    scripts: list[list[Step]],
+    tmp_path: Path,
+    limits: dict[str, int] | None = None,
+    visitor_text: bool = False,
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open."""
     model = FakeTextModel(scripts=scripts)
     settings = Settings(
         _env_file=None,
-        observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
+        observability={
+            "turn_ledger_path": tmp_path / "turns.jsonl",
+            "trace_visitor_content": visitor_text,
+        },
         model={"tools": True},
         http={"widget_dir": ROOT / "web" / "widget"},
         limits=limits or {},
@@ -180,6 +186,18 @@ def test_at_the_daily_cap_the_widget_says_the_demo_is_resting(tmp_path: Path) ->
         assert "resting" in error.inner_text()
         assert error.locator("button").count() == 0  # no retry offered today
         assert len(model.calls) == 1
+
+
+def test_the_visitor_is_told_before_writing_only_when_their_text_is_kept(tmp_path: Path) -> None:
+    with shop([], tmp_path, visitor_text=True) as (page, _):
+        notice = page.locator("agent-widget .notice")
+        playwright.expect(notice).to_be_visible()
+        playwright.expect(notice).to_contain_text("30")
+    with shop([], tmp_path) as (page, _):
+        assert page.evaluate("fetch('/api/v1/widget/config').then(r => r.json())") == {
+            "visitor_text_days": None
+        }
+        playwright.expect(page.locator("agent-widget .notice")).to_be_hidden()
 
 
 def test_the_panel_moves_off_a_highlighted_card_it_would_cover(tmp_path: Path) -> None:

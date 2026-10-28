@@ -121,3 +121,13 @@ def test_a_configured_host_page_folder_that_is_missing_stops_startup(tmp_path: P
 def test_no_host_page_is_served_unless_configured() -> None:
     with TestClient(create_app(make_settings(), FakeTextModel())) as client:
         assert client.get("/").status_code == 404
+
+
+def test_the_widget_config_names_the_days_visitor_text_is_kept() -> None:
+    def config(**observability: Any) -> Any:
+        settings = Settings(_env_file=None, observability=observability)
+        with TestClient(create_app(settings, FakeTextModel())) as client:
+            return client.get("/api/v1/widget/config").json()
+
+    assert config() == {"visitor_text_days": None}
+    assert config(trace_visitor_content=True, retention_days=14) == {"visitor_text_days": 14}

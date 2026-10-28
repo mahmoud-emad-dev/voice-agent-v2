@@ -45,6 +45,9 @@
 header { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-block-end: 1px solid var(--va-surface); }
 header > div { flex: 1; min-width: 0; }
 h2 { margin: 0; font-size: 15px; }
+.notice { margin: 0; padding: 6px 14px; font-size: 11px; line-height: 1.4; color: var(--va-muted);
+  background: var(--va-surface); }
+.notice[hidden] { display: none; }
 .status { margin: 2px 0 0; font-size: 12px; color: var(--va-muted); }
 :host([data-state="error"]) .status { color: var(--va-danger); }
 .close { border: 0; background: none; font-size: 22px; cursor: pointer; color: var(--va-muted); }

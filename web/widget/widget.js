@@ -19,6 +19,7 @@ const TEXT = {
     title: "Shopping assistant", open: "Chat with the assistant", close: "Close", send: "Send",
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
     retry: "Try again", failed: "Something went wrong.",
+    notice: (days) => `Demo: messages are logged for ${days} days to improve the agent; please don't share personal data.`,
     limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
                demo_resting: "The demo is resting for today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
     outOfStock: "Out of stock",
@@ -33,6 +34,7 @@ const TEXT = {
     title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
     retry: "حاول مرة أخرى", failed: "حدث خطأ.",
+    notice: (days) => `عرض تجريبي: تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
     limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
                demo_resting: "العرض التجريبي في استراحة اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
     outOfStock: "غير متوفر",
@@ -57,7 +59,12 @@ class AgentWidget extends HTMLElement {
     this.recent = [];
     this.turnId = null;
     this.busy = false;
+    this.noticeDays = null; // set when this deployment keeps visitor text
     this.render();
+    this.api.config().then((config) => {
+      this.noticeDays = config.visitor_text_days ?? null;
+      this.applyLanguage();
+    });
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
   }
@@ -74,12 +81,13 @@ class AgentWidget extends HTMLElement {
       <section class="panel" role="dialog" hidden>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <button class="close" type="button">×</button></header>
+        <p class="notice" hidden></p>
         <ol class="log"></ol>
         <form><textarea rows="1" maxlength="2000"></textarea><button class="send" type="submit">➤</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
-                input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send") };
+                notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send") };
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
@@ -115,6 +123,8 @@ class AgentWidget extends HTMLElement {
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.input.placeholder = this.t.placeholder;
     this.ui.panel.setAttribute("aria-label", this.t.title);
+    this.ui.notice.hidden = this.noticeDays === null;
+    this.ui.notice.textContent = this.noticeDays === null ? "" : this.t.notice(this.noticeDays);
     if (!this.busy) this.setStatus(this.t.ready);
   }
 

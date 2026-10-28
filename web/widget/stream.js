@@ -7,6 +7,16 @@ export class AgentApi {
     this.siteId = siteId;
   }
 
+  /** This deployment's widget settings; empty when they cannot be read. */
+  async config() {
+    try {
+      const response = await fetch(`${this.base}/api/v1/widget/config`);
+      return response.ok ? await response.json() : {};
+    } catch {
+      return {};
+    }
+  }
+
   /** Run one turn; `onEvent({type, ...})` gets every event. Resolves when the stream ends. */
   async turn({ sessionId, message, page }, onEvent, signal) {
     const body = { site_id: this.siteId, message };
