@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx2
+import pytest
 from fastapi.testclient import TestClient
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
@@ -78,6 +79,26 @@ def test_visitor_derived_content_is_left_out_unless_allowed(tmp_path: Path) -> N
     record = tool_turn_record(tmp_path)
     assert "input.value" not in attrs(turn_spans(record)[2])
     assert "gaming laptop" in attrs(turn_spans(record, content=True)[2])["input.value"]
+
+
+def test_visitor_text_reaches_spans_only_when_allowed_and_never_the_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    submitted: list[TurnRecord] = []
+    monkeypatch.setattr(TraceExporter, "submit", lambda _, record: submitted.append(record))
+    ledger = tmp_path / "turns.jsonl"
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": ledger, "otlp_endpoint": "http://127.0.0.1:9"},
+    )
+    with TestClient(create_app(settings, FakeTextModel(scripts=[["Sure."]]))) as client:
+        message = {"site_id": "demo-electronics", "message": "my secret wish"}
+        assert client.post("/api/v1/turns", json=message).status_code == 200
+    assert "secret wish" not in ledger.read_text(encoding="utf-8")
+    turn = turn_spans(submitted[0], content=True)[0]
+    assert attrs(turn)["input.value"] == "my secret wish"
+    assert attrs(turn)["output.value"] == "Sure."
+    assert "input.value" not in attrs(turn_spans(submitted[0])[0])
 
 
 def test_a_failed_turn_is_an_error_span(tmp_path: Path) -> None:

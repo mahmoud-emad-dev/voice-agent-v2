@@ -9,8 +9,9 @@ Timing comes from the record: the model call starts at `record.at`, the turn end
 model call does, and tool calls follow the model's tool decision in call order. Tool
 offsets are derived from durations, so the spans say `vagent.timing = derived`.
 
-The record holds no message text. Visitor-derived content (a tool call's validated
-arguments) is added only when `content` is on.
+Visitor content is added only when `content` is on: the visitor's message and the reply
+on the turn span (the record carries them in memory; the ledger never holds them) and each
+tool call's validated arguments on its span.
 """
 
 import json
@@ -58,6 +59,7 @@ def turn_spans(record: TurnRecord, *, content: bool = False) -> list[Span]:
     turn_end = _ns(record.at, model_ms)
     turn_start = turn_end - int((record.turn_ms or model_ms) * 1e6)
     error = record.outcome == "error"
+    text = record.text if content else None
     status = Status(
         code=Status.STATUS_CODE_ERROR if error else Status.STATUS_CODE_OK,
         message=record.error_kind or "",
@@ -88,6 +90,8 @@ def turn_spans(record: TurnRecord, *, content: bool = False) -> list[Span]:
                     "vagent.page_source": record.page_source,
                     "vagent.tool_rounds": record.tool_rounds,
                     "vagent.cost_usd": record.cost_usd,
+                    "input.value": text.message if text else None,
+                    "output.value": text.reply if text else None,
                 }
             ),
         ),

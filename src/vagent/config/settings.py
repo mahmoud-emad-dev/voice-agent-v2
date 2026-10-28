@@ -63,8 +63,9 @@ class ObservabilitySettings(BaseModel):
     # Sent as the Authorization header when the backend needs one.
     otlp_authorization: SecretStr | None = None
     otlp_queue_size: int = Field(default=1000, gt=0)
-    # Visitor-derived content in spans (a tool call's arguments). Off until the retention
-    # and privacy terms of the deployment allow it.
+    # Visitor content in spans: the message, the reply and tool arguments. Off unless the
+    # deployment keeps it for a stated time and tells the visitor (the widget shows a notice
+    # while it is on).
     trace_visitor_content: bool = False
 
 

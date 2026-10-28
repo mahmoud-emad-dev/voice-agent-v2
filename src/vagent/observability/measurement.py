@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.domain.turns import UIAck, Usage
 
@@ -110,6 +110,19 @@ class UICommandRecord(BaseModel):
     source: str = "event"
 
 
+class TurnText(BaseModel):
+    """What the visitor wrote and what the agent answered.
+
+    It travels with a TurnRecord in memory only (the field is excluded from the ledger
+    line), so a tracing backend can show it where the deployment's privacy terms allow.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    message: str
+    reply: str | None = None
+
+
 class TurnRecord(BaseModel):
     """One line per text turn, successful or not. Counts, ids and timings only: no message text.
 
@@ -193,6 +206,8 @@ class TurnRecord(BaseModel):
     connect_ms: float | None = None
     turn_ms: float | None = None
     reply_chars: int | None = None
+    # Never serialized: the ledger keeps counts and ids, not visitor text.
+    text: TurnText | None = Field(default=None, exclude=True)
 
 
 class UIAckRecord(BaseModel):
