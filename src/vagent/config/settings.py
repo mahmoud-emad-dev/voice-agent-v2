@@ -67,6 +67,9 @@ class ObservabilitySettings(BaseModel):
     # deployment keeps it for a stated time and tells the visitor (the widget shows a notice
     # while it is on).
     trace_visitor_content: bool = False
+    # Turn-ledger records older than this are deleted by `vagent-prune` (a daily timer on a
+    # server). The tracing backend keeps spans for the same time (its own setting).
+    retention_days: int = Field(default=30, ge=1)
 
 
 class ModelSettings(BaseModel):

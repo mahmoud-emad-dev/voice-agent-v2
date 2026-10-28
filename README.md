@@ -54,7 +54,7 @@ python -m http.server 8080   # then open http://localhost:8080/web/test-host/?ap
 A site embeds the widget with one module script and implements a small page API (`docs/HOST-CONTRACT.md`). Browser flows run with `uv run pytest tests/test_browser_e2e.py` and need an installed Google Chrome.
 
 ## Run on a server
-`deploy/` holds a generic release: a systemd unit template (`vagent.service`, non-root, sandboxed, writes only to its state folder), the settings it needs (`vagent.env.example`, names only) and `install.sh`. A release is one commit, exported and installed in its own folder; switching the `current` link and restarting the service deploys it, pointing the link back rolls it back:
+`deploy/` holds a generic release: a systemd unit template (`vagent.service`, non-root, sandboxed, writes only to its state folder), a daily timer that deletes turn records past the retention period (`vagent-prune.timer`, `VAGENT_OBSERVABILITY__RETENTION_DAYS`, default 30), the settings it needs (`vagent.env.example`, names only) and `install.sh`. A release is one commit, exported and installed in its own folder; switching the `current` link and restarting the service deploys it, pointing the link back rolls it back:
 
 ```bash
 git archive <commit> | tar -x -C /opt/vagent/releases/<commit>

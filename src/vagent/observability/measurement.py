@@ -5,6 +5,7 @@ different commits can be compared later. `schema_version` and `kind` let later r
 types (turn traces, token and cost records) share the same file style.
 """
 
+import fcntl
 import os
 from dataclasses import dataclass
 from datetime import datetime
@@ -246,6 +247,8 @@ class CartEffectRecord(BaseModel):
 def append_record(path: Path, record: BaseModel) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as ledger:
+        # Shared with the retention prune, which rewrites the file under the same lock.
+        fcntl.flock(ledger, fcntl.LOCK_EX)
         ledger.write(record.model_dump_json() + "\n")
 
 
