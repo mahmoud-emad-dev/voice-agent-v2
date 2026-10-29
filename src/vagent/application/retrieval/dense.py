@@ -41,13 +41,15 @@ class IndexBuild:
     calls: int = 0  # embedding requests sent, retries included
 
 
-@dataclass(frozen=True)
+@dataclass
 class BuildPacing:
-    """How a startup build treats a rate-limited embedding API.
+    """How startup builds treat a rate-limited embedding API. One instance is shared by every
+    build of a startup (products, policies, each site): the provider's quota is per key and
+    model, not per index.
 
     Batches start no faster than `texts_per_minute` (free tiers count every text of a batch
     as one request). A rate limit or timeout is retried after the provider's own delay (or
-    `retry_wait_s`) while the build's total wait stays within `retry_budget_s`; past it the
+    `retry_wait_s`) while a build's total wait stays within `retry_budget_s`; past it the
     build fails. Clock and sleep are injectable so tests run on a fake clock.
     """
 
@@ -57,6 +59,7 @@ class BuildPacing:
     batch: int = 100
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+    next_start: float = float("-inf")  # the earliest time the next batch may go
 
 
 class VectorIndex:
@@ -149,14 +152,13 @@ async def build_index(
     missing = [i for i, h in enumerate(hashes) if h not in cache.vectors]
     size = min(pacing.batch, pacing.texts_per_minute or pacing.batch)
     tokens, calls, waited = 0, 0, 0.0
-    next_start = pacing.clock()
     for first in range(0, len(missing), size):
         batch = missing[first : first + size]
         while True:
-            if (pause := next_start - pacing.clock()) > 0:
+            if (pause := pacing.next_start - pacing.clock()) > 0:
                 await pacing.sleep(pause)
             if pacing.texts_per_minute:
-                next_start = pacing.clock() + 60 * len(batch) / pacing.texts_per_minute
+                pacing.next_start = pacing.clock() + 60 * len(batch) / pacing.texts_per_minute
             calls += 1
             try:
                 result = await embedder.embed([docs[i].text for i in batch], "document")
@@ -169,7 +171,7 @@ async def build_index(
                 waited += delay
                 logger.warning("embedding build retry", model=key, error_kind=error.kind,
                                wait_s=delay, done=first, total=len(missing))  # fmt: skip
-                next_start = max(next_start, pacing.clock() + delay)
+                pacing.next_start = max(pacing.next_start, pacing.clock() + delay)
         for i, vector in zip(batch, result.vectors, strict=True):
             cache.vectors[hashes[i]] = np.asarray(vector, dtype=np.float32)
         cache.save()

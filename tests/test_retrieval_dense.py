@@ -224,6 +224,19 @@ def test_a_provider_that_keeps_refusing_ends_the_build_within_its_budget(tmp_pat
     assert len(embedder.sent) == 4  # first try + three 20 s waits; then the startup fails
 
 
+def test_builds_of_one_startup_share_the_pace(tmp_path: Path) -> None:
+    clock = Clock()
+    embedder, shared = LimitedEmbedder(clock), pacing(clock)
+    asyncio.run(build_index(UNITS[:150], embedder, tmp_path, shared))  # products
+    policies = [
+        SearchDoc(f"F{i}", "policy_section", f"rule {i}", f"F{i}", "s", None, "v")
+        for i in range(45)
+    ]
+    asyncio.run(build_index(policies, embedder, tmp_path, shared))
+    # The policy batch waits for the products' last slot instead of starting at once.
+    assert embedder.sent == [(0.0, 90), (60.0, 60), (100.0, 45)]
+
+
 def test_only_changed_units_are_embedded_again(tmp_path: Path) -> None:
     clock = Clock()
     asyncio.run(build_index(UNITS[:10], LimitedEmbedder(clock), tmp_path))
