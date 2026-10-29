@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx2
 import numpy as np
 import pytest
+from structlog.testing import capture_logs
 
 from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.application.ports import EmbeddingInfo, Embeddings, EmbedTask, ModelError
@@ -222,6 +223,17 @@ def test_a_provider_that_keeps_refusing_ends_the_build_within_its_budget(tmp_pat
     with pytest.raises(ModelError, match="rate_limited"):
         asyncio.run(build_index(UNITS, embedder, tmp_path, pacing(clock, budget=60)))
     assert len(embedder.sent) == 4  # first try + three 20 s waits; then the startup fails
+
+
+def test_a_daily_quota_stops_the_build_at_once_and_says_how_long(tmp_path: Path) -> None:
+    clock = Clock()
+    daily = ModelError("rate_limited", "quota", status=429, retry_after_s=58062)
+    embedder = LimitedEmbedder(clock, failures={1: daily})
+    with capture_logs() as logs, pytest.raises(ModelError):
+        asyncio.run(build_index(UNITS, embedder, tmp_path, pacing(clock)))
+    assert len(embedder.sent) == 1 and clock.sleeps == []
+    stopped = [e for e in logs if e["event"] == "embedding build stopped"]
+    assert stopped and stopped[0]["asked_wait_s"] == 58062
 
 
 def test_builds_of_one_startup_share_the_pace(tmp_path: Path) -> None:

@@ -167,6 +167,9 @@ async def build_index(
                 delay = error.retry_after_s or pacing.retry_wait_s
                 retryable = error.kind in ("rate_limited", "timeout", "unavailable")
                 if not retryable or waited + delay > pacing.retry_budget_s:
+                    logger.error("embedding build stopped", model=key, error_kind=error.kind,
+                                 asked_wait_s=error.retry_after_s, waited_s=waited,
+                                 done=first, total=len(missing))  # fmt: skip
                     raise
                 waited += delay
                 logger.warning("embedding build retry", model=key, error_kind=error.kind,
