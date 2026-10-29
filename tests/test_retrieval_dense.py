@@ -9,7 +9,7 @@ import pytest
 
 from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.application.ports import EmbeddingInfo, Embeddings, EmbedTask, ModelError
-from vagent.application.retrieval.dense import VectorIndex, build_index
+from vagent.application.retrieval.dense import BuildPacing, VectorIndex, build_index
 from vagent.application.retrieval.documents import SearchDoc
 from vagent.application.retrieval.fusion import dbsf, rrf
 from vagent.application.retrieval.lexical import Scored
@@ -142,3 +142,92 @@ def test_a_rate_limit_carries_the_providers_retry_delay() -> None:
     with pytest.raises(ModelError) as caught:
         asyncio.run(embedder.embed(["q"], "query"))
     assert caught.value.kind == "rate_limited" and caught.value.retry_after_s == 23.0
+
+
+# ---- startup build against a rate-limited provider (the first staging deploy's failure) ----
+
+
+class Clock:
+    """Fake time: sleeping moves it forward, nothing really waits."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class LimitedEmbedder:
+    """A free-tier provider: each call is logged with its time; scripted calls fail."""
+
+    def __init__(self, clock: Clock, failures: dict[int, ModelError] | None = None) -> None:
+        self.info = EmbeddingInfo("gemini", "m", 2)
+        self.clock = clock
+        self.failures = failures or {}
+        self.sent: list[tuple[float, int]] = []  # (time, texts)
+
+    async def embed(self, texts: Sequence[str], task: EmbedTask) -> Embeddings:
+        self.sent.append((self.clock(), len(texts)))
+        if error := self.failures.get(len(self.sent)):
+            raise error
+        return Embeddings([[1.0, 0.0] for _ in texts], len(texts))
+
+    async def aclose(self) -> None:
+        pass
+
+
+UNITS = [SearchDoc(f"P{i}", "product", f"unit {i}", f"P{i}", "s", None, "v") for i in range(250)]
+RATE_LIMITED = ModelError("rate_limited", "quota", status=429, retry_after_s=20)
+SLOW = ModelError("timeout", "ReadTimeout")
+
+
+def pacing(clock: Clock, budget: float = 300) -> BuildPacing:
+    return BuildPacing(texts_per_minute=90, retry_budget_s=budget, clock=clock, sleep=clock.sleep)
+
+
+def test_a_build_is_paced_and_waits_out_a_rate_limit(tmp_path: Path) -> None:
+    clock = Clock()
+    embedder = LimitedEmbedder(clock, failures={2: RATE_LIMITED})
+    index, build = asyncio.run(build_index(UNITS, embedder, tmp_path, pacing(clock)))
+    assert index.dims == 2 and build.embedded == 250 and build.calls == 4
+    # 90 texts a minute: batches a minute apart. The refused batch counts as sent, so its
+    # retry (after at least the provider's 20 s) takes the next free minute.
+    assert embedder.sent == [(0.0, 90), (60.0, 90), (120.0, 90), (180.0, 70)]
+    for t, _ in embedder.sent:  # never more than 90 texts in any 60 s window
+        assert sum(n for s, n in embedder.sent if t <= s < t + 60) <= 90
+
+
+def test_a_failed_build_keeps_its_batches_and_a_restart_resumes(tmp_path: Path) -> None:
+    clock = Clock()
+    slow = LimitedEmbedder(clock, failures={2: SLOW})
+    with pytest.raises(ModelError):
+        asyncio.run(build_index(UNITS, slow, tmp_path, pacing(clock, budget=0)))
+    assert slow.sent == [(0.0, 90), (60.0, 90)]  # it stopped at the failure: no hammering
+    resumed = LimitedEmbedder(clock)
+    _, build = asyncio.run(build_index(UNITS, resumed, tmp_path, pacing(clock)))
+    assert build.embedded == 160 and [n for _, n in resumed.sent] == [90, 70]
+    again = LimitedEmbedder(clock)
+    _, cached = asyncio.run(build_index(UNITS, again, tmp_path, pacing(clock)))
+    assert cached.cached and cached.calls == 0 and again.sent == []
+
+
+def test_a_provider_that_keeps_refusing_ends_the_build_within_its_budget(tmp_path: Path) -> None:
+    clock = Clock()
+    embedder = LimitedEmbedder(clock, failures={n: RATE_LIMITED for n in range(1, 50)})
+    with pytest.raises(ModelError, match="rate_limited"):
+        asyncio.run(build_index(UNITS, embedder, tmp_path, pacing(clock, budget=60)))
+    assert len(embedder.sent) == 4  # first try + three 20 s waits; then the startup fails
+
+
+def test_only_changed_units_are_embedded_again(tmp_path: Path) -> None:
+    clock = Clock()
+    asyncio.run(build_index(UNITS[:10], LimitedEmbedder(clock), tmp_path))
+    edited = [*UNITS[:9], SearchDoc("P9", "product", "unit nine", "P9", "s", None, "v")]
+    embedder = LimitedEmbedder(clock)
+    _, build = asyncio.run(build_index(edited, embedder, tmp_path))
+    assert build.embedded == 1 and embedder.sent == [(clock(), 1)]

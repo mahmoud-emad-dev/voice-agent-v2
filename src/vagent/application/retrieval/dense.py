@@ -5,34 +5,58 @@ For a catalog of a few thousand short products exact search is a matrix-vector p
 service is needed to measure embedding quality. A vector database can replace this class
 behind the same two calls (build, search) when scale or filtering earns it.
 
-Document vectors are computed once per (embedding model, dims, template, catalog version)
-and stored as a file next to a small JSON header; any change to one of those four makes a
-new file, so stale vectors are never mixed with new ones. Query vectors are computed per
-query: that call is the dense leg's real latency and cost.
+Document vectors are cached per embedding space (model and dims) by each unit's content
+hash (id and templated text), so a unit is embedded once, a changed unit gets a new vector
+and stale vectors are never used. A startup build embeds only the units the cache lacks.
+Query vectors are computed per query: that call is the dense leg's real latency and cost.
 """
 
+import asyncio
 import hashlib
 import json
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import structlog
 
-from vagent.application.ports import EmbeddingPort
+from vagent.application.ports import EmbeddingPort, ModelError
 from vagent.application.retrieval.documents import SearchDoc
 from vagent.application.retrieval.lexical import Scored
+
+logger = structlog.stdlib.get_logger("vagent.retrieval")
 
 
 @dataclass(frozen=True)
 class IndexBuild:
     """How the vectors were obtained, for the resource report."""
 
-    cached: bool
+    cached: bool  # every unit came from the cache (no embedding call)
     seconds: float
     tokens: int | None
     bytes: int
+    embedded: int = 0  # units embedded by this build
+    calls: int = 0  # embedding requests sent, retries included
+
+
+@dataclass(frozen=True)
+class BuildPacing:
+    """How a startup build treats a rate-limited embedding API.
+
+    Batches start no faster than `texts_per_minute` (free tiers count every text of a batch
+    as one request). A rate limit or timeout is retried after the provider's own delay (or
+    `retry_wait_s`) while the build's total wait stays within `retry_budget_s`; past it the
+    build fails. Clock and sleep are injectable so tests run on a fake clock.
+    """
+
+    texts_per_minute: int | None = None
+    retry_budget_s: float = 0.0
+    retry_wait_s: float = 30.0
+    batch: int = 100
+    clock: Callable[[], float] = time.monotonic
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
 
 
 class VectorIndex:
@@ -67,48 +91,95 @@ class VectorIndex:
         return hits
 
 
-def _texts_hash(docs: Sequence[SearchDoc]) -> str:
-    digest = hashlib.sha256()
-    for doc in docs:
-        digest.update(f"{doc.id}\x00{doc.text}\x01".encode())
-    return digest.hexdigest()[:16]
+def _unit_hash(doc: SearchDoc) -> str:
+    return hashlib.sha256(f"{doc.id}\x00{doc.text}".encode()).hexdigest()[:24]
 
 
-def _load(cache_dir: Path, name: str, ids: list[str], key: str) -> np.ndarray | None:
-    if not (cache_dir / f"{name}.npy").exists():
-        return None
-    header = json.loads((cache_dir / f"{name}.json").read_text(encoding="utf-8"))
-    if header["ids"] != ids or header["model"] != key:
-        return None
-    matrix: np.ndarray = np.load(cache_dir / f"{name}.npy")
-    return matrix
+class _UnitCache:
+    """Vectors of one embedding space by unit content hash, in one .npy file and a JSON
+    header. Entries are only added: units of other sets (products, policies) and earlier
+    catalog versions share the file, so a changed unit costs one new vector, not a rebuild.
+    Saved after every batch (write, then rename), so a build that stops part way resumes."""
 
+    def __init__(self, cache_dir: Path | None, key: str) -> None:
+        self.vectors: dict[str, np.ndarray] = {}
+        self._dir = cache_dir
+        self._key = key
+        name = key.replace("/", "_").replace("@", "-")
+        self._npy = cache_dir / f"{name}.units.npy" if cache_dir else None
+        self._json = cache_dir / f"{name}.units.json" if cache_dir else None
+        if self._npy and self._json and self._npy.exists() and self._json.exists():
+            header = json.loads(self._json.read_text(encoding="utf-8"))
+            matrix = np.load(self._npy)
+            hashes = header.get("hashes", [])
+            # Rows are only appended, so the header's units are the matrix's first rows.
+            if header.get("model") == key and len(hashes) <= matrix.shape[0]:
+                self.vectors = dict(zip(hashes, matrix[: len(hashes)], strict=True))
 
-def _store(cache_dir: Path, name: str, matrix: np.ndarray, header: dict[str, object]) -> None:
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    np.save(cache_dir / f"{name}.npy", matrix)
-    (cache_dir / f"{name}.json").write_text(json.dumps(header), encoding="utf-8")
+    def save(self) -> None:
+        if not (self._dir and self._npy and self._json):
+            return
+        self._dir.mkdir(parents=True, exist_ok=True)
+        hashes = list(self.vectors)
+        matrix = np.stack([self.vectors[h] for h in hashes]).astype(np.float32)
+        tmp_npy, tmp_json = self._npy.with_suffix(".tmp.npy"), self._json.with_suffix(".tmp")
+        with tmp_npy.open("wb") as out:
+            np.save(out, matrix)
+        tmp_json.write_text(json.dumps({"model": self._key, "hashes": hashes}), encoding="utf-8")
+        # The vectors land before the header that names them: a crash between the two
+        # renames leaves the old header, which still names the matrix's first rows.
+        tmp_npy.replace(self._npy)
+        tmp_json.replace(self._json)
 
 
 async def build_index(
-    docs: Sequence[SearchDoc], embedder: EmbeddingPort, cache_dir: Path | None
+    docs: Sequence[SearchDoc],
+    embedder: EmbeddingPort,
+    cache_dir: Path | None,
+    pacing: BuildPacing | None = None,
 ) -> tuple[VectorIndex, IndexBuild]:
-    """Vectors for `docs`, read from the cache when this exact space and text were embedded
-    before, otherwise embedded now (and stored when `cache_dir` is given). Runs at startup:
-    the small file reads and writes block briefly, before any visitor is served."""
+    """Vectors for `docs`: every unit found in the cache (same space, same text) is reused;
+    only the others are embedded, in paced batches, and the cache is saved after each
+    batch. Runs at startup, before any visitor is served."""
+    pacing = pacing or BuildPacing()
     key = embedder.info.key
-    name = f"{key.replace('/', '_').replace('@', '-')}-{_texts_hash(docs)}"
-    ids = [d.id for d in docs]
     started = time.perf_counter()
-    cached = _load(cache_dir, name, ids, key) if cache_dir is not None else None
-    if cached is not None:
-        index = VectorIndex(ids, cached, key)
-        return index, IndexBuild(True, time.perf_counter() - started, None, index.nbytes)
-    result = await embedder.embed([d.text for d in docs], "document")
-    matrix = np.asarray(result.vectors, dtype=np.float32)
-    index = VectorIndex(ids, matrix, key)
-    if cache_dir is not None:
-        header = {"model": key, "ids": ids, "dims": index.dims, "tokens": result.tokens}
-        _store(cache_dir, name, matrix, header)
+    cache = _UnitCache(cache_dir, key)
+    hashes = [_unit_hash(d) for d in docs]
+    missing = [i for i, h in enumerate(hashes) if h not in cache.vectors]
+    size = min(pacing.batch, pacing.texts_per_minute or pacing.batch)
+    tokens, calls, waited = 0, 0, 0.0
+    next_start = pacing.clock()
+    for first in range(0, len(missing), size):
+        batch = missing[first : first + size]
+        while True:
+            if (pause := next_start - pacing.clock()) > 0:
+                await pacing.sleep(pause)
+            if pacing.texts_per_minute:
+                next_start = pacing.clock() + 60 * len(batch) / pacing.texts_per_minute
+            calls += 1
+            try:
+                result = await embedder.embed([docs[i].text for i in batch], "document")
+                break
+            except ModelError as error:
+                delay = error.retry_after_s or pacing.retry_wait_s
+                retryable = error.kind in ("rate_limited", "timeout", "unavailable")
+                if not retryable or waited + delay > pacing.retry_budget_s:
+                    raise
+                waited += delay
+                logger.warning("embedding build retry", model=key, error_kind=error.kind,
+                               wait_s=delay, done=first, total=len(missing))  # fmt: skip
+                next_start = max(next_start, pacing.clock() + delay)
+        for i, vector in zip(batch, result.vectors, strict=True):
+            cache.vectors[hashes[i]] = np.asarray(vector, dtype=np.float32)
+        cache.save()
+        tokens += result.tokens or 0
+        logger.info("embedding build progress", model=key,
+                    done=first + len(batch), total=len(missing))  # fmt: skip
+    rows = [cache.vectors[h] for h in hashes]
+    matrix = np.stack(rows) if rows else np.zeros((0, embedder.info.dims), dtype=np.float32)
+    index = VectorIndex([d.id for d in docs], matrix, key)
     took = time.perf_counter() - started
-    return index, IndexBuild(False, took, result.tokens, index.nbytes)
+    return index, IndexBuild(
+        not missing, took, tokens or None, index.nbytes, embedded=len(missing), calls=calls
+    )
