@@ -1,3 +1,4 @@
+import configparser
 from pathlib import Path
 
 import pytest
@@ -70,3 +71,13 @@ def test_invalid_values_fail_at_load(
     # The error names the offending setting so the operator can fix it.
     field = name.removeprefix("VAGENT_").lower().split("__")[-1]
     assert field in str(error.value)
+
+
+def test_the_service_unit_cannot_restart_fast_enough_to_hammer_a_provider() -> None:
+    unit = configparser.ConfigParser(strict=False, interpolation=None)
+    unit.read_string(
+        (Path(__file__).parents[1] / "deploy" / "vagent.service").read_text(encoding="utf-8")
+    )
+    assert float(unit["Service"]["RestartSec"]) >= 30
+    assert int(unit["Unit"]["StartLimitBurst"]) <= 3
+    assert int(unit["Unit"]["StartLimitIntervalSec"]) >= 300
