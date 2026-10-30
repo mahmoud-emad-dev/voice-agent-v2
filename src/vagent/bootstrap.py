@@ -21,7 +21,7 @@ from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
 from vagent.application.page_context import PagePolicy
 from vagent.application.ports import EmbeddingPort, SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
-from vagent.application.retrieval.dense import build_index
+from vagent.application.retrieval.dense import BuildPacing, build_index
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
 from vagent.application.retrieval.profile import RetrievalProfile
 from vagent.application.retrieval.service import (
@@ -189,25 +189,39 @@ async def build_retrieval(
             raise ValueError(f"no {unit} retrieval profile {name!r} in {RETRIEVAL_FILE.name}")
         return profiles[name]
 
+    def embedder(model: str, dims: int, timeout_s: float) -> EmbeddingPort:
+        route = model.partition("/")[0]
+        key = settings.embedding_api_key
+        return make_embedder(
+            model,
+            dims,
+            base_url=settings.embedding_base_url or EMBEDDING_ROUTES.get(route, ""),
+            api_key=key.get_secret_value() if key else None,
+            timeout_s=timeout_s,
+        )
+
+    pacing = BuildPacing(
+        texts_per_minute=settings.embedding_build_texts_per_minute or None,
+        retry_budget_s=settings.embedding_build_retry_budget_s,
+    )
+
     async def dense(p: RetrievalProfile, docs: list[SearchDoc]) -> DenseLeg | None:
         if not p.dense.enabled:
             return None
         assert p.dense.model and p.dense.dims  # the profile validates this
         space = f"{p.dense.model}@{p.dense.dims}"
         if space not in embedders:
-            route = p.dense.model.partition("/")[0]
-            key = settings.embedding_api_key
-            embedders[space] = make_embedder(
-                p.dense.model,
-                p.dense.dims,
-                base_url=settings.embedding_base_url or EMBEDDING_ROUTES.get(route, ""),
-                api_key=key.get_secret_value() if key else None,
-                timeout_s=settings.embedding_timeout_s,
-            )
+            embedders[space] = embedder(p.dense.model, p.dense.dims, settings.embedding_timeout_s)
+        # Index builds get their own client (build timeout); queries keep the short one.
+        builder = embedder(p.dense.model, p.dense.dims, settings.embedding_build_timeout_s)
         started = time.perf_counter()
-        index, build = await build_index(docs, embedders[space], settings.vector_dir)
+        try:
+            index, build = await build_index(docs, builder, settings.vector_dir, pacing)
+        finally:
+            await builder.aclose()
         logger.info("dense index ready", profile=p.label, model=space, cached=build.cached,
-                    units=len(docs), bytes=build.bytes, tokens=build.tokens,
+                    units=len(docs), embedded=build.embedded, calls=build.calls,
+                    bytes=build.bytes, tokens=build.tokens,
                     ms=round((time.perf_counter() - started) * 1000))  # fmt: skip
         return DenseLeg(index, embedders[space])
 

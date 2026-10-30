@@ -151,8 +151,9 @@ class RetrievalSettings(BaseModel):
 
     Profiles are named in `src/vagent/retrieval.toml` (values chosen on the dev set). The
     default is the lexical profile: no network, no key. A profile with a dense leg embeds
-    its units at startup (cached under `vector_dir` per model, dims, template and corpus
-    version) and each query live; the key is the embedding provider's.
+    its units at startup (cached under `vector_dir` per model and dims, by each unit's
+    text, so a restart embeds only what the cache lacks) and each query live; the key is
+    the embedding provider's.
     """
 
     products_profile: str | None = Field(default="products-lexical", min_length=1)
@@ -166,6 +167,13 @@ class RetrievalSettings(BaseModel):
     # After a rate limit, retry a query embedding only while the total wait stays under
     # this (the provider's own retry delay when it gives one); each wait is traced.
     embedding_retry_budget_s: float = Field(default=0.5, ge=0)
+    # The startup index build is a different call from a live query: batches of up to 100
+    # texts that take seconds. Its own timeout, a pace in texts per minute (free tiers count
+    # every text as a request; 0 = no pacing) and a total wait for rate-limit retries; past
+    # that the startup fails, keeping what it already cached.
+    embedding_build_timeout_s: float = Field(default=30, gt=0)
+    embedding_build_texts_per_minute: int = Field(default=90, ge=0)
+    embedding_build_retry_budget_s: float = Field(default=300, ge=0)
     vector_dir: Path = Path(".cache/vectors")
 
 

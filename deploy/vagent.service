@@ -8,6 +8,11 @@
 Description=Voice Agent V2 (vagent)
 After=network-online.target
 Wants=network-online.target
+# A start that keeps failing (a bad setting, a provider refusing the index build) must not
+# keep calling a rate-limited API: at most 3 starts in 10 minutes, then systemd stops trying
+# until an operator runs `systemctl reset-failed vagent` (the deploy script does).
+StartLimitIntervalSec=600
+StartLimitBurst=3
 
 [Service]
 Type=exec
@@ -21,10 +26,12 @@ EnvironmentFile=/etc/vagent/vagent.env
 # header only from the configured proxy addresses (VAGENT_HTTP__TRUSTED_PROXIES).
 ExecStart=/opt/vagent/current/.venv/bin/uvicorn vagent.main:create_app --factory \
     --no-proxy-headers --no-server-header --timeout-graceful-shutdown 20
+# The first start on an empty state folder builds the vector index before serving (minutes
+# at a free-tier pace; the port opens when it is done); later starts read the cache.
 # Open SSE turns get up to 20 s to finish before uvicorn stops; systemd waits a bit longer.
 TimeoutStopSec=30
 Restart=on-failure
-RestartSec=2
+RestartSec=30
 
 StateDirectory=vagent
 StateDirectoryMode=0750
