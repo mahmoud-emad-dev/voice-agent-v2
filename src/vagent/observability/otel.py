@@ -166,6 +166,8 @@ def export_request(spans: Sequence[Span], *, service: str, environment: str) -> 
                 "service.name": service,
                 "service.version": __version__,
                 "deployment.environment.name": environment,
+                # Phoenix files spans under this project (unset: its default project).
+                "openinference.project.name": service,
             }
         )
     )
