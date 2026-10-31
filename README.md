@@ -83,6 +83,7 @@ Retrieval runs a profile over the retrieval sets and scores the run: `uv run pyt
 - `docs/HOST-CONTRACT.md`: embedding the widget in a site.
 - `docs/RETRIEVAL.md`, `docs/DATA-CARD.md`: how search works, the evidence behind it, and the catalog data.
 - `docs/ENVIRONMENTS.md`: lifecycle and branches.
+- `docs/TCO.md`: what a turn and a deployment cost.
 - `docs/DECISIONS.md`, `docs/LESSONS.md`, `docs/adr/`: decisions and lessons.
 - `docs/phases/`: phase contracts.
 
