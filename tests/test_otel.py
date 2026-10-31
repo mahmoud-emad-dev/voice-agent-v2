@@ -75,6 +75,17 @@ def test_a_turn_maps_to_a_turn_model_and_tool_span_tree(tmp_path: Path) -> None:
     assert model.start_time_unix_nano <= tool.start_time_unix_nano <= tool.end_time_unix_nano
 
 
+def test_spans_name_their_service_and_trace_viewer_project() -> None:
+    request = ExportTraceServiceRequest.FromString(
+        export_request([], service="vagent", environment="staging")
+    )
+    resource = {
+        kv.key: kv.value.string_value for kv in request.resource_spans[0].resource.attributes
+    }
+    assert resource["service.name"] == resource["openinference.project.name"] == "vagent"
+    assert resource["deployment.environment.name"] == "staging"
+
+
 def test_visitor_derived_content_is_left_out_unless_allowed(tmp_path: Path) -> None:
     record = tool_turn_record(tmp_path)
     assert "input.value" not in attrs(turn_spans(record)[2])
