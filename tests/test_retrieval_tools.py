@@ -80,6 +80,25 @@ def test_search_ranks_inside_the_tool_filters_and_cites_its_evidence() -> None:
     assert set(trace["latency_ms"]) >= {"normalize", "filters", "lexical", "fusion", "total"}
 
 
+@pytest.mark.parametrize("with_retrieval", [True, False])
+def test_storage_and_budget_hold_on_the_same_variant(with_retrieval: bool) -> None:
+    # "Samsung 512 GB under 4000": the S22 Ultra's 512 GB variant is 3254 (its 256 GB one is
+    # 2902); the S23 Ultra's 512 GB is 5199. Quote the 512 GB price, not the cheapest one.
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog) if with_retrieval else None)
+    args: dict[str, Any] = {"brand": "Samsung", "storage_gb": 512, "max_price": 4000}
+    if with_retrieval:
+        args["query"] = "Samsung"  # free text goes through the retrieval ladder
+    result, _ = run_search(ctx, **args)
+
+    assert [p["id"] for p in result["products"]] == ["NB-PH-002"]
+    assert result["products"][0]["price"] == 3254
+    assert result["products"][0]["variant"] == {"storage": "512"}
+    assert result["applied"]["storage_gb"] == 512
+    over, _ = run_search(ctx, brand="Samsung", storage_gb=512, max_price=3000)
+    assert over["total"] == 0  # the 256 GB variant under 3000 does not count
+
+
 def test_prices_and_stock_come_from_the_catalog_not_the_index() -> None:
     catalog = fresh_catalog()
     ctx = context(catalog, lexical(catalog))  # index built at the snapshot's prices

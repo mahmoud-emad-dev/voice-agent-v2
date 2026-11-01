@@ -25,6 +25,7 @@ class SearchFilters(BaseModel):
     color: str | None = None
     min_price: float | None = None
     max_price: float | None = None
+    storage_gb: int | None = None  # a variant option (the storefront's storage facet)
     in_stock: bool | None = None
     use: str | None = None  # a fixture tag
     sort: str | None = None

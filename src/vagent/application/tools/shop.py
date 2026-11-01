@@ -12,6 +12,9 @@ service first decides what is allowed (the filters, on live data), the ladder ra
 that set, and every price and stock level in the result is read from the catalog service
 again, never from the index. The evidence pack and the retrieval trace go to the turn
 record, not to the model.
+
+Hard constraints (category, brand, storage, price bounds) are filters over every product
+returned and over the page listing, never a ranking signal.
 """
 
 from collections.abc import Sequence
@@ -70,6 +73,12 @@ class SearchProductsArgs(_Args):
         json_schema_extra={"vocab": "use"},
         description="An intended use or style the visitor named (shop's own labels).",
     )
+    storage_gb: int | None = Field(
+        default=None,
+        ge=1,
+        le=8192,
+        description="Storage size the visitor asked for, in GB (1 TB = 1024).",
+    )
     in_stock: bool | None = Field(default=None, description="true only if they ask for it.")
     sort: Sort | None = Field(
         default=None,
@@ -88,6 +97,8 @@ class ProductBrief(BaseModel):
     colors: list[str] | None = None
     key: str | None = None  # two short identifying specs
     stock: Literal["out_of_stock", "backorder"] | None = None  # only when not in stock
+    # With a storage size asked: the variant the price and stock are for.
+    variant: dict[str, str] | None = None
 
 
 class SearchProductsResult(BaseModel):
@@ -107,6 +118,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         min_price=args.min_price,
         max_price=args.max_price,
         in_stock=args.in_stock,
+        storage_gb=args.storage_gb,
         tag=args.use,
         sort=args.sort,
         limit=args.limit,
@@ -126,6 +138,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
             "color": q.color,
             "min_price": q.min_price,
             "max_price": q.max_price,
+            "storage_gb": q.storage_gb,
             "use": q.tag,
             "in_stock": q.in_stock,
             "sort": q.sort,
@@ -146,7 +159,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         SearchProductsResult(
             applied=applied,
             total=outcome.total,
-            products=[_brief(p, catalog) for p in outcome.products],
+            products=[_brief(p, catalog, q) for p in outcome.products],
             note=note,
         ),
         (found,),
@@ -165,6 +178,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         color=q.color,
         min_price=q.min_price,
         max_price=q.max_price,
+        storage=None if q.storage_gb is None else str(q.storage_gb),
         in_stock=q.in_stock,
         source="tool_args",
     )
@@ -179,6 +193,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         ("color", q.color),
         ("min_price", q.min_price),
         ("max_price", q.max_price),
+        ("storage_gb", q.storage_gb),
         ("use", q.tag),
         ("in_stock", q.in_stock),
     ):
@@ -198,7 +213,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         SearchProductsResult(
             applied=applied,
             total=len(products),
-            products=[_brief(p, catalog) for p in products],
+            products=[_brief(p, catalog, q) for p in products],
             note=note,
         ),
         (found,),
@@ -237,8 +252,8 @@ def _retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
     }
 
 
-def _brief(p: Product, catalog: CatalogService) -> ProductBrief:
-    return ProductBrief(
+def _brief(p: Product, catalog: CatalogService, query: ProductQuery) -> ProductBrief:
+    brief = ProductBrief(
         id=p.id,
         name=p.name.en,
         price=p.price,
@@ -246,6 +261,19 @@ def _brief(p: Product, catalog: CatalogService) -> ProductBrief:
         colors=[catalog.color_name(c) for c in p.colors[:4]] or None,
         key=", ".join(p.key_specs[:2]) or None,
         stock=_stock(p.stock_status),
+    )
+    # The product's own price is its cheapest variant's: for "512 GB" quote the 512 GB one.
+    offers = catalog.storage_offers(p, query)
+    if not offers:
+        return brief
+    v = offers[0]
+    return brief.model_copy(
+        update={
+            "price": v.price,
+            "was": v.regular_price if v.regular_price > v.price else None,
+            "stock": _stock(v.stock_status),
+            "variant": v.options,
+        }
     )
 
 
