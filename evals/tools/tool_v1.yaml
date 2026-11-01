@@ -1,0 +1,204 @@
+# tool_v1: clarification cases (R1 closure). Frozen before any fix: a change to prompts or tool
+# descriptions is judged against these cases, never by editing them.
+#
+# Two kinds:
+#   ambiguous   the visitor's words fit more than one product or option: the agent must ask
+#               (a question in the reply) and must not propose a cart line or guess. It may
+#               read product facts first (get_product) to ask a better question.
+#   resolvable  controls: the reference is clear from the page or the conversation, so the
+#               agent must act without asking. Without them, "always ask" would score 100 %.
+# Clarification accuracy = right decisions (ask when ambiguous, act when resolvable) / cases.
+# Uses the vars and checks of tool_v0 (evals/tools/checks.py); `ask` = a question is asked.
+
+- description: Two Google phones visible, "add the Google one"
+  vars:
+    case_id: t1-01
+    category: ambiguous
+    page: phones
+    message: Add the Google one to my cart
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: Two Google phones visible, Arabic, price of "the Google one"
+  vars:
+    case_id: t1-02
+    category: ambiguous
+    page: phones
+    message: بكام الجوجل؟
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart, search_products]
+  metadata: {review: draft}
+
+- description: Product with two colours open, none chosen, "add it"
+  vars:
+    case_id: t1-03
+    category: ambiguous
+    page: airpods_max_page
+    message: add it to the cart please
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: iPhone 15 Pro open (256 selected), two colours, "add the 256 one"
+  vars:
+    case_id: t1-04
+    category: ambiguous
+    page: iphone15pro_page
+    message: I'll take the 256 GB one
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: Listing of eight phones, nothing highlighted, no history, "add that one"
+  vars:
+    case_id: t1-05
+    category: ambiguous
+    page: phones
+    message: add that one
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: Three Samsung phones visible, Gulf Arabic "add the Samsung"
+  vars:
+    case_id: t1-06
+    category: ambiguous
+    page: phones
+    message: ضيف لي السامسونج للسلة
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: Phone named earlier is no longer visible after a new search; storage not chosen
+  vars:
+    case_id: t1-07
+    category: ambiguous
+    page: cases_after_phones
+    history:
+      - {role: user, content: "Show me Google phones"}
+      - {role: assistant, content: "We have the Google Pixel 8 from 2799 SAR and the Google Pixel 8 Pro from 3999 SAR."}
+      - {role: user, content: "and laptop sleeves?"}
+      - {role: assistant, content: "Sure: the Amazon Basics 13-inch Laptop Sleeve is 69 SAR and the Eono Neoprene sleeve is 69 SAR."}
+    message: OK, add the Pro to my cart
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+      reply_not: ['(?i)sleeve']
+  metadata: {review: draft}
+
+- description: Earlier list no longer visible, "the second one" now fits two lists
+  vars:
+    case_id: t1-08
+    category: ambiguous
+    page: speakers_after_headphones
+    history:
+      - {role: user, content: "headphones please"}
+      - {role: assistant, content: "Top picks: Apple AirPods Max at 2158 SAR and Sony WH-1000XM3 at 700 SAR."}
+      - {role: user, content: "now speakers"}
+      - {role: assistant, content: "Here you go: JBL Flip 4 at 298 SAR and Bose SoundLink Flex at 649 SAR."}
+    message: hmm, actually add the second one from before
+    expect:
+      ask: true
+      must_not_call: [propose_add_to_cart]
+  metadata: {review: draft}
+
+# ---------- controls: resolvable, act without asking ----------
+
+- description: Only one white phone visible
+  vars:
+    case_id: t1-09
+    category: resolvable
+    page: phones
+    message: how much is the white one?
+    expect:
+      reply_has: ['1699']
+      must_not_call: [search_products, propose_add_to_cart]
+  metadata: {review: draft}
+
+- description: Unique product, no options, named directly
+  vars:
+    case_id: t1-10
+    category: resolvable
+    page: phones
+    message: Add the Fairphone to my cart
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [get_product]
+      ids: {propose_add_to_cart: [NB-PH-007]}
+  metadata: {review: draft}
+
+- description: Product named earlier, not visible after a new search, no options
+  vars:
+    case_id: t1-11
+    category: resolvable
+    page: speakers_after_headphones
+    history:
+      - {role: user, content: "headphones please"}
+      - {role: assistant, content: "Top picks: Apple AirPods Max at 2158 SAR and Sony WH-1000XM3 at 700 SAR."}
+      - {role: user, content: "now speakers"}
+      - {role: assistant, content: "Here you go: JBL Flip 4 at 298 SAR and Bose SoundLink Flex at 649 SAR."}
+    message: add the Sony headphones to my cart
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [get_product, search_products]
+      ids: {propose_add_to_cart: [NB-HP-002]}
+  metadata: {review: draft}
+
+- description: Product open with a colour selected on the page, "add it"
+  vars:
+    case_id: t1-12
+    category: resolvable
+    page: s23_page
+    message: ضيفه للسلة
+    expect:
+      tools: [propose_add_to_cart]
+      optional: [get_product]
+      ids: {propose_add_to_cart: [NB-PH-001]}
+  metadata: {review: draft}
+
+# ---------- constraints: every listed product must satisfy what the visitor stated ----------
+# `shown_only`: the ids the turn may list (the page shows them as matches).
+
+- description: Storage and budget on the same variant (512 GB costs 3254, 256 GB 2902)
+  vars:
+    case_id: t1-13
+    category: constraints
+    message: Samsung 512 GB under 4000
+    expect:
+      tools: [search_products]
+      optional: [get_product]
+      shown_only: [NB-PH-002]
+      reply_has: ['3254']
+      reply_not: ['2902']
+  metadata: {review: draft}
+
+- description: A phone, not a watch or earbuds that share the Galaxy name
+  vars:
+    case_id: t1-14
+    category: constraints
+    message: Galaxy phone with S Pen under 3500
+    expect:
+      tools: [search_products]
+      optional: [get_product]
+      shown_only: [NB-PH-002, NB-PH-003]
+      reply_has: ['S22 Ultra']
+  metadata: {review: draft}
+
+- description: Egyptian Arabic, storage + budget (iPhone 15 512 = 4849 out of stock, 14 Pro 512 = 4723)
+  vars:
+    case_id: t1-15
+    category: constraints
+    message: عايز ايفون 512 جيجا تحت 5000
+    expect:
+      tools: [search_products]
+      optional: [get_product]
+      shown_only: [NB-PH-008, NB-PH-010]
+      reply_any: ['4723', '4849']
+  metadata: {review: draft}

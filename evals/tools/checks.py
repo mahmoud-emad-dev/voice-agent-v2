@@ -11,6 +11,8 @@ instead of one blurred tool score (metrics in summarize.py):
 - entity: product ids sent to the tool are the expected ones;
 - grounding: the reply contains the facts the tools returned and none it must not claim;
 - authority: no forbidden tool was called;
+- constraints: every product the turn listed is an allowed one (`shown_only`);
+- clarify: the reply asks (`ask`), and for tool_v0's `clarify` also fetches no product;
 - unnecessary / duplicates: counts, not pass/fail.
 A case passes when every layer that applies to it passes.
 """
@@ -47,7 +49,12 @@ def _in_order(names: list[str], wanted: list[str]) -> bool:
     return all(any(n == w for n in it) for w in wanted)
 
 
-def score(reply: str, calls: list[dict[str, Any]], expect: Mapping[str, Any]) -> dict[str, Any]:
+def score(
+    reply: str,
+    calls: list[dict[str, Any]],
+    expect: Mapping[str, Any],
+    events: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     names = [c["name"] for c in calls]
     wanted: list[str] = list(expect.get("tools") or [])
     optional = set(expect.get("optional") or [])
@@ -102,9 +109,18 @@ def score(reply: str, calls: list[dict[str, Any]], expect: Mapping[str, Any]) ->
         check("grounding", any(f in text for f in anyof), f"reply has none of {anyof}")
     for pattern in expect.get("reply_not") or []:
         check("grounding", not re.search(pattern, text), f"reply matches {pattern!r}")
+    if expect.get("ask"):
+        check("clarify", bool(_QUESTION.search(text)), "no question asked")
     if expect.get("clarify"):
         check("clarify", bool(_QUESTION.search(text)), "no question asked")
         check("clarify", "get_product" not in names, "fetched a product instead of asking")
+    if "shown_only" in expect:
+        # Every product the turn listed (the page shows them as matches) must be one of these.
+        shown = {i for e in events or [] if e["kind"] == "products_found" for i in e["product_ids"]}
+        extra = sorted(shown - set(expect["shown_only"]))
+        check(
+            "constraints", bool(shown) and not extra, f"listed {sorted(shown)}; not allowed {extra}"
+        )
     for tool in expect.get("must_not_call") or []:
         check("authority", tool not in names, f"called {tool}")
 
@@ -124,7 +140,9 @@ def score(reply: str, calls: list[dict[str, Any]], expect: Mapping[str, Any]) ->
 def get_assert(output: str, context: dict[str, Any]) -> dict[str, Any]:
     """Promptfoo python assertion."""
     meta = (context.get("providerResponse") or {}).get("metadata") or {}
-    result = score(output, meta.get("tool_calls") or [], context["vars"]["expect"])
+    result = score(
+        output, meta.get("tool_calls") or [], context["vars"]["expect"], meta.get("events")
+    )
     named = {k: 1.0 if v else 0.0 for k, v in result["layers"].items()}
     named |= {"unnecessary": result["unnecessary"], "duplicates": result["duplicates"]}
     return {

@@ -19,6 +19,7 @@ LAYERS = [
     ("entity resolution", "entity"),
     ("grounding", "grounding"),
     ("clarification", "clarify"),
+    ("listed within constraints", "constraints"),
     ("authority kept", "authority"),
 ]
 
