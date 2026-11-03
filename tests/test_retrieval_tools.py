@@ -42,12 +42,15 @@ def fresh_catalog() -> CatalogService:
     return load_catalogs(SITES)["demo-electronics"]
 
 
-def context(catalog: CatalogService, retrieval: SiteRetrieval | None) -> ToolContext:
+def context(
+    catalog: CatalogService, retrieval: SiteRetrieval | None, message: str = ""
+) -> ToolContext:
     session = Session(session_id="s" * 16, site_id="demo-electronics", created_at=datetime.now(UTC))
     return ToolContext(
         site_id="demo-electronics",
         session=session,
         lang="en",
+        message=message,
         catalog=catalog,
         policies=POLICIES,
         retrieval=retrieval,
@@ -97,6 +100,48 @@ def test_storage_and_budget_hold_on_the_same_variant(with_retrieval: bool) -> No
     assert result["applied"]["storage_gb"] == 512
     over, _ = run_search(ctx, brand="Samsung", storage_gb=512, max_price=3000)
     assert over["total"] == 0  # the 256 GB variant under 3000 does not count
+
+
+def test_constraints_the_visitor_stated_apply_when_the_model_leaves_them_out() -> None:
+    # Recorded failure r-10: the model searched "Galaxy S Pen" with only a price, and the
+    # listing showed a watch and earbuds next to the phone.
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog), message="Galaxy phone with S Pen under 3500")
+    result, trace = run_search(ctx, query="Galaxy S Pen", max_price=3500)
+
+    assert result["products"]
+    assert all(catalog.get(p["id"]).category == "smartphones" for p in result["products"])
+    assert result["applied"]["category"] == "smartphones"
+    assert trace is not None and trace["filters"]["category"] == ["smartphones"]
+
+
+@pytest.mark.parametrize(
+    ("message", "query"),
+    [
+        ("a case for my Samsung phone", "case"),  # accessory: the device is not the product
+        ("I want a phone and earbuds", "earbuds"),  # two kinds named: no one category
+        ("I have a Samsung phone, I need earbuds", "earbuds"),  # the phone is not the search
+    ],
+)
+def test_stated_constraints_never_narrow_to_the_wrong_product(message: str, query: str) -> None:
+    catalog = fresh_catalog()
+    result, _ = run_search(context(catalog, lexical(catalog), message=message), query=query)
+    assert "brand" not in result["applied"] and result["applied"].get("category") != "smartphones"
+
+
+def test_the_model_arguments_win_over_the_words() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog), message="Samsung phone under 3000")
+    result, _ = run_search(ctx, query="buds", category="earbuds", max_price=500)
+    assert result["applied"]["category"] == "earbuds" and result["applied"]["max_price"] == 500
+    assert "brand" not in result["applied"]  # the message is about a phone, not this search
+
+
+def test_a_budget_for_another_product_stays_with_it() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog), message="a phone over 2000 and the cheapest charger")
+    result, _ = run_search(ctx, query="charger", category="chargers")
+    assert "min_price" not in result["applied"] and result["products"]
 
 
 def test_prices_and_stock_come_from_the_catalog_not_the_index() -> None:

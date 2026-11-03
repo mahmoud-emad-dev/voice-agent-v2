@@ -14,10 +14,13 @@ again, never from the index. The evidence pack and the retrieval trace go to the
 record, not to the model.
 
 Hard constraints (category, brand, storage, price bounds) are filters over every product
-returned and over the page listing, never a ranking signal.
+returned and over the page listing, never a ranking signal. One the model left out of its
+arguments is still applied when the visitor's own words state it unambiguously (the rule
+parser of retrieval/query.py): a model that searches "Galaxy S Pen" for "Galaxy phone with
+S Pen under 3500" must not list watches and earbuds as matches.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -25,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.application.cart import MAX_QUANTITY
 from vagent.application.retrieval.documents import policy_doc_id
-from vagent.application.retrieval.query import ProductFilters
+from vagent.application.retrieval.query import ProductFilters, extract_filters
 from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
@@ -60,7 +63,11 @@ class SearchProductsArgs(_Args):
         ),
     )
     category: str | None = Field(default=None, json_schema_extra={"vocab": "category"})
-    brand: str | None = Field(default=None, max_length=40, description="One brand name.")
+    brand: str | None = Field(
+        default=None,
+        max_length=40,
+        description="One brand name; a product line names its brand (Galaxy: Samsung).",
+    )
     color: str | None = Field(default=None, max_length=30, description="One color, in English.")
     min_price: float | None = Field(
         default=None, ge=0, description="Lowest price in the shop currency (for 'over X')."
@@ -110,6 +117,7 @@ class SearchProductsResult(BaseModel):
 
 async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
     catalog = _catalog(ctx)
+    args = _with_stated_constraints(args, ctx.message, catalog)
     request = ProductQuery(
         query=args.query,
         category=args.category,
@@ -275,6 +283,44 @@ def _brief(p: Product, catalog: CatalogService, query: ProductQuery) -> ProductB
             "variant": v.options,
         }
     )
+
+
+def _with_stated_constraints(
+    args: SearchProductsArgs, message: str, catalog: CatalogService
+) -> SearchProductsArgs:
+    """Fill hard constraints the arguments leave out from what the words state unambiguously:
+    first the model's own query words, then the visitor's message when it is about this
+    search's kind of product (it names no category, or this one). A price comes from the
+    query words only: models send the visitor's budget themselves (every case in the tool
+    evals), while a budget read from the message may belong to another product in it ("a
+    phone over 2000 and a cheap charger"). Only a single category or brand counts, and the
+    rule parser already drops a device's category and brand when the request is for an
+    accessory for it."""
+    readings = [extract_filters(args.query, catalog)] if args.query else []
+
+    def one(values: tuple[str, ...]) -> str | None:
+        return values[0] if len(values) == 1 else None
+
+    def first(get: Callable[[ProductFilters], object]) -> object:
+        return next((v for r in readings if (v := get(r)) is not None), None)
+
+    if message:
+        said = extract_filters(message, catalog)
+        category = args.category or first(lambda r: one(r.categories))
+        if said.categories in ((), (category,)) or (category is None and one(said.categories)):
+            readings.append(said)
+    fill: dict[str, object] = {}
+    if args.category is None:
+        fill["category"] = first(lambda r: one(r.categories))
+    if args.brand is None:
+        fill["brand"] = first(lambda r: one(r.brands))
+    if args.storage_gb is None:
+        fill["storage_gb"] = first(lambda r: int(r.storage) if r.storage else None)
+    if args.min_price is None and args.max_price is None and args.query:
+        own = readings[0]  # the query words' own reading
+        fill["min_price"], fill["max_price"] = own.min_price, own.max_price
+    fill = {k: v for k, v in fill.items() if v is not None}
+    return args.model_copy(update=fill) if fill else args
 
 
 Unavailable = Literal["out_of_stock", "backorder"]

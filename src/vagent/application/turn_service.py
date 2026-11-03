@@ -400,6 +400,7 @@ class TurnService:
             site_id=site.site_id,
             session=session,
             lang=_language(request.message, site.primary_language),
+            message=request.message,
             catalog=catalog,
             policies=policies,
             cart=self._cart,
