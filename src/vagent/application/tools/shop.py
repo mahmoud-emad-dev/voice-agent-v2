@@ -597,8 +597,10 @@ SHOP_TOOLS = ToolRegistry(
         ToolSpec(
             name="get_policy",
             description=(
-                "The shop's own policy on one topic: delivery and fees, returns, warranty, "
-                "payment methods, orders, privacy. Use it before stating any policy fact."
+                "The shop's own policy and FAQ on one topic: delivery and fees, returns, "
+                "warranty, payment methods and discount codes, orders, privacy; the FAQ also "
+                "answers common product questions (e.g. laptop keyboards). Use it before "
+                "stating any policy fact or saying the shop has none."
             ),
             args=GetPolicyArgs,
             authority="read",
