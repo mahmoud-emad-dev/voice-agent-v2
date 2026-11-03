@@ -201,16 +201,14 @@ class CatalogService:
 
     def color_matches(self, product: Product, color: str) -> bool:
         """The product comes in the colour (slug) or a colour of that family ("green")."""
-        for slug in product.colors:
-            known = self._colors.get(slug)
-            words = (
-                {slug, *normalize(known.name.en).split(), *normalize(known.name.ar).split()}
-                if known
-                else {slug}
-            )
-            if color in words:
-                return True
-        return False
+        return any(color in self.color_words(slug) for slug in product.colors)
+
+    def color_words(self, slug: str) -> set[str]:
+        """The slug and the words of its English and Arabic names: its colour families."""
+        known = self._colors.get(slug)
+        if known is None:
+            return {slug}
+        return {slug, *normalize(known.name.en).split(), *normalize(known.name.ar).split()}
 
     def storage_offers(self, p: Product, q: ProductQuery) -> list[Variant]:
         """The product's variants with the storage size asked for that themselves meet the
