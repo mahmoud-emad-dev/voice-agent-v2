@@ -42,6 +42,9 @@ class Brand(BaseModel):
     slug: str
     name: str
     aliases: list[str] = []  # other spellings shoppers use, e.g. Arabic "سامسونج"
+    # Product lines that name the brand ("Galaxy": Samsung), for reading filters from text
+    # only: unlike aliases they are not part of the indexed product text.
+    lines: list[str] = []
 
 
 class Color(BaseModel):

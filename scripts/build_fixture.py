@@ -41,6 +41,20 @@ BRAND_ALIASES = {
     "raspberry-pi": ["راسبيري باي"], "samsung": ["سامسونج", "سامسونغ"], "sonos": ["سونوس"],
     "sony": ["سوني"],
 }  # fmt: skip
+# Product lines that name their brand, for reading filters from a shopper's words. Kept apart
+# from BRAND_ALIASES because those are part of every product's indexed text.
+BRAND_LINES = {
+    "amazon": ["kindle", "كيندل"],
+    "apple": ["iphone", "ايفون", "ipad", "ايباد", "macbook", "ماك بوك", "ماكبوك", "airpods",
+              "ايربودز", "اير بودز"],
+    "google": ["pixel", "بكسل", "بيكسل", "chromecast", "كروم كاست"],
+    "meta": ["quest", "كويست"],
+    "microsoft": ["xbox", "اكس بوكس", "surface", "سيرفس"],
+    "nintendo": ["nintendo switch", "switch lite", "switch oled", "سويتش"],
+    "philips-hue": ["hue", "هيو"],
+    "samsung": ["galaxy", "جالكسي", "جالاكسي", "قالكسي", "جلاكسي"],
+    "sony": ["playstation", "بلايستيشن", "بلاي ستيشن", "ps5", "dualsense", "دول سنس"],
+}  # fmt: skip
 NAME_ALIASES = {
     "iphone": ["ايفون", "آيفون"], "ipad": ["ايباد", "آيباد"], "macbook": ["ماك بوك", "ماكبوك"],
     "airpods": ["ايربودز", "اير بودز"], "galaxy": ["جالكسي", "جالاكسي", "قالكسي"],
@@ -243,6 +257,7 @@ def build(
                 "slug": b["slug"],
                 "name": b["name"]["en"],
                 "aliases": BRAND_ALIASES.get(b["slug"], []),
+                "lines": BRAND_LINES.get(b["slug"], []),
             }
             for b in catalog["brands"]
         ],

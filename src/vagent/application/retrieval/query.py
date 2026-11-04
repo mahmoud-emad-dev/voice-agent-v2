@@ -8,8 +8,9 @@ Filters answer "what is allowed", not "what is relevant". They are evaluated on 
 catalog values at query time (price and storage on the same variant), never on index text.
 They come from the model's tool arguments, or, when only text is given (evaluation, a
 channel without tool arguments), from a deliberately small rule parser that extracts only
-unambiguous constraints: a price bound with its number, a brand named exactly, a color
-named exactly, a storage size. Anything vaguer stays in the text for ranking.
+unambiguous constraints: a price bound with its number, a brand named exactly or by
+one of its product lines ("Galaxy"), a color named exactly, a storage size. Anything vaguer
+stays in the text for ranking.
 """
 
 import re
@@ -31,8 +32,8 @@ _LATIN = re.compile(r"[a-zA-Z]")
 # A number, optionally "k"/"ألف" (thousands), and NOT followed by a unit word: "250 جرام",
 # "65 واط" or "512 جيجا" are sizes, not prices.
 _UNITS_AFTER_NUMBER = (
-    "g|gr|gram|grams|kg|mah|w|gb|tb|mm|cm|in|hz|mp|"
-    "جرام|غرام|كيلو|واط|جيجا|تيرا|ملي|مللي|انش|بوصه|هرتز|ساعه|ساعات|متر"
+    "g|gr|gram|grams|kg|mah|w|gb|tb|mm|cm|in|hz|mp|h|hour|hours|"
+    "جرام|غرام|كيلو|واط|جيجا|قيقا|جيقا|تيرا|ملي|مللي|انش|بوصه|هرتز|ساعه|ساعات|متر"
 )
 _UNIT_AFTER = rf"(?!\s*(?:{_UNITS_AFTER_NUMBER})\b)"
 _NUMBER = r"(\d+(?:[.,]\d+)?)(?![\d.,])\s*(k|الف|آلاف|الاف)?" + _UNIT_AFTER
@@ -42,8 +43,12 @@ _MAX = re.compile(
     r"ارخص من|مش اكتر من|ما يزيد عن|لحد|في حدود|بحدود)\s*" + _NUMBER
 )
 _MIN = re.compile(r"(?:over|above|more than|at least|فوق|اكثر من|اعلي من)\s*" + _NUMBER)
-_BETWEEN = re.compile(r"(?:between|بين)\s*" + _NUMBER + r"\s*(?:and|to|و|الي|-)\s*" + _NUMBER)
+_BETWEEN = re.compile(
+    r"(?:between|from|بين|من)\s*" + _NUMBER + r"\s*(?:and|to|و|الي|ل|-)\s*" + _NUMBER
+)
 _STORAGE = re.compile(r"\b(64|128|256|512|1024|1|2)\s*(gb|tb)\b")
+# "بسعة 512" / "storage 256": a storage size named by the word, without a unit.
+_CAPACITY = re.compile(r"(?:سعه|capacity|storage)\s*(64|128|256|512|1024)\b" + _UNIT_AFTER)
 # Words that make the request about an accessory FOR a device: then the device's category and
 # brand describe compatibility, not the product wanted ("Switch accessories", "جراب ايفون").
 _ACCESSORY_CUES = {
@@ -159,7 +164,7 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     brands = [
         b.slug
         for b in catalog.catalog.brands
-        if any(_phrase_in(normalize(n), text, words) for n in (b.name, *b.aliases))
+        if any(_phrase_in(normalize(n), text, words) for n in (b.name, *b.aliases, *b.lines))
     ]
     # "Amazon" also names "Amazon Basics": keep the longer match only.
     if "amazon-basics" in brands and "amazon" in brands and "basics" in words:
@@ -195,6 +200,8 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     if m := _STORAGE.search(" ".join(tokens(raw))):
         size = int(m[1]) * (1024 if m[2] == "tb" else 1)
         found = replace(found, storage=str(size))
+    elif m := _CAPACITY.search(text):
+        found = replace(found, storage=m[1])
     return found
 
 

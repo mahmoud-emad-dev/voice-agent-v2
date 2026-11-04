@@ -24,7 +24,7 @@ _PREFIXES = ("وال", "بال", "كال", "فال", "لل", "ال")
 _SUFFIXES = ("ات", "ين", "ون", "ه")  # noqa: RUF001
 # Unit words shoppers write in either language, folded to one spelling.
 UNITS = {
-    "جيجا": "gb", "جيجابايت": "gb", "جيجابايت.": "gb", "جيقا": "gb", "giga": "gb",
+    "جيجا": "gb", "جيجابايت": "gb", "جيجابايت.": "gb", "جيقا": "gb", "قيقا": "gb", "giga": "gb",
     "gigabyte": "gb", "تيرا": "tb", "تيرابايت": "tb", "terabyte": "tb",
     "بوصه": "in", "انش": "in", "انشات": "in", "inch": "in", "inches": "in",
     "واط": "w", "watt": "w", "watts": "w", "مللي": "mah", "ملي": "mah",
