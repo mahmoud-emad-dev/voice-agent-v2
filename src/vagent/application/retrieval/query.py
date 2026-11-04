@@ -158,8 +158,11 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     text = normalize(raw)
     words = set(re.findall(r"\w+(?:-\w+)*", text))
     found = ProductFilters(source="rules")
-    if m := _BETWEEN.search(text):
-        found = replace(found, min_price=_amount(m[1], m[2]), max_price=_amount(m[3], m[4]))
+    # "من"/"from" also opens a bound ("اقل من 4000 و 2 سنه ضمان"): a range counts only when
+    # it is one (low <= high); otherwise the bounds are read on their own.
+    m = _BETWEEN.search(text)
+    if m and (low := _amount(m[1], m[2])) <= (high := _amount(m[3], m[4])):
+        found = replace(found, min_price=low, max_price=high)
     else:
         if m := _MAX.search(text):
             found = replace(found, max_price=_amount(m[1], m[2]))

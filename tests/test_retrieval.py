@@ -85,6 +85,10 @@ def test_query_keeps_raw_normalized_and_identifier_forms() -> None:
         ("speaker from 300 to 500",
          {"category": ["speakers"], "price_min": 300.0, "price_max": 500.0}),
         ("battery from 8 to 10 hours", {"category": ["batteries"]}),
+        ("من 1000 ل 2000", {"price_min": 1000.0, "price_max": 2000.0}),
+        # "من" after a bound is not a range: high below low is read as the bound alone.
+        ("اقل من 4000 و 2 سنه ضمان", {"price_max": 4000.0}),
+        ("between 500 and 300", {}),
         ("Xiaomi phone", {"category": ["smartphones"], "unsold_brand": "Xiaomi"}),
         ("عندكم تلاجات؟", {"unsold_category": "تلاجات"}),
         ("RTX graphics card", {"unsold_brand": "RTX", "unsold_category": "graphics card"}),
