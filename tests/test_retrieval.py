@@ -58,8 +58,15 @@ def test_query_keeps_raw_normalized_and_identifier_forms() -> None:
         # A number with a unit is a size, not a price.
         ("درون وزنه أقل من 250 جرام", {"category": ["drones"]}),
         # For accessories the device and its brand say what it is for, not what is wanted.
-        ("Nintendo Switch accessories under 80", {"price_max": 80.0}),
+        ("Nintendo Switch accessories under 80",
+         {"category": ["gaming-accessories"], "price_max": 80.0}),
         ("جراب ايفون", {"category": ["cases-sleeves"]}),
+        ("Samsung charger", {"category": ["chargers"]}),
+        # The store files a console's cases and docks under gaming accessories.
+        ("جراب نينتندو سويتش", {"category": ["gaming-accessories"]}),
+        # A brand that makes the accessory is the one wanted.
+        ("شاحن انكر", {"brand": ["anker"], "category": ["chargers"]}),
+        ("Sony controller", {"brand": ["sony"], "category": ["controllers"]}),
         # A product line names its brand; a bare model word does not.
         ("Galaxy Watch", {"brand": ["samsung"], "category": ["smartwatches"]}),
         ("Quest 2 بـ 256 جيجا", {"brand": ["meta"], "options": {"storage": "256"}}),
@@ -71,6 +78,10 @@ def test_query_keeps_raw_normalized_and_identifier_forms() -> None:
         ("هاتف سامسونج بسعة 512",
          {"brand": ["samsung"], "category": ["smartphones"], "options": {"storage": "512"}}),
         ("power bank بسعة 20000", {"category": ["power-banks"]}),
+        # A word several categories share counts only when nothing more specific is named.
+        ("سماعة رأس سوني", {"brand": ["sony"], "category": ["headphones"]}),
+        ("سماعات بلوتوث في الأذن", {"category": ["earbuds"]}),
+        ("سماعات بلوتوث", {"category": ["headphones", "earbuds", "speakers"]}),
         ("speaker from 300 to 500",
          {"category": ["speakers"], "price_min": 300.0, "price_max": 500.0}),
         ("battery from 8 to 10 hours", {"category": ["batteries"]}),

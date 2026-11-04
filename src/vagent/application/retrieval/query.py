@@ -14,6 +14,7 @@ stays in the text for ranking.
 """
 
 import re
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -60,6 +61,9 @@ _ACCESSORY_CATEGORIES = {
     "stands-mounts", "hubs-docks", "gaming-accessories", "camera-accessories",
     "audio-accessories", "controllers",
 }  # fmt: skip
+# The store files cases and docks for a console under gaming accessories, not with laptop
+# sleeves and USB hubs.
+_FOR_CONSOLES = {"cases-sleeves": "gaming-accessories", "hubs-docks": "gaming-accessories"}
 
 
 @dataclass(frozen=True)
@@ -169,17 +173,23 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     # "Amazon" also names "Amazon Basics": keep the longer match only.
     if "amazon-basics" in brands and "amazon" in brands and "basics" in words:
         brands.remove("amazon")
-    categories = [
-        c.slug
-        for c in catalog.catalog.categories
-        if c.parent  # leaf categories only: parent names are too broad to filter on
-        and any(_phrase_in(normalize(n), text, words) for n in (c.name.en, c.name.ar, *c.aliases))
-    ]
+    categories = _categories_named(text, words, catalog)
     accessory = bool(words & _ACCESSORY_CUES) or any(c in _ACCESSORY_CATEGORIES for c in categories)
     if accessory:
-        # The device and its brand describe what the accessory is for.
+        # The device describes what the accessory is for, not what is wanted.
+        devices = [c for c in categories if c not in _ACCESSORY_CATEGORIES]
         categories = [c for c in categories if c in _ACCESSORY_CATEGORIES]
-        brands = []
+        if "consoles" in devices:
+            categories = [_FOR_CONSOLES.get(c, c) for c in categories] or ["gaming-accessories"]
+            categories = list(dict.fromkeys(categories))
+        # A brand that makes the accessory is the one wanted ("Anker charger"); a device's
+        # brand only says what it is for ("Samsung case").
+        kinds = set(categories) or _ACCESSORY_CATEGORIES
+        brands = [
+            b
+            for b in brands
+            if any(p.brand == b and p.category in kinds for p in catalog.catalog.products)
+        ]
     found = replace(found, brands=tuple(brands), categories=tuple(categories))
     if not brands:
         unsold = next(
@@ -203,6 +213,22 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     elif m := _CAPACITY.search(text):
         found = replace(found, storage=m[1])
     return found
+
+
+def _categories_named(text: str, words: set[str], catalog: CatalogService) -> list[str]:
+    """The leaf categories the text names (parent names are too broad to filter on). A word
+    several categories share ("سماعه": headphones, earbuds, speakers) counts only when no
+    category is named by a word of its own ("سماعه راس" is headphones only)."""
+    names = {
+        c.slug: {normalize(n) for n in (c.name.en, c.name.ar, *c.aliases)}
+        for c in catalog.catalog.categories
+        if c.parent
+    }
+    owners = Counter(n for ns in names.values() for n in ns)
+    named = {slug: {n for n in ns if _phrase_in(n, text, words)} for slug, ns in names.items()}
+    named = {slug: ns for slug, ns in named.items() if ns}
+    specific = [slug for slug, ns in named.items() if any(owners[n] == 1 for n in ns)]
+    return specific or list(named)
 
 
 def _phrase_in(name: str, text: str, words: set[str]) -> bool:
