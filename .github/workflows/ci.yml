@@ -23,3 +23,21 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run mypy
       - run: uv run pytest -q
+
+  image:
+    # The container image builds and boots (fake model, no keys) and answers /health/ready.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t vagent:ci .
+      - run: >
+          docker run -d --name vagent -p 127.0.0.1:8000:8000
+          -e VAGENT_RUNTIME__ENVIRONMENT=development -e VAGENT_MODEL__PROTOCOL=fake vagent:ci
+      - run: |
+          for i in $(seq 1 60); do
+            curl -fsS http://127.0.0.1:8000/health/ready && exit 0
+            sleep 1
+          done
+          docker logs vagent
+          exit 1
