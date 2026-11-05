@@ -122,6 +122,7 @@ def _measured(records: list[TurnRecord]) -> dict[str, Any]:
     record = records[-1]
     return {
         "tool_calls": [c.model_dump() for c in record.tool_calls],
+        "events": [e.model_dump() for e in record.events],
         "tools_version": record.tools_version,
         "tool_schema_tokens": record.tool_schema_tokens,
         "tool_decision_ms": record.tool_decision_ms,

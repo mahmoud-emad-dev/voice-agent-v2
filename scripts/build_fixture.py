@@ -41,6 +41,20 @@ BRAND_ALIASES = {
     "raspberry-pi": ["راسبيري باي"], "samsung": ["سامسونج", "سامسونغ"], "sonos": ["سونوس"],
     "sony": ["سوني"],
 }  # fmt: skip
+# Product lines that name their brand, for reading filters from a shopper's words. Kept apart
+# from BRAND_ALIASES because those are part of every product's indexed text.
+BRAND_LINES = {
+    "amazon": ["kindle", "كيندل"],
+    "apple": ["iphone", "ايفون", "ipad", "ايباد", "macbook", "ماك بوك", "ماكبوك", "airpods",
+              "ايربودز", "اير بودز"],
+    "google": ["pixel", "بكسل", "بيكسل", "chromecast", "كروم كاست"],
+    "meta": ["quest", "كويست"],
+    "microsoft": ["xbox", "اكس بوكس", "surface", "سيرفس"],
+    "nintendo": ["nintendo switch", "switch lite", "switch oled", "سويتش"],
+    "philips-hue": ["hue", "هيو"],
+    "samsung": ["galaxy", "جالكسي", "جالاكسي", "قالكسي", "جلاكسي"],
+    "sony": ["playstation", "بلايستيشن", "بلاي ستيشن", "ps5", "dualsense", "دول سنس"],
+}  # fmt: skip
 NAME_ALIASES = {
     "iphone": ["ايفون", "آيفون"], "ipad": ["ايباد", "آيباد"], "macbook": ["ماك بوك", "ماكبوك"],
     "airpods": ["ايربودز", "اير بودز"], "galaxy": ["جالكسي", "جالاكسي", "قالكسي"],
@@ -64,15 +78,18 @@ CATEGORY_ALIASES = {
                        "ماوس", "فاره"],
     "hubs-docks": ["hub", "dock", "docking", "هب", "موزع", "هارد", "drive"],
     "stands-mounts": ["stand", "stands", "mount", "holder", "ستاند", "حامل", "قاعده"],
-    "headphones": ["headphone", "headphones", "headset", "سماعه", "سماعات", "هيدفون"],
+    "headphones": ["headphone", "headphones", "headset", "سماعه", "سماعات", "هيدفون", "سماعه راس",
+                   "سماعات راس", "over-ear", "over ear", "on-ear", "on ear"],
     "earbuds": ["earbuds", "earphones", "earbud", "headphones", "headphone", "سماعه", "سماعات",
-                "ايربودز"],
+                "ايربودز", "سماعه اذن", "سماعات اذن", "في الاذن", "buds", "بودز", "in-ear",
+                "in ear"],
     "speakers": ["speaker", "speakers", "سماعه", "سماعات", "مكبر صوت", "سبيكر"],
     "microphones": ["microphone", "mic", "mics", "مايك", "مايكروفون", "ميكروفون"],
     "smart-speakers": ["smart speaker", "smart display", "سماعه ذكيه", "شاشه ذكيه"],
     "smart-lighting": ["bulb", "bulbs", "lights", "lighting", "لمبه", "لمبات", "اضاءه"],
     "tvs-streaming": ["tv", "television", "streaming", "تلفزيون", "تلفاز", "شاشه تلفزيون"],
-    "consoles": ["console", "consoles", "بلايستيشن", "اكس بوكس", "جهاز العاب"],
+    "consoles": ["console", "consoles", "بلايستيشن", "اكس بوكس", "جهاز العاب", "playstation", "ps5",
+                 "xbox", "nintendo switch", "switch lite", "switch oled", "سويتش"],
     "controllers": ["controller", "gamepad", "يد تحكم", "دراع", "جوستيك"],
     "vr": ["vr", "headset vr", "نظاره واقع افتراضي"],
     "cameras": ["camera", "cameras", "كاميرا", "كاميرات"],
@@ -243,6 +260,7 @@ def build(
                 "slug": b["slug"],
                 "name": b["name"]["en"],
                 "aliases": BRAND_ALIASES.get(b["slug"], []),
+                "lines": BRAND_LINES.get(b["slug"], []),
             }
             for b in catalog["brands"]
         ],

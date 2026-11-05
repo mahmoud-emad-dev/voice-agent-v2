@@ -47,12 +47,21 @@ async def test_an_offer_takes_its_exact_terms_from_the_catalog() -> None:
     assert session is not None and session.cart.lines == ()  # offering adds nothing
 
 
+async def test_a_colour_family_word_names_the_one_colour_of_that_family() -> None:
+    cart, _, sid, _ = await setup()
+
+    offer = await cart.propose(CATALOG, sid, "NB-CT-001", 1, "blue")  # options: cobalt-blue
+
+    assert offer.line.options == {"color": "cobalt-blue"}
+
+
 @pytest.mark.parametrize(
     ("product", "variant", "code"),
     [
         ("NB-PH-001", None, "choose_option"),  # storage not chosen
         ("NB-PH-001", "2048", "unknown_option"),
         ("NB-PH-001", "gold 256", "unknown_option"),  # no color axis on this phone
+        ("NB-PH-009", "titanium 256", "unknown_option"),  # natural or black titanium
         ("NB-EB-004", None, "out_of_stock"),
         ("NB-XX-999", None, "unknown_product"),
     ],

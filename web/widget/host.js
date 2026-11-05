@@ -45,6 +45,8 @@ function nabdHost(nabd) {
         color: search.color ? [search.color] : [],
         min_price: search.min_price ?? undefined,
         max_price: search.max_price ?? undefined,
+        // Storage is a variant option; the store filters it as its "storage" facet.
+        attributes: search.storage_gb ? { storage: [String(search.storage_gb)] } : undefined,
         in_stock: search.in_stock ?? undefined,
         sort: SORT_TO_STORE[search.sort] ?? search.sort ?? undefined,
       });

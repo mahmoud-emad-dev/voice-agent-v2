@@ -114,6 +114,24 @@ case where the model first invents a colour option, is refused and then proposes
 Free-text searches went through the ladder (search call p50 / p95 179 / 282 ms, none
 degraded); filter-only searches stayed at 1–2 ms. Turn p50 / p95 2.5 / 4.8 s.
 
+### Release check: hard constraints from the visitor's words
+
+`evals/retrieval/release_r1.jsonl` (27 queries, frozen before the fixes, run once before and
+once after; rule-parser filters, hybrid ladder): constraint precision 0.436 → 0.955, hit@5
+0.818 → 0.955, MRR 0.796 → 0.955, NDCG@5 0.785 → 0.940. The fixes are rule and vocabulary
+changes only: product lines name their brand ("Galaxy", "ايفون"), Gulf "قيقا" and a capacity
+without a unit name a storage size, "from X to Y" is a price range, a word several categories
+share counts only when nothing more specific is named ("سماعة رأس"), an accessory keeps the
+brand that makes it, and a console's cases and docks are gaming accessories. No indexed text
+changed, so no vector changed. Local retrieval work stays about 6 ms at p50 (filter reading
+about 4 ms); the rest of the latency is the hosted query embedding.
+
+Known limits: a newer model of a line the shop sells ("iPhone 17", "Galaxy Z Fold 5") still
+returns the nearest models instead of "not sold" (no-answer recall 0/5 on this set; it needs
+knowledge of model generations, not a rule); a bare "Switch" is not read as the console,
+because it also names light switches; a storage size with no unit or capacity word ("Quest 3
+512") stays text for ranking.
+
 ### What each stage fixed
 
 - **Filters, normalization and aliases**, not BM25 itself, made the lexical leg: constraint

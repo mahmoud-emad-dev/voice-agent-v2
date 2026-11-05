@@ -56,7 +56,7 @@ class CartService:
         variant: str | None,
     ) -> CartProposal:
         """An exact, available line for the product; raises CatalogError if there is none."""
-        options = options_in(catalog.get(product_id), variant or "")
+        options = options_in(catalog.get(product_id), variant or "", catalog)
         line = resolve_line(catalog, product_id, quantity, options)
         proposal = CartProposal(
             proposal_id=secrets.token_urlsafe(12), line=line, created_at=self._clock()
@@ -113,8 +113,11 @@ class CartService:
         return result
 
 
-def options_in(product: Product, text: str) -> dict[str, str]:
-    """The product's option values named in free text: "Black 512 GB" -> color, storage."""
+def options_in(product: Product, text: str, catalog: CatalogService) -> dict[str, str]:
+    """The product's option values named in free text: "Black 512 GB" -> color, storage.
+
+    A colour family word names a colour option when exactly one of the product's colours is
+    in that family ("blue" -> cobalt-blue), as in search; otherwise it is not an option."""
     rest = f"-{_slug(text)}-"
     chosen: dict[str, str] = {}
     for axis, values in product.options.items():
@@ -124,6 +127,11 @@ def options_in(product: Product, text: str) -> dict[str, str]:
                 rest = rest.replace(f"-{value}-", "-", 1)
                 break
     leftover = [w for w in rest.split("-") if w and w not in _NOISE]
+    for word in list(leftover):
+        family = [c for c in product.options.get("color", []) if word in catalog.color_words(c)]
+        if "color" not in chosen and len(family) == 1:
+            chosen["color"] = family[0]
+            leftover.remove(word)
     if leftover:
         hint = "; ".join(f"{a}: {', '.join(v)}" for a, v in product.options.items())
         raise CatalogError("unknown_option", f"options: {hint or 'none'}")

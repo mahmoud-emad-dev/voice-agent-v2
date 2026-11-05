@@ -24,3 +24,20 @@ s23_page:
    cart_count: 1, recent: [category smartphones, opened NB-PH-001]}
 home:
   {view: home, route: /, lang: ar, cart_count: 0}
+# tool_v1 page states (clarification cases).
+airpods_max_page:
+  {view: product, route: /p/apple-airpods-max, lang: en, product: {id: NB-HP-001}, cart_count: 0,
+   recent: [category headphones, opened NB-HP-001]}
+iphone15pro_page:
+  {view: product, route: /p/apple-iphone-15-pro, lang: en, product: {id: NB-PH-009, selected: {storage: "256"}},
+   cart_count: 0, recent: [category smartphones, opened NB-PH-009]}
+cases_after_phones:
+  {view: listing, route: /c/cases-sleeves, lang: en, category: cases-sleeves, total: 9,
+   visible: [{position: 1, id: NB-CS-002}, {position: 2, id: NB-CS-006}, {position: 3, id: NB-CS-004},
+             {position: 4, id: NB-CS-009}],
+   recent: [agent searched google phones, category cases-sleeves]}
+speakers_after_headphones:
+  {view: listing, route: /c/speakers, lang: en, category: speakers, total: 15,
+   visible: [{position: 1, id: NB-SP-001}, {position: 2, id: NB-SP-004}, {position: 3, id: NB-SP-003},
+             {position: 4, id: NB-SP-005}],
+   recent: [agent searched headphones, category speakers]}

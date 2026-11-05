@@ -24,6 +24,7 @@ function results(search) {
     (search.min_price == null || p.price >= search.min_price) &&
     (search.max_price == null || p.price <= search.max_price) &&
     (!search.in_stock || p.stock_status !== "outofstock") &&
+    (!search.storage_gb || p.variants.some((v) => v.options.storage === String(search.storage_gb))) &&
     (!search.use || p.fixture_tags.includes(search.use)) &&
     words.every((w) => p.name.en.toLowerCase().includes(w)));
   return rows.sort(SORTS[search.sort] || SORTS.featured);

@@ -44,6 +44,9 @@ class ToolContext:
     site_id: str
     session: Session
     lang: Literal["ar", "en"]  # the language for localized fields in results
+    # The visitor's message this turn: hard constraints it states are kept even when the
+    # model leaves them out of a search (tools/shop.py).
+    message: str = ""
     catalog: CatalogService | None = None
     policies: PolicyBook | None = None
     cart: CartService | None = None  # proposals only: confirming is the visitor's click

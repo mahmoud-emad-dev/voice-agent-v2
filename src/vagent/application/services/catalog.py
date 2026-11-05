@@ -1,9 +1,9 @@
 """CatalogService: product discovery and lookup over one site's catalog.
 
 P3 search is deterministic: exact filters (category with its subcategories, brand, colour,
-price range, stock, fixture tag) plus simple lexical matching for a free-text query, with
-the same default order as the storefront ("featured": the store's showcase rank). It is
-not the retrieval system: P4 replaces the internals of `search` behind the same call.
+price range, storage size, stock, fixture tag) plus simple lexical matching for a free-text
+query, with the same default order as the storefront ("featured": the store's showcase
+rank). It is not the retrieval system: P4 replaces the internals of `search` behind the same call.
 
 Filters mean what the storefront's own filters mean, so a search the agent runs can be
 shown on the page with the page's filters and list the same products.
@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from vagent.domain.catalog import Catalog, Product
+from vagent.domain.catalog import Catalog, Product, Variant
 
 Sort = Literal["featured", "relevance", "price_asc", "price_desc", "rating", "newest"]
 CatalogErrorCode = Literal[
@@ -50,6 +50,7 @@ class ProductQuery:
     min_price: float | None = None
     max_price: float | None = None
     in_stock: bool | None = None
+    storage_gb: int | None = None  # a variant option: price and stock are checked on it
     tag: str | None = None
     sort: Sort | None = None
     limit: int = 5
@@ -200,16 +201,31 @@ class CatalogService:
 
     def color_matches(self, product: Product, color: str) -> bool:
         """The product comes in the colour (slug) or a colour of that family ("green")."""
-        for slug in product.colors:
-            known = self._colors.get(slug)
-            words = (
-                {slug, *normalize(known.name.en).split(), *normalize(known.name.ar).split()}
-                if known
-                else {slug}
-            )
-            if color in words:
-                return True
-        return False
+        return any(color in self.color_words(slug) for slug in product.colors)
+
+    def color_words(self, slug: str) -> set[str]:
+        """The slug and the words of its English and Arabic names: its colour families."""
+        known = self._colors.get(slug)
+        if known is None:
+            return {slug}
+        return {slug, *normalize(known.name.en).split(), *normalize(known.name.ar).split()}
+
+    def storage_offers(self, p: Product, q: ProductQuery) -> list[Variant]:
+        """The product's variants with the storage size asked for that themselves meet the
+        price bounds and stock filter, cheapest first. Storage is checked on the same
+        variant as the price: a 256 GB variant under budget does not make a 512 GB request
+        true. Products without a storage option have none (as on the storefront's facet)."""
+        if q.storage_gb is None:
+            return []
+        offers = [
+            v
+            for v in p.variants
+            if v.options.get("storage") == str(q.storage_gb)
+            and (q.min_price is None or v.price >= q.min_price)
+            and (q.max_price is None or v.price <= q.max_price)
+            and not (q.in_stock and v.stock_status == "outofstock")
+        ]
+        return sorted(offers, key=lambda v: v.price)
 
     def _matches(self, p: Product, q: ProductQuery) -> bool:
         if q.category and not self.in_category(p, q.category):
@@ -218,10 +234,14 @@ class CatalogService:
             return False
         if q.color and not self.color_matches(p, q.color):
             return False
-        if q.min_price is not None and p.price < q.min_price:
-            return False
-        if q.max_price is not None and p.price > q.max_price:
-            return False
+        if q.storage_gb is not None:
+            if not self.storage_offers(p, q):  # price checked on the matching variant
+                return False
+        else:
+            if q.min_price is not None and p.price < q.min_price:
+                return False
+            if q.max_price is not None and p.price > q.max_price:
+                return False
         if q.in_stock and not p.in_stock:
             return False
         return not (q.tag and q.tag not in p.fixture_tags and q.tag not in p.compat)
