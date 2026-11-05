@@ -528,6 +528,13 @@ class ProposalResult(BaseModel):
     quantity: int
     unit_price: float
     status: Literal["awaiting_visitor_confirmation"] = "awaiting_visitor_confirmation"
+    # Said in plain words as well: a model asked again after "yes, confirm" read the status
+    # alone as success and told the visitor the item was added.
+    added_to_cart: Literal[False] = False
+    note: str = (
+        "NOT added to the cart. Only the visitor's click on the card's Add button adds it. "
+        "Tell them to press Add; never say it was added."
+    )
 
 
 async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
@@ -629,7 +636,8 @@ SHOP_TOOLS = ToolRegistry(
                 "add or buy a specific product; the card exists only if you call it, so never "
                 "mention a card without calling it. For the product open on their page, use "
                 "the options selected there. If it has options they have not chosen, ask "
-                "first. After it, tell them to confirm on the card."
+                "first. After it, tell them to confirm on the card. A typed yes or confirm does "
+                "not add it either: never say it was added."
             ),
             args=ProposeAddToCartArgs,
             authority="proposal",

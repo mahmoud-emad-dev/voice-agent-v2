@@ -7,6 +7,8 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
+from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.application.cart import CartService
 from vagent.application.ports import ToolCall
 from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import SHOP_TOOLS, SearchProductsArgs, site_vocab
@@ -243,6 +245,27 @@ async def test_ok_calls_emit_verified_events_and_failures_none() -> None:
     assert found.kind == "products_found" and found.total == 2
     assert found.search.category == "smartwatches" and found.search.sort == "featured"
     assert viewed.kind == "product_viewed" and viewed.product_id == "NB-SW-001"
+
+
+async def test_a_proposal_says_plainly_that_nothing_was_added() -> None:
+    # A model asked again after a typed "yes, confirm" read the status alone as success.
+    store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
+    sess = await store.create("demo-electronics")
+    ctx = ToolContext(
+        site_id="demo-electronics",
+        session=sess,
+        lang="ar",
+        catalog=CATALOG,
+        policies=POLICIES,
+        cart=CartService(store),
+    )
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    offer = await call(t, "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "256"})
+    assert offer["status"] == "awaiting_visitor_confirmation"
+    assert offer["added_to_cart"] is False
+    assert offer["note"].startswith("NOT added to the cart")
+    stored = await store.get(sess.session_id)
+    assert stored is not None and stored.cart.count == 0
 
 
 def test_no_tool_can_change_the_cart_or_order() -> None:
