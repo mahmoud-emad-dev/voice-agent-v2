@@ -29,7 +29,7 @@ from vagent.bootstrap import (
 )
 from vagent.config import Settings
 from vagent.domain.page import PageState
-from vagent.domain.sessions import SessionMessage, SessionSummary
+from vagent.domain.sessions import Scope, SessionMessage, SessionSummary
 from vagent.domain.turns import TurnRequest
 from vagent.observability.measurement import TurnRecord
 
@@ -145,11 +145,13 @@ async def _seed(
     history: list[dict[str, str]],
     summary: str | None,
 ) -> str:
-    session_id = (await store.create(site_id)).session_id
+    # Evaluations are trusted in-process callers: the tenant comes from the site registry.
+    tenant_id = load_sites()[site_id].tenant_id
+    key = (await store.create(Scope(tenant_id=tenant_id, site_id=site_id))).key
     now = datetime.now(UTC)
-    await store.append(session_id, [SessionMessage(**m, at=now) for m in history])
+    await store.append(key, [SessionMessage(**m, at=now) for m in history])
     if summary:
         # Written earlier, possibly by another model: the turn must rebuild from it.
         seeded = SessionSummary(text=summary, covers_messages=1, source="eval:summary", at=now)
-        await store.set_summary(session_id, seeded, folded=0)
-    return session_id
+        await store.set_summary(key, seeded, folded=0)
+    return key.session_id

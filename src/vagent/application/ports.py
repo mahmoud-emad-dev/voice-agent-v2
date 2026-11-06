@@ -3,8 +3,8 @@
 The text model has real implementations per API protocol plus a deterministic fake.
 Provider SDKs, HTTP details and error classes stay in the adapters; the application sees
 only ModelResponse, ModelError and the provider-neutral tool types (ToolDeclaration,
-ToolCall, ToolReply). The session store is in memory now and moves to a
-database later behind the same port.
+ToolCall, ToolReply). The session store has a PostgreSQL implementation for every
+deployment and an in-memory one for development and fast tests.
 """
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Session, SessionMessage, SessionSummary
+from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
 # timeout: no complete answer in time. rate_limited: the provider refused for quota.
@@ -159,36 +159,55 @@ class EmbeddingPort(Protocol):
 
 
 class UnknownSession(Exception):
-    """No such session for this site: never created, expired, or another site's."""
+    """No such session in this scope: never created, expired, or another tenant's, site's or
+    visitor's (all answered alike, so a caller learns nothing about other scopes)."""
 
 
 class SessionStore(Protocol):
-    """Application sessions. The store creates session ids; callers never choose them."""
+    """Application sessions, always addressed within a server-resolved Scope.
 
-    async def create(self, site_id: str) -> Session: ...
+    The store creates session ids; callers never choose them. Every write is its own short
+    transaction and moves the session's idle expiry; no model call ever runs inside one.
+    """
 
-    async def get(self, session_id: str) -> Session | None:
-        """The session, or None if it does not exist or has expired."""
+    async def create(self, scope: Scope) -> Session: ...
+
+    async def get(self, scope: Scope, session_id: str) -> Session | None:
+        """The session, or None if it does not exist in this scope or has expired."""
         ...
 
-    async def append(self, session_id: str, messages: Sequence[SessionMessage]) -> None:
-        """Add messages to the end. Raises UnknownSession."""
+    async def append(self, key: SessionKey, messages: Sequence[SessionMessage]) -> None:
+        """Add messages to the end, in order. Raises UnknownSession."""
         ...
 
-    async def set_summary(self, session_id: str, summary: SessionSummary, folded: int) -> None:
-        """Replace the summary and drop the `folded` oldest messages it now covers.
+    async def set_summary(self, key: SessionKey, summary: SessionSummary, folded: int) -> None:
+        """Replace the summary and drop the `folded` oldest messages it now covers, together.
 
-        Raises UnknownSession.
+        Raises UnknownSession, or ValueError when fewer messages are stored.
         """
         ...
 
-    async def set_page(self, session_id: str, page: PageState) -> None:
+    async def set_page(self, key: SessionKey, page: PageState) -> None:
         """Remember the visitor's latest page state. Raises UnknownSession."""
         ...
 
-    async def update(self, session_id: str, change: Callable[[Session], Session]) -> Session:
-        """Replace the session with `change(session)` atomically: no other write lands in
-        between, so check-then-write effects (a cart confirmation) happen once. `change`
-        must not block. Returns the new session. Raises UnknownSession.
+    async def update(self, key: SessionKey, change: Callable[[Session], Session]) -> Session:
+        """Replace the session state (page, cart, offers) with `change(session)` atomically: no
+        other write lands in between, so check-then-write effects (a cart confirmation)
+        happen once. `change` must not block and must leave messages and summary alone
+        (ValueError otherwise). Returns the new session. Raises UnknownSession.
         """
+        ...
+
+    async def claim_turn(self, key: SessionKey) -> str | None:
+        """Start a turn: a lease token, or None while another turn of the session holds one.
+
+        One turn at a time per session, across processes. A lease ends at release_turn, or
+        by itself after the store's lease time (a crashed process cannot block a session for
+        longer). Raises UnknownSession.
+        """
+        ...
+
+    async def release_turn(self, key: SessionKey, token: str) -> None:
+        """End the turn holding `token` (nothing happens if its lease has already gone)."""
         ...

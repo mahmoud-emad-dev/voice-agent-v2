@@ -101,7 +101,7 @@ class Summarizer:
             source=f"{self._prompt.source}|model:{self._model.info.route}:{self._model.info.model_id}",
             at=datetime.now(UTC),
         )
-        await self._store.set_summary(session.session_id, summary, fold)
+        await self._store.set_summary(session.key, summary, fold)
         updated = session.model_copy(
             update={"summary": summary, "messages": session.messages[fold:]}
         )

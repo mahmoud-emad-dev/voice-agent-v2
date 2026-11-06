@@ -10,6 +10,9 @@ from vagent.application.cart import CartService
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.bootstrap import load_catalogs, load_sites
 from vagent.domain.catalog import Catalog
+from vagent.domain.sessions import Scope, SessionKey
+
+SCOPE = Scope(tenant_id="demo", site_id="demo-electronics")
 
 pytestmark = pytest.mark.anyio
 
@@ -24,11 +27,11 @@ class Clock:
         return self.now
 
 
-async def setup() -> tuple[CartService, InMemorySessionStore, str, Clock]:
+async def setup() -> tuple[CartService, InMemorySessionStore, SessionKey, Clock]:
     store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
     clock = Clock()
-    session = await store.create("demo-electronics")
-    return CartService(store, clock=clock), store, session.session_id, clock
+    session = await store.create(SCOPE)
+    return CartService(store, clock=clock), store, session.key, clock
 
 
 async def test_an_offer_takes_its_exact_terms_from_the_catalog() -> None:
@@ -43,7 +46,7 @@ async def test_an_offer_takes_its_exact_terms_from_the_catalog() -> None:
         2,
     )
     assert line.unit_price == 5199  # the 512 variant's price, not the product's lowest
-    session = await store.get(sid)
+    session = await store.get(sid.scope, sid.session_id)
     assert session is not None and session.cart.lines == ()  # offering adds nothing
 
 
@@ -94,7 +97,7 @@ async def test_confirm_adds_the_line_once_however_often_it_is_clicked() -> None:
 
     assert first.status == "added"
     assert {again.status, other.status, *(r.status for r in racing)} == {"already_added"}
-    session = await store.get(sid)
+    session = await store.get(sid.scope, sid.session_id)
     assert session is not None and session.cart.count == 1 and session.cart.subtotal == 4699
 
 
@@ -104,7 +107,7 @@ async def test_two_offers_of_one_variant_add_up() -> None:
         offer = await cart.propose(CATALOG, sid, "NB-PH-001", 1, "256")
         await cart.confirm(CATALOG, sid, offer.proposal_id, f"key-{offer.proposal_id}")
 
-    session = await store.get(sid)
+    session = await store.get(sid.scope, sid.session_id)
     assert session is not None and [(x.sku, x.quantity) for x in session.cart.lines] == [
         ("NB-PH-001-LAVENDER-256", 2)
     ]
@@ -119,14 +122,14 @@ async def test_a_price_change_since_the_offer_is_revalidated_not_added() -> None
 
     assert result.status == "changed" and result.line is not None
     assert result.line.unit_price == 4999
-    session = await store.get(sid)
+    session = await store.get(sid.scope, sid.session_id)
     assert session is not None and session.cart.lines == ()
 
 
 async def test_an_old_or_foreign_offer_is_expired() -> None:
     cart, store, sid, clock = await setup()
     offer = await cart.propose(CATALOG, sid, "NB-PH-001", 1, "256")
-    other = (await store.create("demo-electronics")).session_id
+    other = (await store.create(SCOPE)).key
 
     foreign = await cart.confirm(CATALOG, other, offer.proposal_id, "click-0001")
     clock.now += timedelta(minutes=16)

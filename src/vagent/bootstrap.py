@@ -255,12 +255,15 @@ def build_turn_service(
     policies: Mapping[str, PolicyBook] | None = None,
     retrieval: Retrieval | None = None,
 ) -> TurnService:
-    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store;
+    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
+    app passes the PostgreSQL store when a database is configured);
     `record` (turn records) to appending to the configured turn ledger; site data to the
     fixtures; no `retrieval`: free-text search uses the catalog's word matching."""
     if sessions is None:
         sessions = InMemorySessionStore(
-            idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
+            idle_ttl_s=settings.sessions.idle_ttl_s,
+            max_sessions=settings.sessions.max_sessions,
+            lease_ttl_s=settings.sessions.lease_ttl_s,
         )
     summary_settings = settings.summary_model if summary_model else None
     summary_model = summary_model or model

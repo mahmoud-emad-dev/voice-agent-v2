@@ -178,15 +178,22 @@ class RetrievalSettings(BaseModel):
 
 
 class SessionSettings(BaseModel):
-    """Server-held conversations (in memory) and when older messages become a summary.
+    """Server-held conversations (PostgreSQL, or process memory in development without a
+    database) and when older messages become a summary.
 
     Messages not yet summarized are folded into the summary once there are more than
     `context.recent_max_messages` of them or they pass `summary_trigger_tokens`; the newest
     `keep_recent_messages` stay verbatim.
     """
 
+    # A session not written for this long can no longer be continued.
     idle_ttl_s: float = Field(default=1800, gt=0)
+    # In-memory store only: past this many sessions the least recently used goes.
     max_sessions: int = Field(default=1000, gt=0)
+    # A turn holds its session for at most this long; normally it releases it when done. It
+    # bounds how long a crashed process can keep a session busy. Longer than any turn: model
+    # timeout, tool rounds and a summary fold together.
+    lease_ttl_s: float = Field(default=60, gt=0)
     summary_prompt_version: str = Field(default="summary_v2", pattern=r"^[a-z0-9_]+$")
     summary_trigger_tokens: int = Field(default=1200, gt=0)
     keep_recent_messages: int = Field(default=6, ge=2)

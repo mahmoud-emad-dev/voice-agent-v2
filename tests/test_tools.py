@@ -16,7 +16,7 @@ from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry,
 from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.cart import Cart, CartLine
 from vagent.domain.catalog import PolicyBook
-from vagent.domain.sessions import Session
+from vagent.domain.sessions import Scope, Session
 
 CATALOG = load_catalogs(load_sites())["demo-electronics"]
 POLICIES = PolicyBook.model_validate_json(
@@ -29,6 +29,7 @@ pytestmark = pytest.mark.anyio
 def session(cart: Cart | None = None) -> Session:
     return Session(
         session_id="s" * 16,
+        tenant_id="demo",
         site_id="demo-electronics",
         created_at=datetime.now(UTC),
         cart=cart or Cart(),
@@ -250,7 +251,7 @@ async def test_ok_calls_emit_verified_events_and_failures_none() -> None:
 async def test_a_proposal_says_plainly_that_nothing_was_added() -> None:
     # A model asked again after a typed "yes, confirm" read the status alone as success.
     store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
-    sess = await store.create("demo-electronics")
+    sess = await store.create(Scope(tenant_id="demo", site_id="demo-electronics"))
     ctx = ToolContext(
         site_id="demo-electronics",
         session=sess,
@@ -264,7 +265,7 @@ async def test_a_proposal_says_plainly_that_nothing_was_added() -> None:
     assert offer["status"] == "awaiting_visitor_confirmation"
     assert offer["added_to_cart"] is False
     assert offer["note"].startswith("NOT added to the cart")
-    stored = await store.get(sess.session_id)
+    stored = await store.get(sess.key.scope, sess.session_id)
     assert stored is not None and stored.cart.count == 0
 
 
