@@ -17,6 +17,7 @@ from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.adapters.outbound.otlp import TraceExporter
+from vagent.adapters.outbound.postgres.database import check_schema, create_engine
 from vagent.application.ports import TextModelPort
 from vagent.bootstrap import (
     build_model,
@@ -40,6 +41,16 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         loaded: list[str] = app.state.loaded
+        engine = None
+        if settings.database.url is not None:
+            engine = create_engine(settings.database)
+            try:
+                await check_schema(engine)
+            except BaseException:
+                await engine.dispose()
+                raise
+        app.state.database = engine
+        loaded.append("database")
         text_model = model or build_model(settings.model)
         # A separate summary model only when configured (and never with an injected model).
         summary_model = None
@@ -77,6 +88,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             await text_model.aclose()
             if summary_model:
                 await summary_model.aclose()
+            if engine:
+                await engine.dispose()
             logger.info("shutdown complete")
 
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
@@ -85,6 +98,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.run_id = configure_logging(settings)
     app.state.settings = settings
     app.state.loaded = []
+    app.state.database = None
     app.state.limits = TurnLimits(settings.limits)
     if settings.http.cors_origins:
         app.add_middleware(

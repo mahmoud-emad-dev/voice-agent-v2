@@ -14,6 +14,7 @@ def test_nested_environment_variables_load_typed_values(monkeypatch: pytest.Monk
     monkeypatch.setenv("VAGENT_MODEL__PROTOCOL", "openai_chat")
     monkeypatch.setenv("VAGENT_MODEL__BASE_URL", "https://llm.example/v1")
     monkeypatch.setenv("VAGENT_MODEL__API_KEY", "secret-value")
+    monkeypatch.setenv("VAGENT_DATABASE__URL", "postgresql+psycopg://vagent@/vagent?host=/run/x")
 
     settings = Settings(_env_file=None)
 
@@ -22,6 +23,29 @@ def test_nested_environment_variables_load_typed_values(monkeypatch: pytest.Monk
     assert settings.observability.resource_ledger_path == Path("/data/ledger.jsonl")
     assert settings.model.protocol == "openai_chat"
     assert "secret-value" not in repr(settings)
+    assert (
+        settings.database.url is not None
+        and "host=/run/x" in settings.database.url.get_secret_value()
+    )
+
+
+def test_a_deployment_needs_a_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Sessions in process memory vanish on restart: only development may run without one.
+    monkeypatch.setenv("VAGENT_RUNTIME__ENVIRONMENT", "production")
+    monkeypatch.setenv("VAGENT_MODEL__PROTOCOL", "openai_chat")
+    monkeypatch.setenv("VAGENT_MODEL__BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("VAGENT_MODEL__API_KEY", "secret-value")
+
+    with pytest.raises(ValidationError, match=r"database\.url is required"):
+        Settings(_env_file=None)
+
+
+def test_the_pool_cannot_open_more_than_ten_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VAGENT_DATABASE__POOL_SIZE", "8")
+    monkeypatch.setenv("VAGENT_DATABASE__MAX_OVERFLOW", "3")
+
+    with pytest.raises(ValidationError, match="exceeds 10 connections"):
+        Settings(_env_file=None)
 
 
 def test_the_deployment_example_parses_once_its_blanks_are_filled(

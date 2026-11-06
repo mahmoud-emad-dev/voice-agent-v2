@@ -196,7 +196,7 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).
-- Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). Readiness probes nothing outside the process.
+- Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: database, model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). With a database configured, each probe also runs one bounded query: an unreachable database, or a schema not at the version the release needs, answers 503 with `database` missing. Nothing else outside the process is probed.
 - Product APIs live under `/api/v1/...`. Cross-origin browser calls are allowed only from the origins in `VAGENT_HTTP__CORS_ORIGINS`.
 - Edge limits (P5) guard every turn before any model call: token buckets per client IP and per site, a daily cap on all turns (UTC day), and a request body limit; over a limit the answer is 429 with `Retry-After` (413 for a body). The client IP is the direct peer unless that peer is one of `VAGENT_HTTP__TRUSTED_PROXIES`; only then is the proxy's header believed. Limits live in process memory, like sessions.
 - An optional static folder (`VAGENT_HTTP__SITE_DIR`, e.g. a demo store) is mounted at `/` after every route, so the host page, widget and API share one origin.

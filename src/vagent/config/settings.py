@@ -192,6 +192,30 @@ class SessionSettings(BaseModel):
     keep_recent_messages: int = Field(default=6, ge=2)
 
 
+class DatabaseSettings(BaseModel):
+    """PostgreSQL, where application state lives (sessions, visitors, preferences).
+
+    No URL: sessions stay in process memory, which only development allows. The URL may name
+    a Unix socket and no password (`postgresql+psycopg://vagent@/vagent?host=/run/postgresql`,
+    peer authentication). The schema is migrated by the operator (`alembic upgrade head`),
+    never by the service; startup and readiness check that it is at the version this code
+    expects.
+
+    Transactions last milliseconds (no model call runs inside one), so a few connections
+    serve many sessions: pool_size + max_overflow is the most this process opens.
+    """
+
+    url: SecretStr | None = None
+    pool_size: int = Field(default=4, ge=1, le=10)
+    max_overflow: int = Field(default=2, ge=0, le=10)
+    # How long a request waits for a free pooled connection before it fails.
+    pool_timeout_s: float = Field(default=5, gt=0)
+    # How long opening a new connection may take (whole seconds, as the driver takes it).
+    connect_timeout_s: int = Field(default=5, gt=0)
+    # Any statement running longer is cancelled by the server.
+    statement_timeout_ms: int = Field(default=5000, gt=0)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="VAGENT_",
@@ -213,6 +237,7 @@ class Settings(BaseSettings):
     page: PageSettings = PageSettings()
     tools: ToolSettings = ToolSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
+    database: DatabaseSettings = DatabaseSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 
@@ -227,6 +252,11 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name}.protocol 'fake' needs runtime.environment 'development'")
             if model.protocol != "fake" and not (model.base_url and model.api_key):
                 raise ValueError(f"{name}.protocol {model.protocol!r} needs base_url and api_key")
+        # Sessions in process memory are lost on every restart: development only.
+        if self.database.url is None and self.runtime.environment != "development":
+            raise ValueError("database.url is required outside runtime.environment 'development'")
+        if self.database.pool_size + self.database.max_overflow > 10:
+            raise ValueError("database.pool_size + database.max_overflow exceeds 10 connections")
         if self.sessions.keep_recent_messages > self.context.recent_max_messages:
             raise ValueError("sessions.keep_recent_messages exceeds context.recent_max_messages")
         return self

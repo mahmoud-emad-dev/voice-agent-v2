@@ -1,13 +1,16 @@
 # systemd unit for one vagent service on a server (template: adjust the port and paths).
 #
+# PostgreSQL on the same machine starts first when it is there (Wants= on a missing unit is
+# harmless); a database that is not ready yet stops the start, and systemd tries again.
+#
 # Layout: releases unpacked in /opt/vagent/releases/<commit>, installed by install.sh, with
 # /opt/vagent/current pointing at the live one; settings in /etc/vagent/vagent.env (root
 # owned, mode 0600: it holds the model and embedding keys); state (turn ledger, vector
 # cache) in /var/lib/vagent, the only place the service may write.
 [Unit]
 Description=Voice Agent V2 (vagent)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
 # A start that keeps failing (a bad setting, a provider refusing the index build) must not
 # keep calling a rate-limited API: at most 3 starts in 10 minutes, then systemd stops trying
 # until an operator runs `systemctl reset-failed vagent` (the deploy script does).

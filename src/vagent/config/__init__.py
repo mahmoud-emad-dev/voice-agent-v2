@@ -1,5 +1,6 @@
 from vagent.config.settings import (
     ContextSettings,
+    DatabaseSettings,
     LimitSettings,
     ModelSettings,
     ObservabilitySettings,
@@ -11,6 +12,7 @@ from vagent.config.settings import (
 
 __all__ = [
     "ContextSettings",
+    "DatabaseSettings",
     "LimitSettings",
     "ModelSettings",
     "ObservabilitySettings",
