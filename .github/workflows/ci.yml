@@ -12,6 +12,17 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The tests that depend on PostgreSQL run against the same major as the servers.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 15
+    env:
+      VAGENT_TEST_DATABASE_URL: postgresql+psycopg://postgres:ci-only@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
