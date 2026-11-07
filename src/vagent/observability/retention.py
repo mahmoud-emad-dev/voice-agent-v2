@@ -1,4 +1,4 @@
-"""Deletes turn-ledger lines older than the retention period (`vagent-prune`).
+"""Deletes turn-ledger lines older than the retention period (run by `vagent-prune`).
 
 The turn ledger holds visitor-derived content (tool arguments, search queries), so a
 deployment keeps it for a stated time only; a daily timer runs this command
@@ -14,13 +14,6 @@ import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-
-import structlog
-
-from vagent.config import Settings
-from vagent.observability.logging import configure_logging
-
-logger = structlog.stdlib.get_logger("vagent.retention")
 
 
 @dataclass(frozen=True)
@@ -54,21 +47,3 @@ def _older(line: str, cutoff: datetime) -> bool:
     except ValueError, KeyError, TypeError:
         return False
     return at < cutoff
-
-
-def main() -> None:
-    settings = Settings()
-    configure_logging(settings)
-    obs = settings.observability
-    result = prune_ledger(obs.turn_ledger_path, keep_days=obs.retention_days)
-    logger.info(
-        "ledger pruned",
-        ledger="turns",
-        keep_days=obs.retention_days,
-        removed=result.removed,
-        kept=result.kept,
-    )
-
-
-if __name__ == "__main__":
-    main()

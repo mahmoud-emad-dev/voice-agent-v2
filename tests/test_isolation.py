@@ -13,7 +13,7 @@ from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from tests.conftest import Postgres, needs_postgres
+from tests.conftest import Postgres, needs_postgres, register_tenants
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.postgres.database import create_engine as create_app_engine
 from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenceStore
@@ -32,20 +32,9 @@ ACME = ("acme", "acme-shop")
 BETA = ("beta", "beta-shop")
 
 
-def register(db: Postgres) -> None:
-    owner = create_engine(db.owner_url)
-    with owner.begin() as conn:
-        for tenant, site in (ACME, BETA):
-            conn.execute(text("INSERT INTO tenants (id) VALUES (:t)"), {"t": tenant})
-            conn.execute(
-                text("INSERT INTO sites (id, tenant_id) VALUES (:s, :t)"), {"s": site, "t": tenant}
-            )
-    owner.dispose()
-
-
 @asynccontextmanager
 async def app_engine(db: Postgres) -> AsyncIterator[AsyncEngine]:
-    register(db)
+    register_tenants(db, ACME, BETA)
     engine = create_app_engine(DatabaseSettings(url=SecretStr(db.sync_url(db.app_url))))
     try:
         yield engine

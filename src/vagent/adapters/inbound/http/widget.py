@@ -6,12 +6,17 @@ site's public id, as the embed snippet names it (data-site). The server resolves
 from its own registry, keeps the visitor an earlier valid token names (if it still exists)
 or creates a new anonymous one, and answers a signed token for that scope. Every later call
 uses the token, so its site and visitor can no longer be changed by the browser.
+
+DELETE /api/v1/widget/visitor deletes the visitor the token names, with everything it owns
+(conversations, messages, preferences): the visitor's "delete my data". The token then
+stops working; the next page load starts a new visitor.
 """
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.limits import limit_bootstrap
+from vagent.adapters.inbound.http.visitor import VisitorScope
 from vagent.application.identity import InvalidToken, VisitorTokens
 from vagent.application.ports import VisitorStore
 from vagent.domain.sessions import Scope
@@ -78,3 +83,14 @@ async def _returning(
     if (scope.tenant_id, scope.site_id) != (site.tenant_id, site.site_id):
         return None
     return scope if await visitors.touch(scope) else None
+
+
+@router.delete(
+    "/visitor",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={401: {"description": "no valid visitor token"}},
+)
+async def delete_visitor(scope: VisitorScope, request: Request) -> None:
+    visitors: VisitorStore = request.app.state.visitors
+    # Already gone (a second click, another tab) is the same outcome: nothing is kept.
+    await visitors.delete(scope)

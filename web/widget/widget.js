@@ -23,6 +23,8 @@ const TEXT = {
     limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
                demo_resting: "The demo is resting for today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
     outOfStock: "Out of stock",
+    forget: "Delete my data", forgetSure: "Delete everything? Click again",
+    forgotten: "Deleted: this conversation and your saved preferences are gone.",
     add: "Add to cart", notNow: "Not now", adding: "Adding…",
     offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
              expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added" },
@@ -38,6 +40,8 @@ const TEXT = {
     limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
                demo_resting: "العرض التجريبي في استراحة اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
     outOfStock: "غير متوفر",
+    forget: "احذف بياناتي", forgetSure: "حذف كل شيء؟ اضغط مرة أخرى",
+    forgotten: "تم الحذف: لم تعد المحادثة ولا تفضيلاتك المحفوظة موجودة.",
     add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
     offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
              expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة" },
@@ -81,19 +85,21 @@ class AgentWidget extends HTMLElement {
       <button class="launcher" type="button"><span class="orb"></span></button>
       <section class="panel" role="dialog" hidden>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
-          <button class="close" type="button">×</button></header>
+          <button class="forget" type="button"></button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
         <ol class="log"></ol>
         <form><textarea rows="1" maxlength="2000"></textarea><button class="send" type="submit">➤</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
-                notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send") };
+                notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
+                forget: $(".forget") };
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
     this.ui.close.addEventListener("click", () => this.toggle(false));
+    this.ui.forget.addEventListener("click", () => this.forget());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
     // Typed text takes its own direction; the empty field (its placeholder) the widget's.
     const direction = () => { this.ui.input.dir = this.ui.input.value ? "auto" : ""; };
@@ -121,6 +127,7 @@ class AgentWidget extends HTMLElement {
     this.ui.title.textContent = this.t.title;
     this.ui.launcher.setAttribute("aria-label", this.t.open);
     this.ui.close.setAttribute("aria-label", this.t.close);
+    this.ui.forget.textContent = this.t.forget;
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.input.placeholder = this.t.placeholder;
     this.ui.panel.setAttribute("aria-label", this.t.title);
@@ -389,6 +396,23 @@ class AgentWidget extends HTMLElement {
 
   scrollLog() {
     this.ui.log.scrollTop = this.ui.log.scrollHeight;
+  }
+
+  /** Delete this visitor on the server (two clicks), then everything this tab kept. */
+  async forget() {
+    if (!this.forgetArmed) {
+      this.forgetArmed = true;
+      this.ui.forget.textContent = this.t.forgetSure;
+      setTimeout(() => { this.forgetArmed = false; this.ui.forget.textContent = this.t.forget; }, 5000);
+      return;
+    }
+    this.forgetArmed = false;
+    const ok = await this.api.forgetMe().catch(() => false);
+    if (!ok) { this.setStatus(this.t.failed, "error"); return; }
+    for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
+    this.ui.log.replaceChildren();
+    this.ui.forget.textContent = this.t.forget;
+    this.setStatus(this.t.forgotten);
   }
 
   savedLog() {

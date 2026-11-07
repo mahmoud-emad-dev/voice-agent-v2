@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).parents[1] / "deploy" / "release.sh"
-UNITS = ("vagent.service", "vagent-prune.service", "vagent-prune.timer")
+UNITS = (
+    "vagent.service",
+    "vagent-prune.service",
+    "vagent-prune.timer",
+    "vagent-db-backup.service",
+    "vagent-db-backup.timer",
+)
 
 
 def stub(folder: Path, name: str, body: str) -> None:

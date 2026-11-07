@@ -202,6 +202,11 @@ class VisitorStore(Protocol):
         """Record that the visitor is back; False if it no longer exists."""
         ...
 
+    async def delete(self, scope: Scope) -> bool:
+        """Delete the visitor and everything it owns (sessions, messages, preferences);
+        False if it did not exist."""
+        ...
+
 
 class SessionStore(Protocol):
     """Application sessions, always addressed within a server-resolved Scope.

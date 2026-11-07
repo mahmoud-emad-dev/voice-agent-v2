@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from vagent.observability import retention
+from vagent import prune
 from vagent.observability.measurement import UIAckRecord, append_record
 from vagent.observability.retention import prune_ledger
 
@@ -58,7 +58,7 @@ def test_the_command_uses_the_configured_ledger_and_period(
     monkeypatch.chdir(tmp_path)  # no .env from the working copy
     monkeypatch.setenv("VAGENT_OBSERVABILITY__TURN_LEDGER_PATH", str(ledger))
     monkeypatch.setenv("VAGENT_OBSERVABILITY__RETENTION_DAYS", "7")
-    retention.main()
+    prune.main()
     assert len(ledger.read_text().splitlines()) == 1
     log = json.loads(capsys.readouterr().err.strip().splitlines()[-1])
     assert (log["event"], log["removed"], log["kept"], log["keep_days"]) == (

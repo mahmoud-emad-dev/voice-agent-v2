@@ -22,7 +22,8 @@ show() { systemctl show "$service" -p "$1" --value; }
 log() { echo "release: $*"; }
 
 "$release/deploy/install.sh" "$release"
-for unit in vagent.service vagent-prune.service vagent-prune.timer; do
+for unit in vagent.service vagent-prune.service vagent-prune.timer \
+            vagent-db-backup.service vagent-db-backup.timer; do
   install -m 0644 "$release/deploy/$unit" "$units/$unit"
 done
 previous="$(readlink "$home/current" || true)"
@@ -35,7 +36,7 @@ if [[ $drill == --drill-fail ]]; then
   printf '[Service]\nEnvironmentFile=%s/drill.env\n' "$etc" > "$units/$service.service.d/drill.conf"
 fi
 systemctl daemon-reload
-systemctl enable --now vagent-prune.timer
+systemctl enable --now vagent-prune.timer vagent-db-backup.timer
 systemctl reset-failed "$service" 2>/dev/null || true   # the unit stops after 3 failed starts
 systemctl enable "$service"
 systemctl restart "$service"

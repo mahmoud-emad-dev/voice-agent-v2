@@ -116,6 +116,18 @@ def postgres(migrated_postgres: Postgres) -> Iterator[Postgres]:
     engine.dispose()
 
 
+def register_tenants(db: Postgres, *pairs: tuple[str, str]) -> None:
+    """Register (tenant, site) pairs as the schema owner, as an operator would."""
+    owner = create_engine(db.owner_url)
+    with owner.begin() as conn:
+        for tenant, site in pairs:
+            conn.execute(text("INSERT INTO tenants (id) VALUES (:t)"), {"t": tenant})
+            conn.execute(
+                text("INSERT INTO sites (id, tenant_id) VALUES (:s, :t)"), {"s": site, "t": tenant}
+            )
+    owner.dispose()
+
+
 class Visitor:
     """One browser on one site, as the widget behaves: it bootstraps a visitor token once
     and sends it with every call; bodies name no site."""

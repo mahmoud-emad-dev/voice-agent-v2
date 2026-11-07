@@ -56,10 +56,13 @@ def test_keys_never_reach_the_logs_or_the_turn_ledger(
         retrieval={"embedding_api_key": "embed-key-0123456789"},
     )
     with TestClient(create_app(settings, FakeTextModel())) as client:
-        reply = Visitor(client, "demo-electronics").post("/api/v1/turns", json={"message": "hello"})
+        visitor = Visitor(client, "demo-electronics")
+        reply = visitor.post("/api/v1/turns", json={"message": "hello"})
         assert reply.status_code == 200
 
     written = capsys.readouterr().err + ledger.read_text(encoding="utf-8")
     assert "startup complete" in written and '"kind":"turn"' in written
     assert "model-key" not in written and "embed-key" not in written
     assert str(db_password) not in written and "token-secret" not in written
+    # A visitor token is a credential: neither it nor its signature is written anywhere.
+    assert visitor.token not in written and visitor.token.rsplit(".", 1)[1] not in written

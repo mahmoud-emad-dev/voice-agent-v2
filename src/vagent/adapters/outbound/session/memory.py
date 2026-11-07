@@ -147,6 +147,15 @@ class InMemoryVisitorStore:
     async def touch(self, scope: Scope) -> bool:
         return (scope.tenant_id, scope.site_id, str(scope.visitor_id)) in self._visitors
 
+    async def delete(self, scope: Scope) -> bool:
+        # Development only: the id is forgotten, so its token stops working; its sessions
+        # and preferences in this process's memory are unreachable and go with the process.
+        found = (scope.tenant_id, scope.site_id, str(scope.visitor_id))
+        if found not in self._visitors:
+            return False
+        self._visitors.discard(found)
+        return True
+
 
 class InMemoryPreferenceStore:
     """Preferences of one process (development without a database); lost on restart."""

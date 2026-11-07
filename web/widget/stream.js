@@ -39,6 +39,18 @@ export class AgentApi {
     }
   }
 
+  /** Delete this visitor and everything kept for it; the next call starts a new visitor. */
+  async forgetMe() {
+    const token = await this.visitorToken();
+    const response = await fetch(`${this.base}/api/v1/widget/visitor`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    this.token = null;
+    try { localStorage.removeItem(this.tokenKey); } catch { /* storage blocked */ }
+    return response.ok;
+  }
+
   /** A POST with the visitor token. On 401 (expired token, or the visitor was deleted) the
    * widget gets a new token once and sends again. */
   async post(path, body, extra = {}, retry = true) {

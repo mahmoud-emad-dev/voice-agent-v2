@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.scripts]
-vagent-prune = "vagent.observability.retention:main"
+vagent-prune = "vagent.prune:main"
 
 [dependency-groups]
 dev = [
