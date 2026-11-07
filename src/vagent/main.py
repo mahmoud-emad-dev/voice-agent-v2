@@ -18,6 +18,8 @@ from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddlewar
 from vagent.adapters.inbound.http.router import router
 from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.adapters.outbound.postgres.database import check_schema, create_engine
+from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
+from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.application.ports import TextModelPort
 from vagent.bootstrap import (
     build_model,
@@ -58,6 +60,14 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             summary_model = build_model(settings.summary_model)
         loaded.append("model")
         sites = load_sites()
+        sessions = None
+        if engine is not None:
+            await register_sites(engine, sites)
+            sessions = PostgresSessionStore(
+                engine,
+                idle_ttl_s=settings.sessions.idle_ttl_s,
+                lease_ttl_s=settings.sessions.lease_ttl_s,
+            )
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
         loaded.append("catalogs")
@@ -69,6 +79,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             text_model,
             record=_recorder(settings, exporter),
             summary_model=summary_model,
+            sessions=sessions,
             sites=sites,
             catalogs=catalogs,
             policies=policies,

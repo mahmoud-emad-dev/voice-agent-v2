@@ -189,9 +189,10 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 
 ## Sessions
 - **Application session** (ours): the canonical conversation for one visitor on one site, created by the server with a 128-bit random id. **Provider session** (e.g. a Live session and its resume token) and **transport connection** (HTTP request, later WebSocket/WebRTC) are separate and disposable: after a dropped connection, an expired provider session or a model switch, the next turn is rebuilt from the application session (its summary and recent messages).
-- A session id is bound to its site; another site's id is answered like an unknown one. Until authentication exists, the id is a bearer capability; the auth phase binds sessions to a visitor and tenant, and tenant identity will come from that, never from request bodies alone.
+- Storage (P6): PostgreSQL (`PostgresSessionStore`): the session row holds summary, page state, cart and offers; its messages are rows in order. Every store call carries a server-resolved scope (tenant, site, visitor) and every statement matches it, so a session of another scope is answered like a missing one. Each call is one short transaction; no model call runs inside one. One turn per session is a lease in the session row (claimed before the session is read, released at the end, lapsing after `lease_ttl_s` if a process dies). The in-memory store keeps the same contract for development and fast tests; deployments require a database.
+- A session id is bound to its scope; until authentication exists, the id is a bearer capability within it.
 - History policy: recent messages verbatim; past a message count or token trigger, older messages are folded into a generated summary (D-031). The summary is conversation state with provenance, not a source of facts. The fold runs before the turn that triggers it, so that turn waits for it (0.3–0.7 s on text models).
-- Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no long-term memory, no permanent transcripts: sessions expire when idle.
+- Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no permanent transcripts: sessions expire when idle and survive restarts until then.
 - Later, proactive messages follow the same path: a browser or app event → a deterministic trigger and policy → context built from the session → the agent. The model never watches the site.
 
 ## HTTP routing

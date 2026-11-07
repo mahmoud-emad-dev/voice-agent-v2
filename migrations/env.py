@@ -22,6 +22,10 @@ if not url:
 
 engine = create_engine(url, poolclass=pool.NullPool)
 with engine.connect() as connection:
+    # A migration waiting on a lock held by the running service fails fast instead of making
+    # the service's queries queue behind it; the release then stops and is retried.
+    connection.exec_driver_sql("SET lock_timeout = '5s'")
+    connection.commit()
     context.configure(
         connection=connection,
         target_metadata=metadata,
