@@ -191,9 +191,10 @@ class SessionSettings(BaseModel):
     # In-memory store only: past this many sessions the least recently used goes.
     max_sessions: int = Field(default=1000, gt=0)
     # A turn holds its session for at most this long; normally it releases it when done. It
-    # bounds how long a crashed process can keep a session busy. Longer than any turn: model
-    # timeout, tool rounds and a summary fold together.
-    lease_ttl_s: float = Field(default=60, gt=0)
+    # bounds how long a crashed process can keep a session busy. Longer than the slowest
+    # turn (a summary fold, every tool round and the answer, each up to the model timeout:
+    # checked at load); a turn that still outlives it cannot write (its writes are fenced).
+    lease_ttl_s: float = Field(default=120, gt=0)
     summary_prompt_version: str = Field(default="summary_v2", pattern=r"^[a-z0-9_]+$")
     summary_trigger_tokens: int = Field(default=1200, gt=0)
     keep_recent_messages: int = Field(default=6, ge=2)
@@ -264,6 +265,12 @@ class Settings(BaseSettings):
             raise ValueError("database.url is required outside runtime.environment 'development'")
         if self.database.pool_size + self.database.max_overflow > 10:
             raise ValueError("database.pool_size + database.max_overflow exceeds 10 connections")
+        slowest_turn_s = self.model.timeout_s * (self.tools.max_rounds + 2)
+        if self.sessions.lease_ttl_s <= slowest_turn_s:
+            raise ValueError(
+                f"sessions.lease_ttl_s must exceed the slowest turn ({slowest_turn_s:g} s:"
+                " model.timeout_s x (tools.max_rounds + 2))"
+            )
         if self.sessions.keep_recent_messages > self.context.recent_max_messages:
             raise ValueError("sessions.keep_recent_messages exceeds context.recent_max_messages")
         return self

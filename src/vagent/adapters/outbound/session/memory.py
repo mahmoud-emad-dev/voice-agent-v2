@@ -16,7 +16,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
-from vagent.application.ports import UnknownSession
+from vagent.application.ports import LeaseLost, UnknownSession
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 
@@ -27,7 +27,7 @@ class InMemorySessionStore:
         *,
         idle_ttl_s: float,
         max_sessions: int,
-        lease_ttl_s: float = 60,
+        lease_ttl_s: float = 120,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._idle_ttl_s = idle_ttl_s
@@ -59,12 +59,18 @@ class InMemorySessionStore:
             return None
         return entry[0]
 
-    async def append(self, key: SessionKey, messages: Sequence[SessionMessage]) -> None:
+    async def append(
+        self, key: SessionKey, messages: Sequence[SessionMessage], *, lease: str | None = None
+    ) -> None:
         session = self._live(key)
+        self._fence(key, lease)
         self._put(session.model_copy(update={"messages": (*session.messages, *messages)}))
 
-    async def set_summary(self, key: SessionKey, summary: SessionSummary, folded: int) -> None:
+    async def set_summary(
+        self, key: SessionKey, summary: SessionSummary, folded: int, *, lease: str | None = None
+    ) -> None:
         session = self._live(key)
+        self._fence(key, lease)
         if not 0 <= folded <= len(session.messages):
             raise ValueError(f"cannot fold {folded} of {len(session.messages)} messages")
         update = {"summary": summary, "messages": session.messages[folded:]}
@@ -84,10 +90,11 @@ class InMemorySessionStore:
         return session
 
     async def claim_turn(self, key: SessionKey) -> str | None:
-        self._live(key)
+        session = self._live(key)
         held = self._leases.get(key.session_id)
         if held and held[1] > self._clock():
             return None
+        self._put(session)  # activity: moves the idle expiry
         token = secrets.token_urlsafe(12)
         self._leases[key.session_id] = (token, self._clock() + self._lease_ttl_s)
         return token
@@ -96,6 +103,11 @@ class InMemorySessionStore:
         held = self._leases.get(key.session_id)
         if held and held[0] == token:
             del self._leases[key.session_id]
+
+    def _fence(self, key: SessionKey, lease: str | None) -> None:
+        held = self._leases.get(key.session_id)
+        if lease is not None and (held is None or held[0] != lease):
+            raise LeaseLost(key.session_id)
 
     def _live(self, key: SessionKey) -> Session:
         self._expire()

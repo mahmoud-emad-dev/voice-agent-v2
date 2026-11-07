@@ -70,7 +70,9 @@ class Summarizer:
         self._policy = policy
         self._store = store
 
-    async def compress(self, session: Session) -> tuple[Session, SummaryOutcome | None]:
+    async def compress(
+        self, session: Session, *, lease: str | None = None
+    ) -> tuple[Session, SummaryOutcome | None]:
         """Fold older messages into the summary if the policy says so; return the new state."""
         fold = self._policy.messages_to_fold(session.messages)
         if not fold:
@@ -101,7 +103,7 @@ class Summarizer:
             source=f"{self._prompt.source}|model:{self._model.info.route}:{self._model.info.model_id}",
             at=datetime.now(UTC),
         )
-        await self._store.set_summary(session.key, summary, fold)
+        await self._store.set_summary(session.key, summary, fold, lease=lease)
         updated = session.model_copy(
             update={"summary": summary, "messages": session.messages[fold:]}
         )

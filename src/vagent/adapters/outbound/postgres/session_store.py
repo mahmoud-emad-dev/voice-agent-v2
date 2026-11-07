@@ -19,14 +19,14 @@ import secrets
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import timedelta
-from typing import Any
+from typing import Any, NoReturn
 
-from sqlalchemy import ColumnElement, Row, and_, delete, func, insert, select, text, update
+from sqlalchemy import ColumnElement, Row, and_, delete, func, insert, select, text, true, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from vagent.adapters.outbound.postgres.schema import messages, sessions
-from vagent.application.ports import UnknownSession
+from vagent.application.ports import LeaseLost, UnknownSession
 from vagent.domain.cart import Cart, CartProposal
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
@@ -84,16 +84,18 @@ class PostgresSessionStore:
             ).one_or_none()
         return _session(row) if row else None
 
-    async def append(self, key: SessionKey, new: Sequence[SessionMessage]) -> None:
+    async def append(
+        self, key: SessionKey, new: Sequence[SessionMessage], *, lease: str | None = None
+    ) -> None:
         async with self._engine.begin() as db:
             end = await db.scalar(
                 update(sessions)
-                .where(_owned(key.scope, key.session_id))
+                .where(_owned(key.scope, key.session_id), _holding(lease))
                 .values(next_seq=sessions.c.next_seq + len(new), **self._touch())
                 .returning(sessions.c.next_seq)
             )
             if end is None:
-                raise UnknownSession(key.session_id)
+                await _refused(db, key)
             start = end - len(new)
             await db.execute(
                 insert(messages),
@@ -112,11 +114,13 @@ class PostgresSessionStore:
                 ],
             )
 
-    async def set_summary(self, key: SessionKey, summary: SessionSummary, folded: int) -> None:
+    async def set_summary(
+        self, key: SessionKey, summary: SessionSummary, folded: int, *, lease: str | None = None
+    ) -> None:
         async with self._engine.begin() as db:
             found = await db.scalar(
                 update(sessions)
-                .where(_owned(key.scope, key.session_id))
+                .where(_owned(key.scope, key.session_id), _holding(lease))
                 .values(
                     summary_text=summary.text,
                     summary_covers=summary.covers_messages,
@@ -127,7 +131,7 @@ class PostgresSessionStore:
                 .returning(sessions.c.id)
             )
             if found is None:
-                raise UnknownSession(key.session_id)
+                await _refused(db, key)
             oldest = (
                 select(messages.c.seq)
                 .where(messages.c.session_id == key.session_id)
@@ -178,7 +182,7 @@ class PostgresSessionStore:
             won = await db.scalar(
                 update(sessions)
                 .where(_owned(key.scope, key.session_id), free)
-                .values(lease_token=token, lease_until=func.now() + self._lease)
+                .values(lease_token=token, lease_until=func.now() + self._lease, **self._touch())
                 .returning(sessions.c.id)
             )
             if won is not None:
@@ -215,6 +219,19 @@ def _owned(scope: Scope, session_id: str) -> ColumnElement[bool]:
         sessions.c.visitor_id.is_not_distinct_from(_uuid(scope.visitor_id)),
         sessions.c.expires_at > func.now(),
     )
+
+
+def _holding(lease: str | None) -> ColumnElement[bool]:
+    """A turn's write: only while the session still holds that turn's lease."""
+    return sessions.c.lease_token == lease if lease is not None else true()
+
+
+async def _refused(db: AsyncConnection, key: SessionKey) -> NoReturn:
+    """Why a scoped, fenced write matched no row: the lease, or no such session."""
+    exists = await db.scalar(select(sessions.c.id).where(_owned(key.scope, key.session_id)))
+    if exists is not None:
+        raise LeaseLost(key.session_id)
+    raise UnknownSession(key.session_id)
 
 
 async def _locked(db: AsyncConnection, key: SessionKey) -> Session:

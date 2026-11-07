@@ -40,6 +40,7 @@ from vagent.application.page_context import (
     render_page,
 )
 from vagent.application.ports import (
+    LeaseLost,
     ModelError,
     ModelResponse,
     SessionStore,
@@ -222,7 +223,12 @@ class TurnService:
             ):
                 send = emit or _ignore
                 send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
-                result = await self._run(turn_id, site, session, request, page, send)
+                try:
+                    result = await self._run(turn_id, site, session, lease, request, page, send)
+                except LeaseLost as lost:
+                    # This turn outlived its lease and another took the session: nothing of
+                    # it was stored; the visitor may send again.
+                    raise SessionBusy(key.session_id) from lost
                 send(TurnDone(result=result))
                 return result
         finally:
@@ -289,6 +295,7 @@ class TurnService:
         turn_id: str,
         site: Site,
         session: Session,
+        lease: str,
         request: TurnRequest,
         page: PageContext | None,
         emit: Callable[[TurnEvent], object],
@@ -300,7 +307,7 @@ class TurnService:
             page, rendered, page_source = await self._page(site, session, request)
         else:
             page_source = "text"
-        session, summary = await self._summarizer.compress(session)
+        session, summary = await self._summarizer.compress(session, lease=lease)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
         tools = self._turn_tools(site, session, request)
@@ -375,6 +382,7 @@ class TurnService:
                 SessionMessage(role="user", content=request.message, at=now),
                 SessionMessage(role="assistant", content=response.text, at=now),
             ],
+            lease=lease,
         )
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)

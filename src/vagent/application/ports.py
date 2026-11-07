@@ -163,6 +163,11 @@ class UnknownSession(Exception):
     visitor's (all answered alike, so a caller learns nothing about other scopes)."""
 
 
+class LeaseLost(Exception):
+    """A turn's lease ended (it ran past the lease time and another turn claimed the session):
+    its writes are refused, so two turns can never both append."""
+
+
 class SessionStore(Protocol):
     """Application sessions, always addressed within a server-resolved Scope.
 
@@ -176,14 +181,20 @@ class SessionStore(Protocol):
         """The session, or None if it does not exist in this scope or has expired."""
         ...
 
-    async def append(self, key: SessionKey, messages: Sequence[SessionMessage]) -> None:
-        """Add messages to the end, in order. Raises UnknownSession."""
+    async def append(
+        self, key: SessionKey, messages: Sequence[SessionMessage], *, lease: str | None = None
+    ) -> None:
+        """Add messages to the end, in order. A turn passes its lease: the write happens only
+        while the session still holds it (LeaseLost otherwise). Raises UnknownSession."""
         ...
 
-    async def set_summary(self, key: SessionKey, summary: SessionSummary, folded: int) -> None:
+    async def set_summary(
+        self, key: SessionKey, summary: SessionSummary, folded: int, *, lease: str | None = None
+    ) -> None:
         """Replace the summary and drop the `folded` oldest messages it now covers, together.
 
-        Raises UnknownSession, or ValueError when fewer messages are stored.
+        Fenced by `lease` like append. Raises UnknownSession, LeaseLost, or ValueError when
+        fewer messages are stored.
         """
         ...
 
@@ -204,7 +215,8 @@ class SessionStore(Protocol):
 
         One turn at a time per session, across processes. A lease ends at release_turn, or
         by itself after the store's lease time (a crashed process cannot block a session for
-        longer). Raises UnknownSession.
+        longer); a turn's own writes name its lease, so a turn that outlived it cannot write.
+        Claiming is activity: it moves the idle expiry. Raises UnknownSession.
         """
         ...
 

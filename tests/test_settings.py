@@ -40,6 +40,14 @@ def test_a_deployment_needs_a_database(monkeypatch: pytest.MonkeyPatch) -> None:
         Settings(_env_file=None)
 
 
+def test_a_turn_lease_outlasts_the_slowest_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A summary fold, 3 tool rounds and the answer at a 20 s timeout: 100 s.
+    monkeypatch.setenv("VAGENT_SESSIONS__LEASE_TTL_S", "90")
+
+    with pytest.raises(ValidationError, match="slowest turn"):
+        Settings(_env_file=None)
+
+
 def test_the_pool_cannot_open_more_than_ten_connections(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VAGENT_DATABASE__POOL_SIZE", "8")
     monkeypatch.setenv("VAGENT_DATABASE__MAX_OVERFLOW", "3")

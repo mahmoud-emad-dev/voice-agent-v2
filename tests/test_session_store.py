@@ -20,6 +20,7 @@ from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cart import CartService
 from vagent.application.ports import (
+    LeaseLost,
     ModelResponse,
     SessionStore,
     TextSink,
@@ -169,6 +170,26 @@ async def test_one_turn_at_a_time_holds_a_session(store_factory: StoreFactory) -
         assert await store.claim_turn(session.key) is None
         await store.release_turn(session.key, first)
         assert await store.claim_turn(session.key) is not None
+
+
+async def test_a_turn_that_lost_its_lease_cannot_write(store_factory: StoreFactory) -> None:
+    # A turn ran past its lease and a second turn claimed the session: only the holder writes.
+    async with store_factory() as store:
+        session = await store.create(SHOP)
+        first = await store.claim_turn(session.key)
+        assert first is not None
+        await store.release_turn(session.key, first)  # as if it had lapsed
+        second = await store.claim_turn(session.key)
+        assert second is not None
+        summary = SessionSummary(text="x", covers_messages=1, source="t", at=NOW)
+        with pytest.raises(LeaseLost):
+            await store.append(session.key, [message("user", "late")], lease=first)
+        with pytest.raises(LeaseLost):
+            await store.set_summary(session.key, summary, folded=0, lease=first)
+        await store.append(session.key, [message("user", "on time")], lease=second)
+        loaded = await store.get(SHOP, session.session_id)
+
+    assert loaded is not None and [m.content for m in loaded.messages] == ["on time"]
 
 
 # --- PostgreSQL only -------------------------------------------------------------------
