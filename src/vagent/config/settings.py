@@ -128,6 +128,7 @@ class ContextSettings(BaseModel):
     summary_budget_tokens: int = Field(default=400, gt=0)
     recent_budget_tokens: int = Field(default=1500, gt=0)
     page_budget_tokens: int = Field(default=600, gt=0)
+    memory_budget_tokens: int = Field(default=200, gt=0)
 
 
 class PageSettings(BaseModel):
@@ -216,6 +217,23 @@ class IdentitySettings(BaseModel):
     token_days: int = Field(default=30, ge=1, le=365)
 
 
+class MemorySettings(BaseModel):
+    """What the agent may remember about a visitor across conversations (application/memory).
+
+    Strict by default: only what the visitor said is stored; the model's own conclusions
+    need `store_inferred`, and reach the model only above `min_confidence_to_use`.
+    """
+
+    enabled: bool = True
+    store_inferred: bool = False
+    min_confidence_to_use: float = Field(default=0.8, ge=0, le=1)
+    # A preference lasts this long after it was last stated (inferred: inferred_days).
+    retention_days: int = Field(default=30, ge=1, le=365)
+    inferred_days: int = Field(default=7, ge=1, le=365)
+    # At most this many reach the model on a turn, newest first.
+    max_in_context: int = Field(default=8, ge=1, le=20)
+
+
 class DatabaseSettings(BaseModel):
     """PostgreSQL, where application state lives (sessions, visitors, preferences).
 
@@ -263,6 +281,7 @@ class Settings(BaseSettings):
     retrieval: RetrievalSettings = RetrievalSettings()
     database: DatabaseSettings = DatabaseSettings()
     identity: IdentitySettings = IdentitySettings()
+    memory: MemorySettings = MemorySettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

@@ -8,6 +8,8 @@ Authority classes (docs/AUTHORITY.md):
 - read: facts from the shop (search, product, policy, cart). No confirmation.
 - ui: a semantic page interaction (focus a product, open a view). No state changes.
 - proposal: prepares an exact offer (a cart line) the visitor must confirm by a click.
+- memory: stores or deletes one of the visitor's own preferences (application/memory: only
+  what the visitor's message states counts as stated; nothing on the page or in the shop).
 There is no "effect" tool: an effect happens only from a verified visitor event.
 
 The schema the model sees is flat and small, built here from the argument model: optional
@@ -25,6 +27,7 @@ from typing import Any, Literal, Union, get_args, get_origin
 from pydantic import BaseModel
 
 from vagent.application.cart import CartService
+from vagent.application.memory import VisitorMemory
 from vagent.application.ports import ToolDeclaration
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
@@ -32,9 +35,10 @@ from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import DomainEvent
 from vagent.domain.sessions import Session
 
-Authority = Literal["read", "ui", "proposal"]
-Group = Literal["catalog", "policy", "cart", "navigation"]
-SiteData = Literal["catalog", "policies", "cart"]
+Authority = Literal["read", "ui", "proposal", "memory"]
+Group = Literal["catalog", "policy", "cart", "navigation", "memory"]
+# visitor_memory: a known visitor and a memory store (not for evaluations without one).
+SiteData = Literal["catalog", "policies", "cart", "visitor_memory"]
 
 
 @dataclass(frozen=True)
@@ -52,9 +56,15 @@ class ToolContext:
     cart: CartService | None = None  # proposals only: confirming is the visitor's click
     # Ranks free-text requests (products, policy questions); None: catalog word matching.
     retrieval: SiteRetrieval | None = None
+    memory: VisitorMemory | None = None
 
     def has(self, data: SiteData) -> bool:
-        present = {"catalog": self.catalog, "policies": self.policies, "cart": self.cart}
+        present = {
+            "catalog": self.catalog,
+            "policies": self.policies,
+            "cart": self.cart,
+            "visitor_memory": self.memory,
+        }
         return present[data] is not None
 
 
@@ -100,6 +110,9 @@ class ToolRegistry:
 
     def get(self, name: str) -> ToolSpec | None:
         return self._by_name.get(name)
+
+    def __add__(self, other: ToolRegistry) -> ToolRegistry:
+        return ToolRegistry(self.specs + other.specs)
 
     def only(self, names: Sequence[str]) -> ToolRegistry:
         """A smaller tool set (e.g. for the tool-count experiment); unknown names fail."""

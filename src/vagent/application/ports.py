@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
@@ -166,6 +167,23 @@ class UnknownSession(Exception):
 class LeaseLost(Exception):
     """A turn's lease ended (it ran past the lease time and another turn claimed the session):
     its writes are refused, so two turns can never both append."""
+
+
+class PreferenceStore(Protocol):
+    """A visitor's stored preferences on one site. Every call is scoped to the visitor."""
+
+    async def current(self, scope: Scope) -> list[Preference]:
+        """The visitor's preferences that have not expired, newest first."""
+        ...
+
+    async def put(self, scope: Scope, preference: Preference) -> bool:
+        """Store it, replacing the visitor's value for that key; an inferred preference never
+        replaces an explicit one that is still valid (False then)."""
+        ...
+
+    async def forget(self, scope: Scope, key: PreferenceKey) -> bool:
+        """Delete the visitor's preference for `key`; False when there was none."""
+        ...
 
 
 class UnknownVisitor(Exception):

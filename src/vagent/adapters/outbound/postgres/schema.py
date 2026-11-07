@@ -5,6 +5,9 @@ test checks that the two agree. Ownership runs tenant -> site -> visitor -> sess
 message: every row below a site carries its tenant and site, and composite foreign keys make
 a row's tenant and site the same as its parent's, so no row can point across tenants.
 
+Preferences hang off the visitor, not a session: they outlive conversations, and deleting
+the visitor deletes them.
+
 Relational columns hold identity, ownership, ordering and lifetimes. JSONB holds only small
 session payloads whose shape the application owns and that nothing queries into: the
 visitor's last page state, the fake-shop cart and its offers (replaced by a real store
@@ -15,6 +18,7 @@ from sqlalchemy import (
     CheckConstraint,
     Column,
     DateTime,
+    Float,
     ForeignKeyConstraint,
     Index,
     Integer,
@@ -161,4 +165,37 @@ messages = Table(
         ["sessions.tenant_id", "sessions.site_id", "sessions.id"],
         ondelete="CASCADE",
     ),
+)
+
+_PREFERENCE_KEYS = "'brand', 'avoid', 'budget', 'category', 'style', 'size', 'language'"
+
+# What the agent remembers about a visitor (domain/memory.py): one row per visitor and key.
+preferences = Table(
+    "preferences",
+    metadata,
+    Column("visitor_id", Uuid, primary_key=True),
+    Column("key", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("site_id", Text, nullable=False),
+    Column("value", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    Column("confidence", Float, nullable=False),
+    # The conversation it was stated or inferred in. Provenance only, no foreign key: the
+    # session expires long before the preference does.
+    Column("session_id", Text, nullable=True),
+    _created_at(),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint(f"key IN ({_PREFERENCE_KEYS})", name="key_known"),
+    CheckConstraint("kind IN ('explicit', 'inferred')", name="kind_known"),
+    CheckConstraint("length(value) BETWEEN 1 AND 80", name="value_short"),
+    CheckConstraint("confidence BETWEEN 0 AND 1", name="confidence_range"),
+    CheckConstraint("kind = 'inferred' OR confidence = 1", name="explicit_is_certain"),
+    ForeignKeyConstraint(
+        ["tenant_id", "site_id", "visitor_id"],
+        ["visitors.tenant_id", "visitors.site_id", "visitors.id"],
+        ondelete="CASCADE",
+    ),
+    # Retention: expired preferences are deleted.
+    Index(None, "expires_at"),
 )

@@ -32,6 +32,7 @@ from vagent.application.context import (
     estimate_tokens,
 )
 from vagent.application.interaction import InteractionDispatcher
+from vagent.application.memory import MemoryPolicy, VisitorMemory, render, select
 from vagent.application.model_profiles import ModelProfile
 from vagent.application.page_context import (
     DEFAULT_PAGE_POLICY,
@@ -43,6 +44,7 @@ from vagent.application.ports import (
     LeaseLost,
     ModelError,
     ModelResponse,
+    PreferenceStore,
     SessionStore,
     TextModelPort,
     UnknownSession,
@@ -56,6 +58,7 @@ from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
+from vagent.domain.memory import Preference
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
@@ -94,6 +97,15 @@ from vagent.observability.measurement import (
 )
 
 logger = structlog.stdlib.get_logger("vagent.turns")
+
+
+# Tool arguments that are the visitor's verbatim words (the memory tools' quote): checked
+# during the turn, never written to records or spans.
+_NOT_RECORDED = frozenset({"quote"})
+
+
+def _recorded(args: dict[str, object] | None) -> dict[str, object] | None:
+    return None if args is None else {k: v for k, v in args.items() if k not in _NOT_RECORDED}
 
 
 class UnknownSite(Exception):
@@ -159,6 +171,7 @@ class TurnService:
         record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
         cart: CartService | None = None,
         retrieval: Mapping[str, SiteRetrieval] | None = None,
+        memory: tuple[PreferenceStore, MemoryPolicy] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -179,6 +192,8 @@ class TurnService:
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
         self._tools = tools if profile.tools else None
+        # Visitor preferences: read for every turn with a visitor, written by the memory tools.
+        self._memory = memory
         # Records waiting for usage that arrives after the reply (see _record_late).
         self._pending: set[asyncio.Future[None]] = set()
 
@@ -310,9 +325,10 @@ class TurnService:
         session, summary = await self._summarizer.compress(session, lease=lease)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
+        remembered = await self._remembered(session)
         tools = self._turn_tools(site, session, request)
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
-        sections = self._sections(site, session, request, page, tools=tools is not None)
+        sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
         context = assemble(sections, self._context.budget)
         record = TurnRecord(
             at=datetime.now(UTC),
@@ -427,9 +443,23 @@ class TurnService:
             policies=policies,
             cart=self._cart,
             retrieval=self._retrieval.get(site.site_id),
+            memory=self._visitor_memory(session, request),
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None
+
+    async def _remembered(self, session: Session) -> list[Preference]:
+        """The visitor's stored preferences that may reach the model on this turn."""
+        if self._memory is None or session.visitor_id is None:
+            return []
+        store, policy = self._memory
+        return select(await store.current(session.key.scope), policy)
+
+    def _visitor_memory(self, session: Session, request: TurnRequest) -> VisitorMemory | None:
+        if self._memory is None or session.visitor_id is None:
+            return None
+        store, policy = self._memory
+        return VisitorMemory(store, session.key.scope, policy, session.session_id, request.message)
 
     def _dispatcher(
         self, site: Site, page: PageState | None, tools: TurnTools | None
@@ -488,6 +518,7 @@ class TurnService:
         session: Session,
         request: TurnRequest,
         page: PageContext | None,
+        remembered: list[Preference],
         *,
         tools: bool,
     ) -> list[ContextSection]:
@@ -503,6 +534,12 @@ class TurnService:
                 "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
             )
         )
+        if remembered:
+            sections.append(
+                ContextSection(
+                    "visitor_preferences", "preferences", "store:preferences", render(remembered)
+                )
+            )
         if summary:
             sections.append(
                 ContextSection("session_summary", "summary", summary.source, summary.text)
@@ -580,7 +617,7 @@ def _tool_fields(
                 call_id=e.call_id,
                 name=e.name,
                 status=e.status,
-                args=e.args,
+                args=_recorded(e.args),
                 error=e.error,
                 ms=e.ms,
                 result_tokens=e.result_tokens,

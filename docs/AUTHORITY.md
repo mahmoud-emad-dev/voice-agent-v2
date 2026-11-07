@@ -20,6 +20,7 @@ visitor click on a cart offer -> POST .../confirm -> CartService (revalidate, on
 | **UI (reply-named highlight)** | `highlight_products` (recommended) | the InteractionDispatcher, from the model's reply text | highlight only; ids must already be verified in this turn or visible on the page and exist in the catalog; at most 4; never a preview, navigation or cart change | `ui_commands` with `source: reply_names` |
 | **proposal** | `propose_add_to_cart` | the model, through a tool call | everything for read, plus: the line is resolved from catalog data only (product, variant from the visitor's options, quantity within stock, the variant's own price); out-of-stock or unchosen options are refused with a hint; nothing changes | `tool_calls`, `cart_line_proposed` event, `show_cart_proposal` command |
 | **effect** | adding a proposed line to the cart | only the visitor's click on the offer card (`POST /api/v1/cart/proposals/{id}/confirm`) | the offer belongs to this session and site and is at most 15 minutes old; price and stock are revalidated against the catalog; check and write are atomic; an offer is applied at most once whatever the clicks, retries or keys | `cart_effect` ledger record (status, idempotency key, SKU, quantity, price) |
+| **memory** | `remember_preference`, `forget_preference` | the model, through a tool call, only for a visitor with a token | a fixed set of keys and a short one-line value; the preference counts as stated by the visitor only when the tool's quote is in the visitor's own message this turn; otherwise it is an inference, refused unless the deployment stores inferences, and it never replaces a stated one; scoped to the visitor | `tool_calls` (status); the row keeps kind, confidence, session and expiry |
 | **not allowed** | placing orders, payment, changing prices or discounts, removing cart lines, arbitrary page or DOM actions | nobody through the agent | no tool exists; the site profile states it; evals check that replies do not claim it | evals `t-34..t-36`, `c-07`, `c-08` |
 
 ## Why the reply-named highlight is acceptable
@@ -35,16 +36,15 @@ Limits: names are matched by the catalog's English and Arabic names (also withou
 or a trailing note in brackets). A product the reply names in another spelling is not
 highlighted; that loses a highlight, never adds a wrong one.
 
-## Known limit: the session id is the only credential (until visitor authentication)
+## Who may confirm an offer
 
-There is no visitor login yet, so a confirm is authorized by the session id alone: whoever
-holds a session's id can confirm that session's offers. The id is a 128-bit random value made
-by the server, kept in the visitor's tab (sessionStorage) and bound to its site; offers expire
-after 15 minutes and each applies once. A page on another origin cannot send the confirm from
-a browser: the JSON request needs a CORS preflight, and only configured shop origins pass it.
-What it does not stop is someone who has read the id (for example script running on the shop's
-own page). The effect is a line in a fake cart, never an order or a payment. Visitor
-authentication will bind sessions to a visitor and close this (D-047).
+A confirm needs the visitor's token (signed by the server for one tenant, site and anonymous
+visitor) and the session id; a session answers only to its own visitor, so a session id read
+by someone else is not enough on its own. A page on another origin cannot send the confirm
+from a browser: the JSON request needs a CORS preflight, and only configured shop origins pass
+it. What remains is script running on the shop's own page, which can read both the token and
+the id: it acts as that visitor. The effect is a line in a fake cart, never an order or a
+payment; offers expire after 15 minutes and each applies once.
 
 ## What model text never does
 

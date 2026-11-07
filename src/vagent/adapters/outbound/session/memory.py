@@ -18,6 +18,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 
 from vagent.application.ports import LeaseLost, UnknownSession
+from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 
@@ -145,3 +146,35 @@ class InMemoryVisitorStore:
 
     async def touch(self, scope: Scope) -> bool:
         return (scope.tenant_id, scope.site_id, str(scope.visitor_id)) in self._visitors
+
+
+class InMemoryPreferenceStore:
+    """Preferences of one process (development without a database); lost on restart."""
+
+    def __init__(self, clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self._prefs: dict[tuple[str, str, str], dict[str, Preference]] = {}
+        self._clock = clock
+
+    def _of(self, scope: Scope) -> dict[str, Preference]:
+        return self._prefs.setdefault((scope.tenant_id, scope.site_id, str(scope.visitor_id)), {})
+
+    async def current(self, scope: Scope) -> list[Preference]:
+        now = self._clock()
+        live = [p for p in self._of(scope).values() if p.expires_at > now]
+        return sorted(live, key=lambda p: p.updated_at, reverse=True)
+
+    async def put(self, scope: Scope, preference: Preference) -> bool:
+        prefs = self._of(scope)
+        held = prefs.get(preference.key)
+        if (
+            held is not None
+            and held.kind == "explicit"
+            and preference.kind == "inferred"
+            and held.expires_at > self._clock()
+        ):
+            return False
+        prefs[preference.key] = preference
+        return True
+
+    async def forget(self, scope: Scope, key: PreferenceKey) -> bool:
+        return self._of(scope).pop(key, None) is not None

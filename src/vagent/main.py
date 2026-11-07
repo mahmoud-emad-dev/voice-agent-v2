@@ -19,6 +19,7 @@ from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddlewar
 from vagent.adapters.inbound.http.router import router
 from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.adapters.outbound.postgres.database import check_schema, create_engine
+from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenceStore
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
@@ -64,7 +65,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             summary_model = build_model(settings.summary_model)
         loaded.append("model")
         sites = app.state.sites = load_sites()
-        sessions = None
+        sessions, preferences = None, None
         app.state.visitors = InMemoryVisitorStore()
         if engine is not None:
             await register_sites(engine, sites)
@@ -74,6 +75,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 lease_ttl_s=settings.sessions.lease_ttl_s,
             )
             app.state.visitors = PostgresVisitorStore(engine)
+            preferences = PostgresPreferenceStore(engine)
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
         loaded.append("catalogs")
@@ -86,6 +88,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             record=_recorder(settings, exporter),
             summary_model=summary_model,
             sessions=sessions,
+            preferences=preferences,
             sites=sites,
             catalogs=catalogs,
             policies=policies,

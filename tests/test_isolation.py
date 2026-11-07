@@ -4,7 +4,7 @@ underneath it, so a query that forgot its scope still sees nothing of another te
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,10 +16,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from tests.conftest import Postgres, needs_postgres
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.postgres.database import create_engine as create_app_engine
+from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenceStore
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
 from vagent.application.ports import UnknownSession, UnknownVisitor
 from vagent.config import DatabaseSettings, Settings
+from vagent.domain.memory import Preference
 from vagent.domain.sessions import Scope, SessionKey, SessionMessage
 from vagent.main import create_app
 
@@ -98,6 +100,18 @@ async def test_a_session_for_an_unknown_visitor_is_refused(postgres: Postgres) -
             assert await visitors.touch(scope) is False
 
 
+def preference(value: str) -> Preference:
+    now = datetime.now(UTC)
+    return Preference(
+        key="brand",
+        value=value,
+        kind="explicit",
+        confidence=1.0,
+        updated_at=now,
+        expires_at=now + timedelta(days=1),
+    )
+
+
 def as_service(db: Postgres) -> Engine:
     """The service role on a plain connection: SQL with no scoping of its own."""
     return create_engine(db.app_url)
@@ -109,13 +123,16 @@ async def test_row_level_security_hides_other_tenants_from_unscoped_sql(
     async with app_engine(postgres) as engine:
         visitors = PostgresVisitorStore(engine)
         store = PostgresSessionStore(engine, idle_ttl_s=600, lease_ttl_s=120)
+        preferences = PostgresPreferenceStore(engine)
         for tenant_site in (ACME, BETA):
-            session = await store.create(await visitors.create(*tenant_site))
+            visitor = await visitors.create(*tenant_site)
+            session = await store.create(visitor)
             await store.append(session.key, [message(f"{tenant_site[0]} text")])
+            await preferences.put(visitor, preference(tenant_site[0]))
 
     service = as_service(postgres)
     count = "SELECT (SELECT count(*) FROM visitors), (SELECT count(*) FROM sessions),"
-    count += " (SELECT count(*) FROM messages)"
+    count += " (SELECT count(*) FROM messages), (SELECT count(*) FROM preferences)"
     scope = (
         "SELECT set_config('vagent.tenant_id', :t, true), set_config('vagent.site_id', :s, true)"
     )
@@ -140,10 +157,10 @@ async def test_row_level_security_hides_other_tenants_from_unscoped_sql(
         after = tuple(conn.execute(text(count)).one())
     service.dispose()
 
-    assert unscoped == (0, 0, 0)
-    assert acme_rows == (1, 1, 1) and contents == ["acme text"]
+    assert unscoped == (0, 0, 0, 0)
+    assert acme_rows == (1, 1, 1, 1) and contents == ["acme text"]
     assert changed == 0
-    assert after == (0, 0, 0)
+    assert after == (0, 0, 0, 0)
 
 
 def test_a_token_for_a_visitor_the_database_does_not_know_is_401(postgres: Postgres) -> None:

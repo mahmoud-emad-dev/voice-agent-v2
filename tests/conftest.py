@@ -23,7 +23,7 @@ from sqlalchemy import URL, create_engine, make_url, text
 
 ROOT = Path(__file__).parents[1]
 ADMIN_URL = os.environ.get("VAGENT_TEST_DATABASE_URL")
-TABLES = ("messages", "sessions", "visitors", "sites", "tenants")
+TABLES = ("preferences", "messages", "sessions", "visitors", "sites", "tenants")
 
 needs_postgres = pytest.mark.skipif(
     not ADMIN_URL, reason="VAGENT_TEST_DATABASE_URL not set: no PostgreSQL to test against"
