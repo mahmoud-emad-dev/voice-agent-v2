@@ -65,6 +65,7 @@ class AgentWidget extends HTMLElement {
       this.noticeDays = config.visitor_text_days ?? null;
       this.applyLanguage();
     });
+    this.api.visitorToken(); // ready before the first message
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
   }

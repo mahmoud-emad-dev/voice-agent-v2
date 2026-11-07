@@ -12,6 +12,7 @@ are 128-bit random tokens made here; a client cannot choose one.
 
 import secrets
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -129,3 +130,18 @@ class InMemorySessionStore:
                 break
             del self._sessions[session_id]
             self._leases.pop(session_id, None)
+
+
+class InMemoryVisitorStore:
+    """Visitors of one process (development without a database); lost on restart."""
+
+    def __init__(self) -> None:
+        self._visitors: set[tuple[str, str, str]] = set()
+
+    async def create(self, tenant_id: str, site_id: str) -> Scope:
+        scope = Scope(tenant_id=tenant_id, site_id=site_id, visitor_id=str(uuid.uuid4()))
+        self._visitors.add((tenant_id, site_id, str(scope.visitor_id)))
+        return scope
+
+    async def touch(self, scope: Scope) -> bool:
+        return (scope.tenant_id, scope.site_id, str(scope.visitor_id)) in self._visitors

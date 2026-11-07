@@ -74,6 +74,16 @@ class TurnLimits:
         self._day = -1
         self._day_turns = 0
 
+    def admit_bootstrap(self, ip: str) -> None:
+        """A bucket of its own: page loads must not use up the visitor's turns."""
+        now = self._clock()
+        per_minute = self._settings.bootstraps_per_minute_per_ip
+        bucket = self._buckets.setdefault(("bootstrap", ip), _Bucket(per_minute, per_minute, now))
+        bucket.tokens, bucket.at = bucket.refill(now), now
+        if bucket.tokens < 1:
+            raise LimitExceeded("ip", math.ceil((1 - bucket.tokens) * 60 / per_minute))
+        bucket.tokens -= 1
+
     def admit(self, ip: str, site_id: str) -> None:
         now = self._clock()
         day = int(now // DAY_S)
@@ -100,6 +110,21 @@ class TurnLimits:
             full = [key for key, b in self._buckets.items() if b.refill(now) >= b.per_minute]
             for key in full:
                 del self._buckets[key]
+
+
+def limit_bootstrap(request: Request) -> None:
+    """Admit a widget bootstrap (each may create a visitor), or raise a 429."""
+    settings = request.app.state.settings
+    ip = client_ip(request, settings.http.trusted_proxies, settings.http.client_ip_header)
+    try:
+        request.app.state.limits.admit_bootstrap(ip)
+    except LimitExceeded as limit:
+        logger.warning("bootstrap limited", retry_after_s=limit.retry_after_s)
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            {"code": "rate_limited", "scope": limit.scope, "retry_after_s": limit.retry_after_s},
+            headers={"Retry-After": str(limit.retry_after_s)},
+        ) from limit
 
 
 def limit_turn(request: Request, site_id: str) -> None:

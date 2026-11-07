@@ -15,10 +15,12 @@ def test_nested_environment_variables_load_typed_values(monkeypatch: pytest.Monk
     monkeypatch.setenv("VAGENT_MODEL__BASE_URL", "https://llm.example/v1")
     monkeypatch.setenv("VAGENT_MODEL__API_KEY", "secret-value")
     monkeypatch.setenv("VAGENT_DATABASE__URL", "postgresql+psycopg://vagent@/vagent?host=/run/x")
+    monkeypatch.setenv("VAGENT_IDENTITY__TOKEN_SECRET", "k" * 40)
 
     settings = Settings(_env_file=None)
 
     assert settings.runtime.environment == "staging"
+    assert "k" * 40 not in repr(settings)
     assert settings.observability.log_level == "DEBUG"
     assert settings.observability.resource_ledger_path == Path("/data/ledger.jsonl")
     assert settings.model.protocol == "openai_chat"
@@ -37,6 +39,18 @@ def test_a_deployment_needs_a_database(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VAGENT_MODEL__API_KEY", "secret-value")
 
     with pytest.raises(ValidationError, match=r"database\.url is required"):
+        Settings(_env_file=None)
+
+
+def test_a_database_needs_a_visitor_token_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Visitors are stored for weeks; a per-process secret would sign them out at each restart.
+    monkeypatch.setenv("VAGENT_DATABASE__URL", "postgresql+psycopg://vagent@/vagent?host=/run/x")
+
+    with pytest.raises(ValidationError, match=r"identity\.token_secret is required"):
+        Settings(_env_file=None)
+
+    monkeypatch.setenv("VAGENT_IDENTITY__TOKEN_SECRET", "short")
+    with pytest.raises(ValidationError, match="token_secret"):
         Settings(_env_file=None)
 
 

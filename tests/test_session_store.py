@@ -12,7 +12,7 @@ from pydantic import SecretStr
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from tests.conftest import Postgres, needs_postgres
+from tests.conftest import Postgres, Visitor, needs_postgres
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.postgres.database import create_engine as create_app_engine
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
@@ -310,6 +310,7 @@ def _settings(db: Postgres, **sessions: object) -> Settings:
     return Settings(
         _env_file=None,
         database={"url": db.sync_url(db.app_url)},
+        identity={"token_secret": "s" * 32},
         context={"recent_max_messages": 4},
         sessions={"keep_recent_messages": 2, **sessions},
     )
@@ -320,21 +321,20 @@ def test_a_conversation_continues_after_a_restart(postgres: Postgres) -> None:
     settings = _settings(postgres)
     before = FakeTextModel()
     with TestClient(create_app(settings, before)) as client:
-        first = client.post("/api/v1/turns", json={"site_id": "demo-perfume", "message": "m1"})
+        visitor = Visitor(client, "demo-perfume")
+        first = visitor.post("/api/v1/turns", json={"message": "m1"})
         session_id = first.json()["session_id"]
         for text_ in ("m2", "m3"):
-            reply = client.post(
-                "/api/v1/turns",
-                json={"site_id": "demo-perfume", "session_id": session_id, "message": text_},
-            )
+            reply = visitor.post("/api/v1/turns", json={"session_id": session_id, "message": text_})
             assert reply.status_code == 200
 
-    # A new process: nothing carried over in memory.
+    # A new process: nothing carried over in memory. The browser kept its visitor token.
     after = FakeTextModel()
     with TestClient(create_app(settings, after)) as client:
         reply = client.post(
             "/api/v1/turns",
-            json={"site_id": "demo-perfume", "session_id": session_id, "message": "m4"},
+            json={"session_id": session_id, "message": "m4"},
+            headers=visitor.headers,
         )
         assert reply.status_code == 200
         assert reply.json()["summary_used"] is True
@@ -362,20 +362,16 @@ def test_a_conversation_continues_after_a_restart(postgres: Postgres) -> None:
 def test_a_failed_turn_leaves_the_stored_conversation_as_it_was(postgres: Postgres) -> None:
     settings = _settings(postgres)
     with TestClient(create_app(settings, FakeTextModel())) as client:
-        first = client.post("/api/v1/turns", json={"site_id": "demo-perfume", "message": "m1"})
+        visitor = Visitor(client, "demo-perfume")
+        first = visitor.post("/api/v1/turns", json={"message": "m1"})
         session_id = first.json()["session_id"]
+    turn = {"session_id": session_id, "message": "lost"}
     with TestClient(create_app(settings, FakeTextModel(fail_with="timeout"))) as client:
-        failed = client.post(
-            "/api/v1/turns",
-            json={"site_id": "demo-perfume", "session_id": session_id, "message": "lost"},
-        )
+        failed = client.post("/api/v1/turns", json=turn, headers=visitor.headers)
         assert failed.status_code == 504
     with TestClient(create_app(settings, FakeTextModel())) as client:
         # The failed turn released the session and stored nothing: the visitor sends again.
-        again = client.post(
-            "/api/v1/turns",
-            json={"site_id": "demo-perfume", "session_id": session_id, "message": "m2"},
-        )
+        again = client.post("/api/v1/turns", json=turn | {"message": "m2"}, headers=visitor.headers)
         assert again.status_code == 200
     engine = create_engine(postgres.owner_url)
     with engine.connect() as db:

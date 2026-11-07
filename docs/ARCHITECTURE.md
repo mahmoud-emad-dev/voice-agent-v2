@@ -123,7 +123,8 @@ scripts/resource_snapshot.py measures startup time, RSS and CPU of a real server
 
 ## Text turn
 ```text
-POST /api/v1/turns {site_id, session_id?, message}
+POST /api/v1/turns {session_id?, message}   Authorization: Bearer <visitor token>
+  -> visitor.py (verify the token: tenant, site, visitor; 401 invalid_token)
   -> turns.py (parse, map errors) -> TurnService.handle
      -> site lookup (404 unknown_site)
      -> session: create (first turn) or load by id (404 unknown_session; 409 session_busy)
@@ -190,10 +191,16 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 ## Sessions
 - **Application session** (ours): the canonical conversation for one visitor on one site, created by the server with a 128-bit random id. **Provider session** (e.g. a Live session and its resume token) and **transport connection** (HTTP request, later WebSocket/WebRTC) are separate and disposable: after a dropped connection, an expired provider session or a model switch, the next turn is rebuilt from the application session (its summary and recent messages).
 - Storage (P6): PostgreSQL (`PostgresSessionStore`): the session row holds summary, page state, cart and offers; its messages are rows in order. Every store call carries a server-resolved scope (tenant, site, visitor) and every statement matches it, so a session of another scope is answered like a missing one. Each call is one short transaction; no model call runs inside one. One turn per session is a lease in the session row (claimed before the session is read, released at the end, lapsing after `lease_ttl_s` if a process dies). The in-memory store keeps the same contract for development and fast tests; deployments require a database.
-- A session id is bound to its scope; until authentication exists, the id is a bearer capability within it.
+- A session id is bound to its scope, including the visitor: another visitor holding the id, on the same site or another, gets 404 as for a missing session.
 - History policy: recent messages verbatim; past a message count or token trigger, older messages are folded into a generated summary (D-031). The summary is conversation state with provenance, not a source of facts. The fold runs before the turn that triggers it, so that turn waits for it (0.3–0.7 s on text models).
 - Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no permanent transcripts: sessions expire when idle and survive restarts until then.
 - Later, proactive messages follow the same path: a browser or app event → a deterministic trigger and policy → context built from the session → the agent. The model never watches the site.
+
+## Identity and tenant isolation (P6)
+- Tenant → site → visitor. Tenants and sites come from the server's site registry (`sites.toml`, each site naming its tenant) and are written to the database at startup. A visitor is anonymous: a random id per browser and site, no account, no login (users are a later phase).
+- `POST /api/v1/widget/bootstrap {site_id, token?}` (limited per client IP) returns a visitor token: the scope (tenant, site, visitor) and an expiry, signed by the server (HMAC-SHA256, `VAGENT_IDENTITY__TOKEN_SECRET`). A still valid token of the same site keeps its visitor; otherwise a new visitor is made. The widget keeps the token in the site's `localStorage` and sends it as `Authorization: Bearer` on every turn, ack and cart confirm; bodies name no site. An expired token or a deleted visitor answers 401, and the widget bootstraps again once.
+- The token is a bearer credential for an anonymous visitor: it proves the server issued that scope, not who the person is. It does not bind the site to the page's origin: CORS limits browsers to configured origins, but a non-browser client can bootstrap for any known site. Acceptable for anonymous demo visitors; per-site origin binding comes with site onboarding.
+- Two layers keep tenants apart. Every store statement matches the scope (tenant, site, visitor). Under that, PostgreSQL row-level security on `visitors`, `sessions` and `messages`: each transaction declares its tenant and site (`set_config(..., true)`, gone at commit, so a pooled connection carries nothing over), and the service role sees and writes only rows of that scope; a statement without a declared scope sees nothing. `tenants` and `sites` are registry rows the service reads and registers at startup; they hold no visitor state and stay outside row-level security. The schema owner (migrations, maintenance) is not subject to the policies.
 
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).

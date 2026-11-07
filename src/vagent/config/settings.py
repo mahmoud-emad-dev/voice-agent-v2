@@ -51,6 +51,8 @@ class LimitSettings(BaseModel):
     daily_turn_cap: int = Field(default=500, ge=0)
     # Largest request body; a turn with a full page state is a few kilobytes.
     max_body_bytes: int = Field(default=65536, gt=0)
+    # Widget bootstraps per client IP (each page load asks for its visitor token once).
+    bootstraps_per_minute_per_ip: int = Field(default=20, gt=0)
 
 
 class ObservabilitySettings(BaseModel):
@@ -200,6 +202,20 @@ class SessionSettings(BaseModel):
     keep_recent_messages: int = Field(default=6, ge=2)
 
 
+class IdentitySettings(BaseModel):
+    """Visitor tokens: how the widget proves which site and visitor it speaks for.
+
+    The server signs (HMAC-SHA256) the tenant, site and anonymous visitor it resolved at the
+    widget's bootstrap; turns take their scope from that token, never from the body. The
+    secret must stay the same across restarts and processes, or every visitor becomes a new
+    one: required with a database. Without one (development), each process makes its own.
+    """
+
+    token_secret: SecretStr | None = Field(default=None, min_length=32)
+    # A visitor token lasts this long; each bootstrap with a valid one renews it.
+    token_days: int = Field(default=30, ge=1, le=365)
+
+
 class DatabaseSettings(BaseModel):
     """PostgreSQL, where application state lives (sessions, visitors, preferences).
 
@@ -246,6 +262,7 @@ class Settings(BaseSettings):
     tools: ToolSettings = ToolSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
     database: DatabaseSettings = DatabaseSettings()
+    identity: IdentitySettings = IdentitySettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 
@@ -263,6 +280,8 @@ class Settings(BaseSettings):
         # Sessions in process memory are lost on every restart: development only.
         if self.database.url is None and self.runtime.environment != "development":
             raise ValueError("database.url is required outside runtime.environment 'development'")
+        if self.database.url is not None and self.identity.token_secret is None:
+            raise ValueError("identity.token_secret is required with database.url")
         if self.database.pool_size + self.database.max_overflow > 10:
             raise ValueError("database.pool_size + database.max_overflow exceeds 10 connections")
         slowest_turn_s = self.model.timeout_s * (self.tools.max_rounds + 2)

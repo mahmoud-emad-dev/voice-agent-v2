@@ -13,10 +13,12 @@ import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from alembic import command
 from alembic.config import Config
+from fastapi.testclient import TestClient
 from sqlalchemy import URL, create_engine, make_url, text
 
 ROOT = Path(__file__).parents[1]
@@ -112,3 +114,18 @@ def postgres(migrated_postgres: Postgres) -> Iterator[Postgres]:
     with engine.begin() as connection:
         connection.execute(text(f"TRUNCATE {', '.join(TABLES)} CASCADE"))
     engine.dispose()
+
+
+class Visitor:
+    """One browser on one site, as the widget behaves: it bootstraps a visitor token once
+    and sends it with every call; bodies name no site."""
+
+    def __init__(self, client: TestClient, site_id: str) -> None:
+        response = client.post("/api/v1/widget/bootstrap", json={"site_id": site_id})
+        assert response.status_code == 200, response.text
+        self.client = client
+        self.token: str = response.json()["token"]
+        self.headers = {"Authorization": f"Bearer {self.token}"}
+
+    def post(self, path: str, json: Any, headers: dict[str, str] | None = None) -> Any:
+        return self.client.post(path, json=json, headers=self.headers | (headers or {}))

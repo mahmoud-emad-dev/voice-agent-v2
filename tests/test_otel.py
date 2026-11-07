@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 from opentelemetry.proto.trace.v1.trace_pb2 import Span, Status
 
+from tests.conftest import Visitor
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.application.ports import ToolCall
@@ -29,8 +30,8 @@ def tool_turn_record(tmp_path: Path) -> TurnRecord:
         _env_file=None, observability={"turn_ledger_path": ledger}, model={"tools": True}
     )
     with TestClient(create_app(settings, model)) as client:
-        reply = client.post(
-            "/api/v1/turns", json={"site_id": "demo-electronics", "message": "a gaming laptop"}
+        reply = Visitor(client, "demo-electronics").post(
+            "/api/v1/turns", json={"message": "a gaming laptop"}
         )
         assert reply.status_code == 200
     return TurnRecord.model_validate_json(ledger.read_text(encoding="utf-8").splitlines()[0])
@@ -103,8 +104,9 @@ def test_visitor_text_reaches_spans_only_when_allowed_and_never_the_ledger(
         observability={"turn_ledger_path": ledger, "otlp_endpoint": "http://127.0.0.1:9"},
     )
     with TestClient(create_app(settings, FakeTextModel(scripts=[["Sure."]]))) as client:
-        message = {"site_id": "demo-electronics", "message": "my secret wish"}
-        assert client.post("/api/v1/turns", json=message).status_code == 200
+        message = {"message": "my secret wish"}
+        visitor = Visitor(client, "demo-electronics")
+        assert visitor.post("/api/v1/turns", json=message).status_code == 200
     assert "secret wish" not in ledger.read_text(encoding="utf-8")
     turn = turn_spans(submitted[0], content=True)[0]
     assert attrs(turn)["input.value"] == "my secret wish"
@@ -168,7 +170,7 @@ def test_a_backend_that_is_down_never_fails_a_turn(tmp_path: Path) -> None:
     )
     app = create_app(settings, FakeTextModel())
     with TestClient(app) as client:
-        reply = client.post("/api/v1/turns", json={"site_id": "demo-electronics", "message": "hi"})
+        reply = Visitor(client, "demo-electronics").post("/api/v1/turns", json={"message": "hi"})
         assert reply.status_code == 200
         exporter = app.state.trace_exporter
     assert exporter.dropped == 1 and exporter.sent == 0

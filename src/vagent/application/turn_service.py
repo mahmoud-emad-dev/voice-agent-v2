@@ -199,7 +199,7 @@ class TurnService:
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
-        scope = _scope(site)
+        scope = _scope(site, request.visitor_id)
         if request.session_id is None:
             session = await self._sessions.create(scope)
             key = session.key
@@ -244,7 +244,7 @@ class TurnService:
 
     async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
         """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
-        session = await self._scoped(request.site_id, request.session_id)
+        session = await self._scoped(request.site_id, request.visitor_id, request.session_id)
         self._record_effects(
             UIAckRecord(
                 at=datetime.now(UTC),
@@ -261,7 +261,7 @@ class TurnService:
         Raises UnknownSession when the session is gone or belongs to another site.
         """
         catalog = self._catalogs.get(request.site_id)
-        session = await self._scoped(request.site_id, request.session_id)
+        session = await self._scoped(request.site_id, request.visitor_id, request.session_id)
         if catalog is None:
             raise UnknownSession(request.session_id)
         done = await self._cart.confirm(catalog, session.key, proposal_id, request.idempotency_key)
@@ -282,10 +282,10 @@ class TurnService:
         )
         return done
 
-    async def _scoped(self, site_id: str, session_id: str) -> Session:
-        """An existing session of this site (for widget calls that follow a turn)."""
+    async def _scoped(self, site_id: str, visitor_id: str | None, session_id: str) -> Session:
+        """An existing session of this site and visitor (widget calls that follow a turn)."""
         site = self._sites.get(site_id)
-        session = await self._sessions.get(_scope(site), session_id) if site else None
+        session = await self._sessions.get(_scope(site, visitor_id), session_id) if site else None
         if session is None:
             raise UnknownSession(session_id)
         return session
@@ -594,10 +594,10 @@ def _tool_fields(
     }
 
 
-def _scope(site: Site) -> Scope:
-    """The scope of a turn on this site: the tenant comes from the server's own site
-    registry, never from the request."""
-    return Scope(tenant_id=site.tenant_id, site_id=site.site_id)
+def _scope(site: Site, visitor_id: str | None) -> Scope:
+    """The scope of a call on this site: the tenant comes from the server's own site
+    registry, the visitor from the verified token; neither from a request body."""
+    return Scope(tenant_id=site.tenant_id, site_id=site.site_id, visitor_id=visitor_id)
 
 
 def _ignore(event: TurnEvent) -> None:

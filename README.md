@@ -29,11 +29,14 @@ uv run python scripts/resource_snapshot.py
 Talk to a real model by setting the `VAGENT_MODEL__*` variables (see `.env.example`); the default is a fake model that echoes the message:
 
 ```bash
+# a visitor token for one site, as the widget gets on page load:
+TOKEN=$(curl -s localhost:8000/api/v1/widget/bootstrap -H 'Content-Type: application/json' \
+  -d '{"site_id": "demo-perfume"}' | jq -r .token)
 curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
-  -d '{"site_id": "demo-perfume", "message": "عندكم عود؟"}' | jq .
+  -H "Authorization: Bearer $TOKEN" -d '{"message": "عندكم عود؟"}' | jq .
 # continue the same conversation with the session_id from the reply:
 curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
-  -d '{"site_id": "demo-perfume", "session_id": "<session_id>", "message": "والمسك؟"}' | jq .
+  -H "Authorization: Bearer $TOKEN" -d '{"session_id": "<session_id>", "message": "والمسك؟"}' | jq .
 ```
 
 A minimal chat page for manual testing lives in `clients/chat/` (separate from the backend; the server holds the conversation; the page sends the session id and the new message):

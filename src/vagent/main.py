@@ -4,6 +4,7 @@ Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-lev
 `app`) lets every test and process build an isolated app from its own Settings.
 """
 
+import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -20,6 +21,9 @@ from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.adapters.outbound.postgres.database import check_schema, create_engine
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.sites import register_sites
+from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
+from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
+from vagent.application.identity import VisitorTokens
 from vagent.application.ports import TextModelPort
 from vagent.bootstrap import (
     build_model,
@@ -59,8 +63,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         if settings.summary_model and model is None:
             summary_model = build_model(settings.summary_model)
         loaded.append("model")
-        sites = load_sites()
+        sites = app.state.sites = load_sites()
         sessions = None
+        app.state.visitors = InMemoryVisitorStore()
         if engine is not None:
             await register_sites(engine, sites)
             sessions = PostgresSessionStore(
@@ -68,6 +73,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 idle_ttl_s=settings.sessions.idle_ttl_s,
                 lease_ttl_s=settings.sessions.lease_ttl_s,
             )
+            app.state.visitors = PostgresVisitorStore(engine)
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
         loaded.append("catalogs")
@@ -110,13 +116,15 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.settings = settings
     app.state.loaded = []
     app.state.database = None
+    app.state.sites = {}
+    app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
     if settings.http.cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.http.cors_origins,
             allow_methods=["GET", "POST"],
-            allow_headers=["Content-Type", "X-Request-ID"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
             expose_headers=["X-Request-ID"],
         )
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.limits.max_body_bytes)
@@ -131,6 +139,18 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         # Last: a mount at / matches every path, so the API and widget routes come first.
         app.mount("/", StaticFiles(directory=site_dir, html=True), name="site")
     return app
+
+
+def _visitor_tokens(settings: Settings) -> VisitorTokens:
+    identity = settings.identity
+    # Settings require a fixed secret with a database; without one (development, sessions
+    # in memory) a per-process secret is enough, as nothing outlives the process anyway.
+    secret = (
+        identity.token_secret.get_secret_value().encode()
+        if identity.token_secret
+        else secrets.token_bytes(32)
+    )
+    return VisitorTokens(secret, lifetime_s=identity.token_days * 86400)
 
 
 def _trace_exporter(settings: Settings) -> TraceExporter | None:

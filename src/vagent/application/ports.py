@@ -168,6 +168,23 @@ class LeaseLost(Exception):
     its writes are refused, so two turns can never both append."""
 
 
+class UnknownVisitor(Exception):
+    """The visitor a valid token names no longer exists (deleted, or past retention): the
+    widget asks for a new token."""
+
+
+class VisitorStore(Protocol):
+    """Anonymous visitors of a site: the stable identity before any login."""
+
+    async def create(self, tenant_id: str, site_id: str) -> Scope:
+        """A new visitor of the site; the scope names it."""
+        ...
+
+    async def touch(self, scope: Scope) -> bool:
+        """Record that the visitor is back; False if it no longer exists."""
+        ...
+
+
 class SessionStore(Protocol):
     """Application sessions, always addressed within a server-resolved Scope.
 
@@ -175,7 +192,9 @@ class SessionStore(Protocol):
     transaction and moves the session's idle expiry; no model call ever runs inside one.
     """
 
-    async def create(self, scope: Scope) -> Session: ...
+    async def create(self, scope: Scope) -> Session:
+        """A new session in the scope. Raises UnknownVisitor if its visitor is gone."""
+        ...
 
     async def get(self, scope: Scope, session_id: str) -> Session | None:
         """The session, or None if it does not exist in this scope or has expired."""

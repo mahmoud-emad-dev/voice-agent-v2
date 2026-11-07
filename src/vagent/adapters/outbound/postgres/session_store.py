@@ -1,7 +1,9 @@
 """PostgreSQL session store: application sessions that survive restarts.
 
 Every statement is scoped: the session's id AND its tenant, site and visitor must match, so
-a session id alone never reaches another scope's state. Each method is one short
+a session id alone never reaches another scope's state; and every transaction runs under
+row-level security for its tenant and site (scope.py), a second guard independent of the
+queries. Each method is one short
 transaction (milliseconds); model calls happen between them, never inside one, so a
 pooled connection is held only for the statements themselves.
 
@@ -21,12 +23,15 @@ from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import Any, NoReturn
 
+from psycopg.errors import ForeignKeyViolation
 from sqlalchemy import ColumnElement, Row, and_, delete, func, insert, select, text, true, update
 from sqlalchemy.dialects.postgresql import aggregate_order_by
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from vagent.adapters.outbound.postgres.schema import messages, sessions
-from vagent.application.ports import LeaseLost, UnknownSession
+from vagent.adapters.outbound.postgres.scope import scoped
+from vagent.application.ports import LeaseLost, UnknownSession, UnknownVisitor
 from vagent.domain.cart import Cart, CartProposal
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
@@ -61,7 +66,16 @@ class PostgresSessionStore:
         self._lease = timedelta(seconds=lease_ttl_s)
 
     async def create(self, scope: Scope) -> Session:
-        async with self._engine.begin() as db:
+        try:
+            return await self._create(scope)
+        except IntegrityError as error:
+            # The token was valid, but its visitor has been deleted since.
+            if isinstance(error.orig, ForeignKeyViolation) and scope.visitor_id is not None:
+                raise UnknownVisitor(scope.visitor_id) from error
+            raise
+
+    async def _create(self, scope: Scope) -> Session:
+        async with scoped(self._engine, scope) as db:
             row = (
                 await db.execute(
                     insert(sessions)
@@ -78,7 +92,7 @@ class PostgresSessionStore:
         return _session(row, history=[])
 
     async def get(self, scope: Scope, session_id: str) -> Session | None:
-        async with self._engine.connect() as db:
+        async with scoped(self._engine, scope) as db:
             row = (
                 await db.execute(select(*sessions.c, _HISTORY).where(_owned(scope, session_id)))
             ).one_or_none()
@@ -87,7 +101,7 @@ class PostgresSessionStore:
     async def append(
         self, key: SessionKey, new: Sequence[SessionMessage], *, lease: str | None = None
     ) -> None:
-        async with self._engine.begin() as db:
+        async with scoped(self._engine, key.scope) as db:
             end = await db.scalar(
                 update(sessions)
                 .where(_owned(key.scope, key.session_id), _holding(lease))
@@ -117,7 +131,7 @@ class PostgresSessionStore:
     async def set_summary(
         self, key: SessionKey, summary: SessionSummary, folded: int, *, lease: str | None = None
     ) -> None:
-        async with self._engine.begin() as db:
+        async with scoped(self._engine, key.scope) as db:
             found = await db.scalar(
                 update(sessions)
                 .where(_owned(key.scope, key.session_id), _holding(lease))
@@ -147,7 +161,7 @@ class PostgresSessionStore:
                 raise ValueError(f"cannot fold {folded} messages: fewer are stored")
 
     async def set_page(self, key: SessionKey, page: PageState) -> None:
-        async with self._engine.begin() as db:
+        async with scoped(self._engine, key.scope) as db:
             found = await db.scalar(
                 update(sessions)
                 .where(_owned(key.scope, key.session_id))
@@ -158,7 +172,7 @@ class PostgresSessionStore:
             raise UnknownSession(key.session_id)
 
     async def update(self, key: SessionKey, change: Callable[[Session], Session]) -> Session:
-        async with self._engine.begin() as db:
+        async with scoped(self._engine, key.scope) as db:
             current = await _locked(db, key)
             session = change(current)
             if (session.messages, session.summary) != (current.messages, current.summary):
@@ -177,7 +191,7 @@ class PostgresSessionStore:
 
     async def claim_turn(self, key: SessionKey) -> str | None:
         token = secrets.token_urlsafe(12)
-        async with self._engine.begin() as db:
+        async with scoped(self._engine, key.scope) as db:
             free = sessions.c.lease_until.is_(None) | (sessions.c.lease_until < func.now())
             won = await db.scalar(
                 update(sessions)
@@ -193,7 +207,7 @@ class PostgresSessionStore:
         return None
 
     async def release_turn(self, key: SessionKey, token: str) -> None:
-        async with self._engine.begin() as db:
+        async with scoped(self._engine, key.scope) as db:
             await db.execute(
                 update(sessions)
                 .where(

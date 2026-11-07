@@ -6,7 +6,7 @@ import pytest
 import structlog
 from fastapi.testclient import TestClient
 
-from tests.conftest import Postgres
+from tests.conftest import Postgres, Visitor
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.config import Settings
 from vagent.main import create_app
@@ -44,6 +44,7 @@ def test_keys_never_reach_the_logs_or_the_turn_ledger(
         _env_file=None,
         runtime={"environment": "staging"},
         database={"url": postgres.sync_url(postgres.app_url)},
+        identity={"token_secret": "token-secret-0123456789-0123456789"},
         observability={"turn_ledger_path": ledger, "log_level": "DEBUG"},
         model={
             "protocol": "gemini_live",
@@ -55,12 +56,10 @@ def test_keys_never_reach_the_logs_or_the_turn_ledger(
         retrieval={"embedding_api_key": "embed-key-0123456789"},
     )
     with TestClient(create_app(settings, FakeTextModel())) as client:
-        reply = client.post(
-            "/api/v1/turns", json={"site_id": "demo-electronics", "message": "hello"}
-        )
+        reply = Visitor(client, "demo-electronics").post("/api/v1/turns", json={"message": "hello"})
         assert reply.status_code == 200
 
     written = capsys.readouterr().err + ledger.read_text(encoding="utf-8")
     assert "startup complete" in written and '"kind":"turn"' in written
     assert "model-key" not in written and "embed-key" not in written
-    assert str(db_password) not in written
+    assert str(db_password) not in written and "token-secret" not in written

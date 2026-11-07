@@ -31,7 +31,9 @@ pytestmark = needs_postgres
 
 def settings_for(db: Postgres) -> Settings:
     return Settings(
-        _env_file=None, database=DatabaseSettings(url=SecretStr(db.sync_url(db.app_url)))
+        _env_file=None,
+        database=DatabaseSettings(url=SecretStr(db.sync_url(db.app_url))),
+        identity={"token_secret": "t" * 32},
     )
 
 
@@ -76,7 +78,7 @@ def test_the_service_role_reads_and_writes_rows_but_cannot_change_the_schema(
     engine.dispose()
 
 
-def test_startup_refuses_a_database_that_is_not_migrated() -> None:
+def test_startup_refuses_a_database_that_is_not_migrated_to_head() -> None:
     name = f"vagent_bare_{secrets.token_hex(4)}"
     db = create_database(name)
     try:
@@ -85,7 +87,12 @@ def test_startup_refuses_a_database_that_is_not_migrated() -> None:
             TestClient(create_app(settings_for(db))),
         ):
             pass
-        migrate(db, "0001")
+        migrate(db, "0001")  # one migration behind the code
+        with (
+            pytest.raises(DatabaseNotReady, match="schema at 0001"),
+            TestClient(create_app(settings_for(db))),
+        ):
+            pass
     finally:
         drop_database(name)
 
