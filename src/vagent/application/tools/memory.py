@@ -2,7 +2,8 @@
 
 The model decides when a preference is worth keeping; code decides what it counts as. A
 preference is "stated" only when the quote the model passes is in the visitor's own message
-this turn; otherwise it is the model's inference, kept only if the deployment allows it.
+this turn and contains the value; otherwise it is the model's inference, kept only if the
+deployment allows it.
 """
 
 from typing import Literal
@@ -24,7 +25,10 @@ class RememberPreferenceArgs(_Args):
             "price limit; category, style, size, language: what they usually look for"
         )
     )
-    value: str = Field(pattern=VALUE_PATTERN, description="short, e.g. 'Apple', 'under 3000'")
+    value: str = Field(
+        pattern=VALUE_PATTERN,
+        description="short, in the visitor's own words from the quote, e.g. 'Apple', '3000'",
+    )
     quote: str = Field(
         max_length=200,
         description="the visitor's own words in this message that state it, copied exactly",

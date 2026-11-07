@@ -29,7 +29,7 @@ from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import load_sites
 from vagent.config import DatabaseSettings, Settings
-from vagent.domain.memory import Preference, PreferenceKind
+from vagent.domain.memory import Preference, PreferenceKey, PreferenceKind
 from vagent.domain.sessions import Scope
 from vagent.main import create_app
 
@@ -74,6 +74,31 @@ def test_a_preference_is_stated_only_when_the_quote_is_in_the_message(
     quote: str, message: str, stated: bool
 ) -> None:
     assert stated_in(quote, message) is stated
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("key", "value", "quote", "kind"),
+    [
+        ("brand", "Apple", "I always buy Apple", "explicit"),
+        ("budget", "under 3000", "no more than ٣٠٠٠ please", "explicit"),  # by its digits
+        # A real quote that does not say the value: the model's inference, not the visitor's.
+        ("brand", "Samsung", "I always buy", "inferred"),
+        ("brand", "Samsung", "the", "inferred"),
+        ("budget", "5000", "no more than ٣٠٠٠ please", "inferred"),
+    ],
+)
+async def test_a_preference_is_explicit_only_when_its_quote_states_the_value(
+    key: PreferenceKey, value: str, quote: str, kind: str
+) -> None:
+    store = InMemoryPreferenceStore()
+    scope = await InMemoryVisitorStore().create("demo", "x")
+    message = "I always buy Apple, the phones, no more than ٣٠٠٠ please"
+
+    done = await memory(store, scope, message).remember(key, value, quote, 1.0)
+
+    assert done.kind == kind
+    assert [p.value for p in await store.current(scope)] == ([value] if kind == "explicit" else [])
 
 
 def test_only_explicit_or_confident_preferences_reach_the_model_newest_first() -> None:

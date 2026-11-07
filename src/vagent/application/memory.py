@@ -3,7 +3,8 @@
 Two decisions live here, both deterministic:
 - writing (VisitorMemory.remember, called by the remember_preference tool): a preference is
   explicit only when the quote the model gives is found in the visitor's message of this
-  turn; otherwise it is inferred, stored only if the policy allows inferred memory;
+  turn and the value is found in the quote (a budget by its digits); otherwise it is
+  inferred, stored only if the policy allows inferred memory;
 - reading (select): the stored preferences that may reach the model on a turn. Explicit ones,
   and inferred ones at or above the confidence floor; newest first, a few at most.
 The database holds what was remembered; the model gets only this selection, as a fenced
@@ -68,10 +69,18 @@ class Remembered:
 _SPACE = re.compile(r"\s+")
 
 
+_DIGITS = re.compile(r"\d+")
+
+
 def _normal(text: str) -> str:
-    # Case, width and spacing do not change what was said; diacritics (tashkeel) neither.
+    # Case, width and spacing do not change what was said; diacritics (tashkeel) neither;
+    # Arabic-Indic digits are the same numbers as ASCII ones.
     text = unicodedata.normalize("NFKC", text).casefold()
-    text = "".join(c for c in text if unicodedata.category(c) != "Mn")
+    text = "".join(
+        str(unicodedata.decimal(c)) if c.isdecimal() else c
+        for c in text
+        if unicodedata.category(c) != "Mn"
+    )
     return _SPACE.sub(" ", text).strip()
 
 
@@ -79,6 +88,16 @@ def stated_in(quote: str, message: str) -> bool:
     """Whether the visitor's message really contains the quote (at least 3 characters)."""
     quote = _normal(quote)
     return len(quote) >= 3 and quote in _normal(message)
+
+
+def value_in(key: PreferenceKey, value: str, quote: str) -> bool:
+    """Whether the quote states this value: the value's words appear in it, or for a budget
+    its numbers ("under 3000" from "no more than 3000 please")."""
+    value, quote = _normal(value), _normal(quote)
+    if key == "budget":
+        numbers = _DIGITS.findall(value)
+        return bool(numbers) and all(n in _DIGITS.findall(quote) for n in numbers)
+    return bool(value) and value in quote
 
 
 @dataclass(frozen=True)
@@ -95,7 +114,9 @@ class VisitorMemory:
     async def remember(
         self, key: PreferenceKey, value: str, quote: str, confidence: float
     ) -> Remembered:
-        explicit = stated_in(quote, self.message)
+        # Stated by the visitor: the quote is theirs and it says this value. A real quote with
+        # another value ("I like" stored as brand=Samsung) is the model's inference.
+        explicit = stated_in(quote, self.message) and value_in(key, value, quote)
         if not explicit and not self.policy.store_inferred:
             return Remembered("not_stored", "inferred")
         now = self.clock()
