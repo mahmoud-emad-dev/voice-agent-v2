@@ -16,7 +16,7 @@ stated time, and to be able to delete it.
 | preferences (key, short value, kind, confidence, source session) | `preferences` | visitor | stated: `memory.retention_days` (30) after last stated; inferred: `memory.inferred_days` (7), and only if `memory.store_inferred` | `vagent-prune`; `forget_preference`; delete-my-data; with its visitor |
 | turn records (ids, timings, tool names and validated arguments, token counts) | turn ledger file | deployment | `observability.retention_days` (30) | `vagent-prune` |
 | visitor text in traces (message, reply, tool arguments) | tracing backend | deployment | only with `observability.trace_visitor_content`, for the stated retention; the widget tells the visitor before the first message | the backend's own retention |
-| database dumps | `/var/backups/vagent-db` on the server | operator | 7 daily dumps, plus the dumps before the last 5 releases | rotation by `vagent-db-backup` |
+| database dumps | `/var/backups/vagent-db` on the server | operator | 7 daily dumps; the dumps before the last 5 releases, at most 14 days | rotation by `vagent-db-backup` |
 
 Not kept: audio, account data, the quote a preference was checked against, request bodies
 or headers in logs.
@@ -34,9 +34,9 @@ What it does not rewrite:
   visitor-text tracing is on), and they age out after `observability.retention_days`;
 - traces with visitor text (only when that setting is on): they age out with the
   backend's retention, which the visitor was told;
-- database dumps: a deleted visitor is gone from them once the 7 daily dumps have rotated,
-  so at most 7 days after the deletion (pre-release dumps are kept longer, for the 5 latest
-  releases; they are for rollback only).
+- database dumps: a deleted visitor is gone from the daily dumps at most 7 days after the
+  deletion, and from every dump at most 14 days after it (the pre-release dumps, kept for
+  rollback only, are removed after 14 days).
 
 ## Logs, records and traces
 

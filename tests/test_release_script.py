@@ -48,11 +48,13 @@ fi
 """,
     )
     stub(bin_dir, "curl", f"{broken} && exit 7 || exit 0\n")
+    stub(bin_dir, "chown", f'echo "$*" >> {tmp}/chown.log\n')
     env = os.environ | {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "VAGENT_HOME": str(tmp),
         "VAGENT_ETC": str(etc),
         "SYSTEMD_UNIT_DIR": str(units),
+        "VAGENT_BACKUP_DIR": str(tmp / "backups"),
         "READY_WAIT_S": "20",
     }
     return subprocess.run(
@@ -66,6 +68,10 @@ def test_a_good_release_becomes_current_with_its_units(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert (tmp_path / "current").resolve() == good
     assert all((tmp_path / "units" / u).exists() for u in UNITS)
+    # The dump folder exists, private to postgres, before the backup timer is enabled.
+    backups = tmp_path / "backups"
+    assert backups.stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "chown.log").read_text().split() == ["postgres:postgres", str(backups)]
 
 
 @pytest.mark.parametrize("drill", [False, True])

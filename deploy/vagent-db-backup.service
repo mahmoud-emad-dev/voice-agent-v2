@@ -1,7 +1,7 @@
 # Daily logical dump of the vagent database (pg_dump custom format), as the OS postgres user.
-# Keeps the newest 7 daily dumps and the newest 5 pre-release dumps (the release script
-# writes those before each migration). Dumps hold visitor conversations: a deleted visitor is
-# gone from them once the 7 daily dumps have rotated (docs/PRIVACY.md).
+# Keeps the newest 7 daily dumps, and the pre-release dumps (written before each migration)
+# of the 5 latest releases, none older than 14 days. Dumps hold visitor conversations: a
+# deleted visitor is gone from them within 14 days (docs/PRIVACY.md).
 # Started by vagent-db-backup.timer.
 [Unit]
 Description=Voice Agent V2: daily database dump
@@ -13,16 +13,19 @@ Type=oneshot
 User=postgres
 Group=postgres
 UMask=0077
-# The folder is made by root (the + prefix), then used by postgres only. $$ is a literal $
-# for the shell (systemd expands $NAME itself).
-ExecStartPre=+/usr/bin/install -d -m 0700 -o postgres -g postgres /var/backups/vagent-db
+# /var/backups/vagent-db (0700, postgres) is made by deploy/release.sh: the sandbox below
+# needs it before any command here runs. $$ is a literal $ for the shell (systemd expands
+# $NAME itself). A dump is written as .part and renamed when complete; parts left by an
+# interrupted run are removed first.
 ExecStart=/bin/sh -ec '\
   dir=/var/backups/vagent-db; \
+  find "$$dir" -maxdepth 1 -name "*.part" -delete; \
   file="$$dir/daily-$$(date -u +%%Y%%m%%dT%%H%%M%%SZ).dump"; \
   pg_dump --format=custom --file="$$file.part" vagent; \
   mv "$$file.part" "$$file"; \
   ls -1t "$$dir"/daily-*.dump | tail -n +8 | xargs -r rm -f --; \
-  ls -1t "$$dir"/pre-*.dump 2>/dev/null | tail -n +6 | xargs -r rm -f --'
+  ls -1t "$$dir"/pre-*.dump 2>/dev/null | tail -n +6 | xargs -r rm -f --; \
+  find "$$dir" -maxdepth 1 -name "pre-*.dump" -mtime +14 -delete'
 
 NoNewPrivileges=yes
 ProtectSystem=strict
