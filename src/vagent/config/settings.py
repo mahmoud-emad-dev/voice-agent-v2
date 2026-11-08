@@ -11,19 +11,26 @@ one source of truth for where the server listens.
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, IPvAnyNetwork, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 
-class RuntimeSettings(BaseModel):
+class _Group(BaseModel):
+    """A settings group. A validation error never shows the values it was given: they hold
+    keys, the database URL and the token secret, and errors end up in the service log."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class RuntimeSettings(_Group):
     environment: Environment = "development"
     service_name: str = Field(default="vagent", min_length=1)
 
 
-class HttpSettings(BaseModel):
+class HttpSettings(_Group):
     # Browser origins allowed to call the API (e.g. the chat client in development).
     # Empty means no cross-origin access.
     cors_origins: list[str] = []
@@ -40,7 +47,7 @@ class HttpSettings(BaseModel):
     client_ip_header: str = Field(default="CF-Connecting-IP", min_length=1)
 
 
-class LimitSettings(BaseModel):
+class LimitSettings(_Group):
     """Edge limits on turns (adapters/inbound/http/limits.py). Each turn may cost a model
     call on a shared quota; over a limit the caller gets 429 with Retry-After."""
 
@@ -55,7 +62,7 @@ class LimitSettings(BaseModel):
     bootstraps_per_minute_per_ip: int = Field(default=20, gt=0)
 
 
-class ObservabilitySettings(BaseModel):
+class ObservabilitySettings(_Group):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
     turn_ledger_path: Path = Path("benchmarks/turns.jsonl")
@@ -74,7 +81,7 @@ class ObservabilitySettings(BaseModel):
     retention_days: int = Field(default=30, ge=1)
 
 
-class ModelSettings(BaseModel):
+class ModelSettings(_Group):
     """The text model behind TurnService. Switching models is a settings change only.
 
     `route` names the provider that serves the model, `protocol` picks the adapter and
@@ -107,12 +114,12 @@ class ModelSettings(BaseModel):
     price_cached_input_per_m: float | None = Field(default=None, ge=0)
 
 
-class TurnSettings(BaseModel):
+class TurnSettings(_Group):
     prompt_version: str = Field(default="base_v3", pattern=r"^[a-z0-9_]+$")
     site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
 
 
-class ContextSettings(BaseModel):
+class ContextSettings(_Group):
     """How a turn's context is built. Budgets are estimated tokens (see application/context).
 
     Over the total budget the assembler drops page context first, then older recent turns
@@ -131,7 +138,7 @@ class ContextSettings(BaseModel):
     memory_budget_tokens: int = Field(default=200, gt=0)
 
 
-class PageSettings(BaseModel):
+class PageSettings(_Group):
     """How the visitor's page state is shown to the model (application/page_context.py)."""
 
     format: Literal["lines_v1", "lines_min", "json_v1"] = "lines_v1"
@@ -139,7 +146,7 @@ class PageSettings(BaseModel):
     max_items: int = Field(default=8, ge=0, le=30)
 
 
-class ToolSettings(BaseModel):
+class ToolSettings(_Group):
     """The model -> tool -> model loop (application/tools/runner.py)."""
 
     # Tool rounds per turn; one round is every call the model makes at once. Past it the
@@ -149,7 +156,7 @@ class ToolSettings(BaseModel):
     only: list[str] | None = None
 
 
-class RetrievalSettings(BaseModel):
+class RetrievalSettings(_Group):
     """Which retrieval profiles serve free-text search, and where a dense leg embeds.
 
     Profiles are named in `src/vagent/retrieval.toml` (values chosen on the dev set). The
@@ -180,7 +187,7 @@ class RetrievalSettings(BaseModel):
     vector_dir: Path = Path(".cache/vectors")
 
 
-class SessionSettings(BaseModel):
+class SessionSettings(_Group):
     """Server-held conversations (PostgreSQL, or process memory in development without a
     database) and when older messages become a summary.
 
@@ -203,7 +210,7 @@ class SessionSettings(BaseModel):
     keep_recent_messages: int = Field(default=6, ge=2)
 
 
-class IdentitySettings(BaseModel):
+class IdentitySettings(_Group):
     """Visitor tokens: how the widget proves which site and visitor it speaks for.
 
     The server signs (HMAC-SHA256) the tenant, site and anonymous visitor it resolved at the
@@ -217,7 +224,7 @@ class IdentitySettings(BaseModel):
     token_days: int = Field(default=30, ge=1, le=365)
 
 
-class MemorySettings(BaseModel):
+class MemorySettings(_Group):
     """What the agent may remember about a visitor across conversations (application/memory).
 
     Strict by default: only what the visitor said is stored; the model's own conclusions
@@ -234,7 +241,7 @@ class MemorySettings(BaseModel):
     max_in_context: int = Field(default=8, ge=1, le=20)
 
 
-class DatabaseSettings(BaseModel):
+class DatabaseSettings(_Group):
     """PostgreSQL, where application state lives (sessions, visitors, preferences).
 
     No URL: sessions stay in process memory, which only development allows. The URL may name
@@ -266,6 +273,8 @@ class Settings(BaseSettings):
         # An unknown key in .env fails at startup instead of being silently ignored.
         # (Unknown process environment variables are ignored by pydantic-settings.)
         extra="forbid",
+        # Errors name the setting and the problem, never the values (secrets among them).
+        hide_input_in_errors=True,
     )
 
     runtime: RuntimeSettings = RuntimeSettings()

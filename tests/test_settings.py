@@ -54,6 +54,31 @@ def test_a_database_needs_a_visitor_token_secret(monkeypatch: pytest.MonkeyPatch
         Settings(_env_file=None)
 
 
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        # A rule across groups fails (the whole settings input was printed with it).
+        ("VAGENT_SESSIONS__LEASE_TTL_S", "90"),
+        # A secret itself is invalid.
+        ("VAGENT_IDENTITY__TOKEN_SECRET", "short-secret-value-0123"),
+    ],
+)
+def test_a_settings_error_never_shows_a_secret(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    # The error reaches the service log (journald) when a start fails.
+    monkeypatch.setenv("VAGENT_MODEL__API_KEY", "model-key-0123456789")
+    monkeypatch.setenv("VAGENT_SUMMARY_MODEL__API_KEY", "summary-key-0123456789")
+    monkeypatch.setenv(name, value)
+
+    with pytest.raises(ValidationError) as error:
+        Settings(_env_file=None)
+
+    shown = str(error.value)
+    assert name.split("__")[-1].lower() in shown  # it still says what is wrong
+    assert "0123" not in shown and "input_value" not in shown
+
+
 def test_a_turn_lease_outlasts_the_slowest_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     # A summary fold, 3 tool rounds and the answer at a 20 s timeout: 100 s.
     monkeypatch.setenv("VAGENT_SESSIONS__LEASE_TTL_S", "90")
