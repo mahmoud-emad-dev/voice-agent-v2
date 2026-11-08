@@ -540,7 +540,7 @@ class ProposalResult(BaseModel):
 async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
     assert ctx.cart is not None  # the runner checks `requires`
     proposal = await ctx.cart.propose(
-        _catalog(ctx), ctx.session.session_id, args.product_id, args.quantity, args.variant
+        _catalog(ctx), ctx.session.key, args.product_id, args.quantity, args.variant
     )
     line = proposal.line
     return ToolOutput(

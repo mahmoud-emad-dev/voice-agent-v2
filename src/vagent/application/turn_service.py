@@ -1,6 +1,7 @@
 """TurnService: the one place a text turn is executed.
 
-request -> site -> session (created, or loaded by id) -> summary of older messages if due
+request -> site -> scope (tenant, site, visitor) -> session (created, or loaded by id within
+the scope) -> the session's turn lease -> summary of older messages if due
 -> context sections (policy, site profile, summary, recent turns, page, user input)
 -> assembled context -> model (with the site's tools: model -> ToolRunner -> model, bounded)
 -> session append -> result, ledger record, log.
@@ -31,6 +32,7 @@ from vagent.application.context import (
     estimate_tokens,
 )
 from vagent.application.interaction import InteractionDispatcher
+from vagent.application.memory import MemoryPolicy, VisitorMemory, render, select
 from vagent.application.model_profiles import ModelProfile
 from vagent.application.page_context import (
     DEFAULT_PAGE_POLICY,
@@ -39,8 +41,10 @@ from vagent.application.page_context import (
     render_page,
 )
 from vagent.application.ports import (
+    LeaseLost,
     ModelError,
     ModelResponse,
+    PreferenceStore,
     SessionStore,
     TextModelPort,
     UnknownSession,
@@ -54,8 +58,9 @@ from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
+from vagent.domain.memory import Preference
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Session, SessionMessage
+from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
     CartConfirmRequest,
@@ -92,6 +97,15 @@ from vagent.observability.measurement import (
 )
 
 logger = structlog.stdlib.get_logger("vagent.turns")
+
+
+# Tool arguments that are the visitor's verbatim words (the memory tools' quote): checked
+# during the turn, never written to records or spans.
+_NOT_RECORDED = frozenset({"quote"})
+
+
+def _recorded(args: dict[str, object] | None) -> dict[str, object] | None:
+    return None if args is None else {k: v for k, v in args.items() if k not in _NOT_RECORDED}
 
 
 class UnknownSite(Exception):
@@ -157,6 +171,7 @@ class TurnService:
         record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
         cart: CartService | None = None,
         retrieval: Mapping[str, SiteRetrieval] | None = None,
+        memory: tuple[PreferenceStore, MemoryPolicy] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -177,9 +192,8 @@ class TurnService:
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
         self._tools = tools if profile.tools else None
-        # One process holds the sessions (in-memory store), so a set is enough to keep two
-        # turns of one session from interleaving their appends.
-        self._running: set[str] = set()
+        # Visitor preferences: read for every turn with a visitor, written by the memory tools.
+        self._memory = memory
         # Records waiting for usage that arrives after the reply (see _record_late).
         self._pending: set[asyncio.Future[None]] = set()
 
@@ -200,28 +214,52 @@ class TurnService:
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
-        session = await self._session(request)
-        if session.session_id in self._running:
-            raise SessionBusy(session.session_id)
-        self._running.add(session.session_id)
+        scope = _scope(site, request.visitor_id)
+        if request.session_id is None:
+            session = await self._sessions.create(scope)
+            key = session.key
+        else:
+            key = SessionKey(scope=scope, session_id=request.session_id)
+        # One turn at a time per session, across processes: two turns would interleave their
+        # appends. The lease is claimed before the session is read, so the turn starts from
+        # everything the previous turn stored, and is held to the end of the turn.
+        lease = await self._sessions.claim_turn(key)
+        if lease is None:
+            raise SessionBusy(key.session_id)
         turn_id = uuid.uuid4().hex[:16]
         try:
+            if request.session_id is not None:
+                loaded = await self._sessions.get(scope, request.session_id)
+                if loaded is None:  # expired between the claim and the read
+                    raise UnknownSession(request.session_id)
+                session = loaded
             with structlog.contextvars.bound_contextvars(
                 turn_id=turn_id, session_id=session.session_id
             ):
                 send = emit or _ignore
                 send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
-                result = await self._run(turn_id, site, session, request, page, send)
+                try:
+                    result = await self._run(turn_id, site, session, lease, request, page, send)
+                except LeaseLost as lost:
+                    # This turn outlived its lease and another took the session: nothing of
+                    # it was stored; the visitor may send again.
+                    raise SessionBusy(key.session_id) from lost
                 send(TurnDone(result=result))
                 return result
         finally:
-            self._running.discard(session.session_id)
+            await self._release(key, lease)
+
+    async def _release(self, key: SessionKey, lease: str) -> None:
+        # Shielded: a turn cancelled by a departed client still frees its session. If the
+        # release fails, the lease runs out by itself after the store's lease time.
+        try:
+            await asyncio.shield(self._sessions.release_turn(key, lease))
+        except Exception:
+            logger.warning("turn lease not released", session_id=key.session_id)
 
     async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
         """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
-        session = await self._sessions.get(request.session_id)
-        if session is None or session.site_id != request.site_id:
-            raise UnknownSession(request.session_id)
+        session = await self._scoped(request.site_id, request.visitor_id, request.session_id)
         self._record_effects(
             UIAckRecord(
                 at=datetime.now(UTC),
@@ -238,12 +276,10 @@ class TurnService:
         Raises UnknownSession when the session is gone or belongs to another site.
         """
         catalog = self._catalogs.get(request.site_id)
-        session = await self._sessions.get(request.session_id)
-        if session is None or session.site_id != request.site_id or catalog is None:
+        session = await self._scoped(request.site_id, request.visitor_id, request.session_id)
+        if catalog is None:
             raise UnknownSession(request.session_id)
-        done = await self._cart.confirm(
-            catalog, session.session_id, proposal_id, request.idempotency_key
-        )
+        done = await self._cart.confirm(catalog, session.key, proposal_id, request.idempotency_key)
         line = done.line
         self._record_effects(
             CartEffectRecord(
@@ -261,13 +297,12 @@ class TurnService:
         )
         return done
 
-    async def _session(self, request: TurnRequest) -> Session:
-        if request.session_id is None:
-            return await self._sessions.create(request.site_id)
-        session = await self._sessions.get(request.session_id)
-        # Another site's session is reported exactly like a missing one.
-        if session is None or session.site_id != request.site_id:
-            raise UnknownSession(request.session_id)
+    async def _scoped(self, site_id: str, visitor_id: str | None, session_id: str) -> Session:
+        """An existing session of this site and visitor (widget calls that follow a turn)."""
+        site = self._sites.get(site_id)
+        session = await self._sessions.get(_scope(site, visitor_id), session_id) if site else None
+        if session is None:
+            raise UnknownSession(session_id)
         return session
 
     async def _run(
@@ -275,6 +310,7 @@ class TurnService:
         turn_id: str,
         site: Site,
         session: Session,
+        lease: str,
         request: TurnRequest,
         page: PageContext | None,
         emit: Callable[[TurnEvent], object],
@@ -286,12 +322,13 @@ class TurnService:
             page, rendered, page_source = await self._page(site, session, request)
         else:
             page_source = "text"
-        session, summary = await self._summarizer.compress(session)
+        session, summary = await self._summarizer.compress(session, lease=lease)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
+        remembered = await self._remembered(session)
         tools = self._turn_tools(site, session, request)
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
-        sections = self._sections(site, session, request, page, tools=tools is not None)
+        sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
         context = assemble(sections, self._context.budget)
         record = TurnRecord(
             at=datetime.now(UTC),
@@ -356,11 +393,12 @@ class TurnService:
 
         now = datetime.now(UTC)
         await self._sessions.append(
-            session.session_id,
+            session.key,
             [
                 SessionMessage(role="user", content=request.message, at=now),
                 SessionMessage(role="assistant", content=response.text, at=now),
             ],
+            lease=lease,
         )
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)
@@ -405,9 +443,23 @@ class TurnService:
             policies=policies,
             cart=self._cart,
             retrieval=self._retrieval.get(site.site_id),
+            memory=self._visitor_memory(session, request),
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None
+
+    async def _remembered(self, session: Session) -> list[Preference]:
+        """The visitor's stored preferences that may reach the model on this turn."""
+        if self._memory is None or session.visitor_id is None:
+            return []
+        store, policy = self._memory
+        return select(await store.current(session.key.scope), policy)
+
+    def _visitor_memory(self, session: Session, request: TurnRequest) -> VisitorMemory | None:
+        if self._memory is None or session.visitor_id is None:
+            return None
+        store, policy = self._memory
+        return VisitorMemory(store, session.key.scope, policy, session.session_id, request.message)
 
     def _dispatcher(
         self, site: Site, page: PageState | None, tools: TurnTools | None
@@ -434,7 +486,7 @@ class TurnService:
         """The visitor's page: sent with this turn, or the last one the session holds."""
         state, source = request.page, "request"
         if state is not None:
-            await self._sessions.set_page(session.session_id, state)
+            await self._sessions.set_page(session.key, state)
         else:
             state, source = session.page, "session"
         if state is None:
@@ -466,6 +518,7 @@ class TurnService:
         session: Session,
         request: TurnRequest,
         page: PageContext | None,
+        remembered: list[Preference],
         *,
         tools: bool,
     ) -> list[ContextSection]:
@@ -481,6 +534,12 @@ class TurnService:
                 "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
             )
         )
+        if remembered:
+            sections.append(
+                ContextSection(
+                    "visitor_preferences", "preferences", "store:preferences", render(remembered)
+                )
+            )
         if summary:
             sections.append(
                 ContextSection("session_summary", "summary", summary.source, summary.text)
@@ -558,7 +617,7 @@ def _tool_fields(
                 call_id=e.call_id,
                 name=e.name,
                 status=e.status,
-                args=e.args,
+                args=_recorded(e.args),
                 error=e.error,
                 ms=e.ms,
                 result_tokens=e.result_tokens,
@@ -570,6 +629,12 @@ def _tool_fields(
         "tool_exec_ms": round(sum(end - start for start, end in tools.spans) * 1000, 1),
         "model_resume_ms": _ms(last_reply, resumed) if resumed else None,
     }
+
+
+def _scope(site: Site, visitor_id: str | None) -> Scope:
+    """The scope of a call on this site: the tenant comes from the server's own site
+    registry, the visitor from the verified token; neither from a request body."""
+    return Scope(tenant_id=site.tenant_id, site_id=site.site_id, visitor_id=visitor_id)
 
 
 def _ignore(event: TurnEvent) -> None:

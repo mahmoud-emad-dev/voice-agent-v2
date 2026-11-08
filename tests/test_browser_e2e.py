@@ -188,6 +188,24 @@ def test_at_the_daily_cap_the_widget_says_the_demo_is_resting(tmp_path: Path) ->
         assert len(model.calls) == 1
 
 
+def test_delete_my_data_forgets_the_visitor_and_starts_over(tmp_path: Path) -> None:
+    with shop([["Hello!"], ["Welcome."]], tmp_path) as (page, model):
+        assert ask(page, "hello") == "Hello!"
+        key = "vagent:demo-electronics:visitor"
+        before = page.evaluate(f"localStorage.getItem('{key}')")
+        forget = page.locator("agent-widget .forget")
+        forget.click()
+        playwright.expect(forget).to_contain_text("Click again")  # one click is not enough
+        forget.click()
+        playwright.expect(page.locator("agent-widget .status")).to_contain_text("Deleted")
+        assert page.locator("agent-widget .msg").count() == 0
+        assert ask(page, "hi") == "Welcome."
+        after = page.evaluate(f"localStorage.getItem('{key}')")
+    # A new visitor in a new conversation: nothing of the first one reached the model.
+    assert before and after and before != after
+    assert [m.content for m in model.calls[1][1]] == ["hi"]
+
+
 def test_the_visitor_is_told_before_writing_only_when_their_text_is_kept(tmp_path: Path) -> None:
     with shop([], tmp_path, visitor_text=True) as (page, _):
         notice = page.locator("agent-widget .notice")

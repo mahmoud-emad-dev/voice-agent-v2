@@ -57,6 +57,14 @@ The agent's server sends only these semantic commands, derived from verified too
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.
 
+## What the widget keeps in the browser
+
+On load the widget asks the agent for a visitor token for its site
+(`POST /api/v1/widget/bootstrap`) and keeps it in the site's `localStorage`
+(`vagent:<site>:visitor`), so a returning browser is the same anonymous visitor; every call
+then carries it as `Authorization: Bearer`. The current conversation's session id is kept
+in `sessionStorage` (the tab). Neither holds anything about the person.
+
 ## Page state the widget adds
 
 `highlighted` (the ids it is highlighting) and `recent` (a short trail such as

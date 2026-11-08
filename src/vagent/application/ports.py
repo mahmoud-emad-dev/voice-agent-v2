@@ -3,16 +3,17 @@
 The text model has real implementations per API protocol plus a deterministic fake.
 Provider SDKs, HTTP details and error classes stay in the adapters; the application sees
 only ModelResponse, ModelError and the provider-neutral tool types (ToolDeclaration,
-ToolCall, ToolReply). The session store is in memory now and moves to a
-database later behind the same port.
+ToolCall, ToolReply). The session store has a PostgreSQL implementation for every
+deployment and an in-memory one for development and fast tests.
 """
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Session, SessionMessage, SessionSummary
+from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
 
 # timeout: no complete answer in time. rate_limited: the provider refused for quota.
@@ -159,36 +160,113 @@ class EmbeddingPort(Protocol):
 
 
 class UnknownSession(Exception):
-    """No such session for this site: never created, expired, or another site's."""
+    """No such session in this scope: never created, expired, or another tenant's, site's or
+    visitor's (all answered alike, so a caller learns nothing about other scopes)."""
+
+
+class StateUnavailable(Exception):
+    """The state store cannot answer now (down, restarting, overloaded). Nothing was
+    changed by the failed call; the caller may try again shortly."""
+
+
+class LeaseLost(Exception):
+    """A turn's lease ended (it ran past the lease time and another turn claimed the session):
+    its writes are refused, so two turns can never both append."""
+
+
+class PreferenceStore(Protocol):
+    """A visitor's stored preferences on one site. Every call is scoped to the visitor."""
+
+    async def current(self, scope: Scope) -> list[Preference]:
+        """The visitor's preferences that have not expired, newest first."""
+        ...
+
+    async def put(self, scope: Scope, preference: Preference) -> bool:
+        """Store it, replacing the visitor's value for that key; an inferred preference never
+        replaces an explicit one that is still valid (False then)."""
+        ...
+
+    async def forget(self, scope: Scope, key: PreferenceKey) -> bool:
+        """Delete the visitor's preference for `key`; False when there was none."""
+        ...
+
+
+class UnknownVisitor(Exception):
+    """The visitor a valid token names no longer exists (deleted, or past retention): the
+    widget asks for a new token."""
+
+
+class VisitorStore(Protocol):
+    """Anonymous visitors of a site: the stable identity before any login."""
+
+    async def create(self, tenant_id: str, site_id: str) -> Scope:
+        """A new visitor of the site; the scope names it."""
+        ...
+
+    async def touch(self, scope: Scope) -> bool:
+        """Record that the visitor is back; False if it no longer exists."""
+        ...
+
+    async def delete(self, scope: Scope) -> bool:
+        """Delete the visitor and everything it owns (sessions, messages, preferences);
+        False if it did not exist."""
+        ...
 
 
 class SessionStore(Protocol):
-    """Application sessions. The store creates session ids; callers never choose them."""
+    """Application sessions, always addressed within a server-resolved Scope.
 
-    async def create(self, site_id: str) -> Session: ...
+    The store creates session ids; callers never choose them. Every write is its own short
+    transaction and moves the session's idle expiry; no model call ever runs inside one.
+    """
 
-    async def get(self, session_id: str) -> Session | None:
-        """The session, or None if it does not exist or has expired."""
+    async def create(self, scope: Scope) -> Session:
+        """A new session in the scope. Raises UnknownVisitor if its visitor is gone."""
         ...
 
-    async def append(self, session_id: str, messages: Sequence[SessionMessage]) -> None:
-        """Add messages to the end. Raises UnknownSession."""
+    async def get(self, scope: Scope, session_id: str) -> Session | None:
+        """The session, or None if it does not exist in this scope or has expired."""
         ...
 
-    async def set_summary(self, session_id: str, summary: SessionSummary, folded: int) -> None:
-        """Replace the summary and drop the `folded` oldest messages it now covers.
+    async def append(
+        self, key: SessionKey, messages: Sequence[SessionMessage], *, lease: str | None = None
+    ) -> None:
+        """Add messages to the end, in order. A turn passes its lease: the write happens only
+        while the session still holds it (LeaseLost otherwise). Raises UnknownSession."""
+        ...
 
-        Raises UnknownSession.
+    async def set_summary(
+        self, key: SessionKey, summary: SessionSummary, folded: int, *, lease: str | None = None
+    ) -> None:
+        """Replace the summary and drop the `folded` oldest messages it now covers, together.
+
+        Fenced by `lease` like append. Raises UnknownSession, LeaseLost, or ValueError when
+        fewer messages are stored.
         """
         ...
 
-    async def set_page(self, session_id: str, page: PageState) -> None:
+    async def set_page(self, key: SessionKey, page: PageState) -> None:
         """Remember the visitor's latest page state. Raises UnknownSession."""
         ...
 
-    async def update(self, session_id: str, change: Callable[[Session], Session]) -> Session:
-        """Replace the session with `change(session)` atomically: no other write lands in
-        between, so check-then-write effects (a cart confirmation) happen once. `change`
-        must not block. Returns the new session. Raises UnknownSession.
+    async def update(self, key: SessionKey, change: Callable[[Session], Session]) -> Session:
+        """Replace the session state (page, cart, offers) with `change(session)` atomically: no
+        other write lands in between, so check-then-write effects (a cart confirmation)
+        happen once. `change` must not block and must leave messages and summary alone
+        (ValueError otherwise). Returns the new session. Raises UnknownSession.
         """
+        ...
+
+    async def claim_turn(self, key: SessionKey) -> str | None:
+        """Start a turn: a lease token, or None while another turn of the session holds one.
+
+        One turn at a time per session, across processes. A lease ends at release_turn, or
+        by itself after the store's lease time (a crashed process cannot block a session for
+        longer); a turn's own writes name its lease, so a turn that outlived it cannot write.
+        Claiming is activity: it moves the idle expiry. Raises UnknownSession.
+        """
+        ...
+
+    async def release_turn(self, key: SessionKey, token: str) -> None:
+        """End the turn holding `token` (nothing happens if its lease has already gone)."""
         ...

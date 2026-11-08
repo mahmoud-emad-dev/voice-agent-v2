@@ -56,14 +56,28 @@ function show(cls, text, meta) {
   div.scrollIntoView({ block: "end" });
 }
 
+let token = null;  // this page's visitor token for SITE (a new visitor per page load)
+
+async function visitorToken() {
+  if (token) return token;
+  const response = await fetch(API + "/api/v1/widget/bootstrap", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ site_id: SITE }),
+  });
+  if (!response.ok) throw new Error("bootstrap failed: " + response.status);
+  token = (await response.json()).token;
+  return token;
+}
+
 async function turn(message) {
-  const body = { site_id: SITE, message };
+  const body = { message };
   if (sessionId) body.session_id = sessionId;
   let response;
   try {
     response = await fetch(API + "/api/v1/turns", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + (await visitorToken()) },
       body: JSON.stringify(body),
     });
   } catch (error) {

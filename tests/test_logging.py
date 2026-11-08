@@ -6,6 +6,7 @@ import pytest
 import structlog
 from fastapi.testclient import TestClient
 
+from tests.conftest import Postgres, Visitor
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.config import Settings
 from vagent.main import create_app
@@ -31,14 +32,19 @@ def test_app_and_library_logs_are_json_lines_of_one_shape(
 
 
 def test_keys_never_reach_the_logs_or_the_turn_ledger(
-    capsys: pytest.CaptureFixture[str], tmp_path: Path
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, postgres: Postgres
 ) -> None:
-    # A deployment's settings: real protocol, model and embedding keys, staging. The fake
-    # model answers (no network); everything the process writes is then searched for the keys.
+    # A deployment's settings: real protocol, model and embedding keys, a database password,
+    # staging. The fake model answers (no network); everything the process writes is then
+    # searched for the secrets.
     ledger = tmp_path / "turns.jsonl"
+    db_password = postgres.app_url.password
+    assert db_password
     settings = Settings(
         _env_file=None,
         runtime={"environment": "staging"},
+        database={"url": postgres.sync_url(postgres.app_url)},
+        identity={"token_secret": "token-secret-0123456789-0123456789"},
         observability={"turn_ledger_path": ledger, "log_level": "DEBUG"},
         model={
             "protocol": "gemini_live",
@@ -50,11 +56,13 @@ def test_keys_never_reach_the_logs_or_the_turn_ledger(
         retrieval={"embedding_api_key": "embed-key-0123456789"},
     )
     with TestClient(create_app(settings, FakeTextModel())) as client:
-        reply = client.post(
-            "/api/v1/turns", json={"site_id": "demo-electronics", "message": "hello"}
-        )
+        visitor = Visitor(client, "demo-electronics")
+        reply = visitor.post("/api/v1/turns", json={"message": "hello"})
         assert reply.status_code == 200
 
     written = capsys.readouterr().err + ledger.read_text(encoding="utf-8")
     assert "startup complete" in written and '"kind":"turn"' in written
     assert "model-key" not in written and "embed-key" not in written
+    assert str(db_password) not in written and "token-secret" not in written
+    # A visitor token is a credential: neither it nor its signature is written anywhere.
+    assert visitor.token not in written and visitor.token.rsplit(".", 1)[1] not in written

@@ -1,8 +1,10 @@
-# Sites the service answers for, keyed by site id. Two demo profiles, so no code path can
-# assume one permanent store. Profiles hold configuration only (no catalog, prices or
-# policies); site data moves to a database with tenants in a later phase.
+# Sites the service answers for, keyed by site id, each owned by a tenant. Two demo
+# profiles, so no code path can assume one permanent store. Profiles hold configuration only
+# (no catalog, prices or policies). At startup each site and its tenant are registered in the
+# database, where they own the sessions, visitors and preferences.
 
 [demo-perfume]
+tenant_id = "demo"
 name = "Oud & Musk"
 kind = "online perfume and oud shop"
 country = "EG"
@@ -17,6 +19,7 @@ capabilities = [
 constraints = ["cannot see the catalog, prices, stock, orders or policies yet"]
 
 [demo-electronics]
+tenant_id = "demo"
 name = "Nabd Electronics"
 kind = "online consumer electronics shop (phones, laptops, audio, wearables, chargers, smart home)"
 country = "SA"

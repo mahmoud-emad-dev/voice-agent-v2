@@ -19,7 +19,7 @@ from vagent.application.ports import SessionStore
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.domain.cart import Cart, CartLine, CartProposal, ConfirmStatus
 from vagent.domain.catalog import Product
-from vagent.domain.sessions import Session
+from vagent.domain.sessions import Session, SessionKey
 
 logger = structlog.stdlib.get_logger("vagent.cart")
 
@@ -50,7 +50,7 @@ class CartService:
     async def propose(
         self,
         catalog: CatalogService,
-        session_id: str,
+        key: SessionKey,
         product_id: str,
         quantity: int,
         variant: str | None,
@@ -66,18 +66,18 @@ class CartService:
             proposals = (*session.proposals, proposal)[-MAX_PROPOSALS:]
             return session.model_copy(update={"proposals": proposals})
 
-        await self._sessions.update(session_id, add)
+        await self._sessions.update(key, add)
         return proposal
 
     async def confirm(
-        self, catalog: CatalogService, session_id: str, proposal_id: str, key: str
+        self, catalog: CatalogService, session: SessionKey, proposal_id: str, key: str
     ) -> Confirmation:
         """Apply a proposal the visitor confirmed. Raises UnknownSession."""
         outcome: list[Confirmation] = []
 
         def apply(session: Session) -> Session:
-            # Runs atomically in the store: check and write cannot interleave with a second
-            # confirmation, so the line is added once.
+            # Runs atomically in the store (in PostgreSQL under the session row's lock): check
+            # and write cannot interleave with a second confirmation, so the line is added once.
             found = next((p for p in session.proposals if p.proposal_id == proposal_id), None)
             if found is None or self._clock() - found.created_at > self._ttl:
                 outcome.append(Confirmation("expired", detail="offer expired or unknown"))
@@ -101,7 +101,7 @@ class CartService:
             outcome.append(Confirmation("added", found.line, cart))
             return session.model_copy(update={"cart": cart, "proposals": proposals})
 
-        await self._sessions.update(session_id, apply)
+        await self._sessions.update(session, apply)
         result = outcome[0]
         logger.info(
             "cart confirmation",

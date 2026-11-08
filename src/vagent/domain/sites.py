@@ -14,6 +14,8 @@ class Site(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     site_id: str
+    # The tenant (customer) that owns the site and every visitor, session and preference on it.
+    tenant_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     name: str = Field(min_length=1)
     kind: str = Field(min_length=1)  # e.g. "online perfume shop"
     country: str = Field(pattern=r"^[A-Z]{2}$")

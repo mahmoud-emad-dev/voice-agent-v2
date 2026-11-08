@@ -11,19 +11,26 @@ one source of truth for where the server listens.
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import BaseModel, Field, IPvAnyNetwork, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, IPvAnyNetwork, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "staging", "production"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 
-class RuntimeSettings(BaseModel):
+class _Group(BaseModel):
+    """A settings group. A validation error never shows the values it was given: they hold
+    keys, the database URL and the token secret, and errors end up in the service log."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class RuntimeSettings(_Group):
     environment: Environment = "development"
     service_name: str = Field(default="vagent", min_length=1)
 
 
-class HttpSettings(BaseModel):
+class HttpSettings(_Group):
     # Browser origins allowed to call the API (e.g. the chat client in development).
     # Empty means no cross-origin access.
     cors_origins: list[str] = []
@@ -40,7 +47,7 @@ class HttpSettings(BaseModel):
     client_ip_header: str = Field(default="CF-Connecting-IP", min_length=1)
 
 
-class LimitSettings(BaseModel):
+class LimitSettings(_Group):
     """Edge limits on turns (adapters/inbound/http/limits.py). Each turn may cost a model
     call on a shared quota; over a limit the caller gets 429 with Retry-After."""
 
@@ -51,9 +58,11 @@ class LimitSettings(BaseModel):
     daily_turn_cap: int = Field(default=500, ge=0)
     # Largest request body; a turn with a full page state is a few kilobytes.
     max_body_bytes: int = Field(default=65536, gt=0)
+    # Widget bootstraps per client IP (each page load asks for its visitor token once).
+    bootstraps_per_minute_per_ip: int = Field(default=20, gt=0)
 
 
-class ObservabilitySettings(BaseModel):
+class ObservabilitySettings(_Group):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
     turn_ledger_path: Path = Path("benchmarks/turns.jsonl")
@@ -72,7 +81,7 @@ class ObservabilitySettings(BaseModel):
     retention_days: int = Field(default=30, ge=1)
 
 
-class ModelSettings(BaseModel):
+class ModelSettings(_Group):
     """The text model behind TurnService. Switching models is a settings change only.
 
     `route` names the provider that serves the model, `protocol` picks the adapter and
@@ -105,12 +114,12 @@ class ModelSettings(BaseModel):
     price_cached_input_per_m: float | None = Field(default=None, ge=0)
 
 
-class TurnSettings(BaseModel):
+class TurnSettings(_Group):
     prompt_version: str = Field(default="base_v3", pattern=r"^[a-z0-9_]+$")
     site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
 
 
-class ContextSettings(BaseModel):
+class ContextSettings(_Group):
     """How a turn's context is built. Budgets are estimated tokens (see application/context).
 
     Over the total budget the assembler drops page context first, then older recent turns
@@ -126,9 +135,10 @@ class ContextSettings(BaseModel):
     summary_budget_tokens: int = Field(default=400, gt=0)
     recent_budget_tokens: int = Field(default=1500, gt=0)
     page_budget_tokens: int = Field(default=600, gt=0)
+    memory_budget_tokens: int = Field(default=200, gt=0)
 
 
-class PageSettings(BaseModel):
+class PageSettings(_Group):
     """How the visitor's page state is shown to the model (application/page_context.py)."""
 
     format: Literal["lines_v1", "lines_min", "json_v1"] = "lines_v1"
@@ -136,7 +146,7 @@ class PageSettings(BaseModel):
     max_items: int = Field(default=8, ge=0, le=30)
 
 
-class ToolSettings(BaseModel):
+class ToolSettings(_Group):
     """The model -> tool -> model loop (application/tools/runner.py)."""
 
     # Tool rounds per turn; one round is every call the model makes at once. Past it the
@@ -146,7 +156,7 @@ class ToolSettings(BaseModel):
     only: list[str] | None = None
 
 
-class RetrievalSettings(BaseModel):
+class RetrievalSettings(_Group):
     """Which retrieval profiles serve free-text search, and where a dense leg embeds.
 
     Profiles are named in `src/vagent/retrieval.toml` (values chosen on the dev set). The
@@ -177,19 +187,82 @@ class RetrievalSettings(BaseModel):
     vector_dir: Path = Path(".cache/vectors")
 
 
-class SessionSettings(BaseModel):
-    """Server-held conversations (in memory) and when older messages become a summary.
+class SessionSettings(_Group):
+    """Server-held conversations (PostgreSQL, or process memory in development without a
+    database) and when older messages become a summary.
 
     Messages not yet summarized are folded into the summary once there are more than
     `context.recent_max_messages` of them or they pass `summary_trigger_tokens`; the newest
     `keep_recent_messages` stay verbatim.
     """
 
+    # A session not written for this long can no longer be continued.
     idle_ttl_s: float = Field(default=1800, gt=0)
+    # In-memory store only: past this many sessions the least recently used goes.
     max_sessions: int = Field(default=1000, gt=0)
+    # A turn holds its session for at most this long; normally it releases it when done. It
+    # bounds how long a crashed process can keep a session busy. Longer than the slowest
+    # turn (a summary fold, every tool round and the answer, each up to the model timeout:
+    # checked at load); a turn that still outlives it cannot write (its writes are fenced).
+    lease_ttl_s: float = Field(default=120, gt=0)
     summary_prompt_version: str = Field(default="summary_v2", pattern=r"^[a-z0-9_]+$")
     summary_trigger_tokens: int = Field(default=1200, gt=0)
     keep_recent_messages: int = Field(default=6, ge=2)
+
+
+class IdentitySettings(_Group):
+    """Visitor tokens: how the widget proves which site and visitor it speaks for.
+
+    The server signs (HMAC-SHA256) the tenant, site and anonymous visitor it resolved at the
+    widget's bootstrap; turns take their scope from that token, never from the body. The
+    secret must stay the same across restarts and processes, or every visitor becomes a new
+    one: required with a database. Without one (development), each process makes its own.
+    """
+
+    token_secret: SecretStr | None = Field(default=None, min_length=32)
+    # A visitor token lasts this long; each bootstrap with a valid one renews it.
+    token_days: int = Field(default=30, ge=1, le=365)
+
+
+class MemorySettings(_Group):
+    """What the agent may remember about a visitor across conversations (application/memory).
+
+    Strict by default: only what the visitor said is stored; the model's own conclusions
+    need `store_inferred`, and reach the model only above `min_confidence_to_use`.
+    """
+
+    enabled: bool = True
+    store_inferred: bool = False
+    min_confidence_to_use: float = Field(default=0.8, ge=0, le=1)
+    # A preference lasts this long after it was last stated (inferred: inferred_days).
+    retention_days: int = Field(default=30, ge=1, le=365)
+    inferred_days: int = Field(default=7, ge=1, le=365)
+    # At most this many reach the model on a turn, newest first.
+    max_in_context: int = Field(default=8, ge=1, le=20)
+
+
+class DatabaseSettings(_Group):
+    """PostgreSQL, where application state lives (sessions, visitors, preferences).
+
+    No URL: sessions stay in process memory, which only development allows. The URL may name
+    a Unix socket and no password (`postgresql+psycopg://vagent@/vagent?host=/run/postgresql`,
+    peer authentication). The schema is migrated by the operator (`alembic upgrade head`),
+    never by the service; startup and readiness check that it is at the version this code
+    expects.
+
+    Transactions last milliseconds (no model call runs inside one), so a few connections
+    serve many sessions: pool_size + max_overflow is the most this process opens.
+    """
+
+    url: SecretStr | None = None
+    pool_size: int = Field(default=4, ge=1, le=10)
+    max_overflow: int = Field(default=2, ge=0, le=10)
+    # How long a request waits for a free pooled connection before it fails.
+    pool_timeout_s: float = Field(default=5, gt=0)
+    # How long opening a new connection may take (whole seconds, as the driver takes it).
+    connect_timeout_s: int = Field(default=5, gt=0)
+    # Any statement running longer is cancelled by the server.
+    statement_timeout_ms: int = Field(default=5000, gt=0)
 
 
 class Settings(BaseSettings):
@@ -200,6 +273,8 @@ class Settings(BaseSettings):
         # An unknown key in .env fails at startup instead of being silently ignored.
         # (Unknown process environment variables are ignored by pydantic-settings.)
         extra="forbid",
+        # Errors name the setting and the problem, never the values (secrets among them).
+        hide_input_in_errors=True,
     )
 
     runtime: RuntimeSettings = RuntimeSettings()
@@ -213,6 +288,9 @@ class Settings(BaseSettings):
     page: PageSettings = PageSettings()
     tools: ToolSettings = ToolSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
+    database: DatabaseSettings = DatabaseSettings()
+    identity: IdentitySettings = IdentitySettings()
+    memory: MemorySettings = MemorySettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 
@@ -227,6 +305,19 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name}.protocol 'fake' needs runtime.environment 'development'")
             if model.protocol != "fake" and not (model.base_url and model.api_key):
                 raise ValueError(f"{name}.protocol {model.protocol!r} needs base_url and api_key")
+        # Sessions in process memory are lost on every restart: development only.
+        if self.database.url is None and self.runtime.environment != "development":
+            raise ValueError("database.url is required outside runtime.environment 'development'")
+        if self.database.url is not None and self.identity.token_secret is None:
+            raise ValueError("identity.token_secret is required with database.url")
+        if self.database.pool_size + self.database.max_overflow > 10:
+            raise ValueError("database.pool_size + database.max_overflow exceeds 10 connections")
+        slowest_turn_s = self.model.timeout_s * (self.tools.max_rounds + 2)
+        if self.sessions.lease_ttl_s <= slowest_turn_s:
+            raise ValueError(
+                f"sessions.lease_ttl_s must exceed the slowest turn ({slowest_turn_s:g} s:"
+                " model.timeout_s x (tools.max_rounds + 2))"
+            )
         if self.sessions.keep_recent_messages > self.context.recent_max_messages:
             raise ValueError("sessions.keep_recent_messages exceeds context.recent_max_messages")
         return self

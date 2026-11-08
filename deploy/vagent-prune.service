@@ -1,7 +1,11 @@
-# Deletes turn-ledger records older than VAGENT_OBSERVABILITY__RETENTION_DAYS (default 30).
+# Deletes turn-ledger records older than VAGENT_OBSERVABILITY__RETENTION_DAYS (default 30)
+# and, with a database, application state past its lifetime (expired sessions and
+# preferences, visitors unseen for longer than a visitor token lasts), as the service role.
 # Started daily by vagent-prune.timer; same user, settings and state folder as vagent.service.
 [Unit]
-Description=Voice Agent V2: delete turn records past the retention period
+Description=Voice Agent V2: delete records and state past their retention
+After=postgresql.service
+Wants=postgresql.service
 
 [Service]
 Type=oneshot

@@ -13,6 +13,18 @@ uv run mypy                   # strict type check
 uv run pytest -q              # tests
 ```
 
+Tests that need PostgreSQL 18 run when `VAGENT_TEST_DATABASE_URL` points at a superuser
+connection (e.g. `postgresql+psycopg://postgres@/postgres?host=/run/postgresql`); each run
+creates and drops its own database, set up like a server's (`deploy/postgres-setup.sql`,
+roles `vagent_migrate` and `vagent`, created if missing). Without it they are skipped.
+
+Without `VAGENT_DATABASE__URL` the service keeps state in process memory (development only).
+With it, migrate first as the owner role, then start the service as `vagent`:
+
+```bash
+VAGENT_DATABASE__URL='postgresql+psycopg://vagent_migrate@/vagent?host=/run/postgresql' uv run alembic upgrade head
+```
+
 Run the service (settings come from `VAGENT_*` variables or `.env`, see `.env.example`). Logs are JSON lines on stderr; pipe them through `jq` to read them:
 
 ```bash
@@ -29,11 +41,14 @@ uv run python scripts/resource_snapshot.py
 Talk to a real model by setting the `VAGENT_MODEL__*` variables (see `.env.example`); the default is a fake model that echoes the message:
 
 ```bash
+# a visitor token for one site, as the widget gets on page load:
+TOKEN=$(curl -s localhost:8000/api/v1/widget/bootstrap -H 'Content-Type: application/json' \
+  -d '{"site_id": "demo-perfume"}' | jq -r .token)
 curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
-  -d '{"site_id": "demo-perfume", "message": "عندكم عود؟"}' | jq .
+  -H "Authorization: Bearer $TOKEN" -d '{"message": "عندكم عود؟"}' | jq .
 # continue the same conversation with the session_id from the reply:
 curl -s localhost:8000/api/v1/turns -H 'Content-Type: application/json' \
-  -d '{"site_id": "demo-perfume", "session_id": "<session_id>", "message": "والمسك؟"}' | jq .
+  -H "Authorization: Bearer $TOKEN" -d '{"session_id": "<session_id>", "message": "والمسك؟"}' | jq .
 ```
 
 A minimal chat page for manual testing lives in `clients/chat/` (separate from the backend; the server holds the conversation; the page sends the session id and the new message):
@@ -80,6 +95,7 @@ Retrieval runs a profile over the retrieval sets and scores the run: `uv run pyt
 - `docs/00_BRIEF.md`: purpose, goals, non-goals.
 - `docs/ARCHITECTURE.md`: accepted architecture principles.
 - `docs/AUTHORITY.md`: what the agent may do, and who decides.
+- `docs/PRIVACY.md`: what is kept about a visitor, for how long, and how it is deleted.
 - `docs/HOST-CONTRACT.md`: embedding the widget in a site.
 - `docs/RETRIEVAL.md`, `docs/DATA-CARD.md`: how search works, the evidence behind it, and the catalog data.
 - `docs/ENVIRONMENTS.md`: lifecycle and branches.

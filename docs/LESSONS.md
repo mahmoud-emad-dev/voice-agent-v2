@@ -130,6 +130,43 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the gate runs one command per line under `set -eo pipefail`, and is called with `pipefail`; the findings were fixed in the next commit, never by rewriting history.
 **How we test against recurrence:** the gate prints its last step only when every step passed.
 
+## P6 durable state
+
+### 2026-11-07 — A lease shorter than the slowest turn
+**What we expected:** a 60 s turn lease to be "longer than any turn".
+**What happened:** review counted the worst case: a summary fold, three tool rounds and the answer, each up to the 20 s model timeout, is 100 s; after 60 s a second turn could claim the session and both would append.
+**Root cause / mental model:** a lease bounds a crash, but a live holder can outlive it; time alone cannot protect the writes.
+**What changed:** writes carry the lease token (fencing), and settings refuse a lease that does not outlast `model.timeout_s × (tools.max_rounds + 2)`.
+**How we test against recurrence:** a store test where a turn that lost its lease cannot append or fold; a settings test for the bound.
+
+### 2026-11-07 — Row-level security also applies to housekeeping
+**What we expected:** the daily prune to delete expired rows with one statement per table.
+**What happened:** review noted that the prune runs as the service role, so row-level security applies: an unscoped DELETE sees no rows and silently deletes nothing.
+**Root cause / mental model:** policies hold for every statement of a role that is subject to them, not only for request handling.
+**What changed:** the prune goes site by site over the registered sites, each in a scoped transaction.
+**How we test against recurrence:** a test prunes expired state of two tenants as the service role and checks what is left as the owner.
+
+### 2026-11-07 — Proof of "the visitor said it" must cover the value
+**What we expected:** a quote found in the visitor's message to make a preference explicit.
+**What happened:** review showed a quote like "I like" passed for any value, so the model could store its own choice as stated.
+**Root cause / mental model:** evidence must bind the claim, not only exist.
+**What changed:** explicit also needs the value inside the quote (a budget by its digits).
+**How we test against recurrence:** cases where a real quote does not contain the value stay inferred (not stored by default).
+
+### 2026-11-08 — A sandboxed unit cannot create its own writable folder
+**What we expected:** the backup unit's `ExecStartPre` to create its dump folder.
+**What happened:** on a fresh server the unit failed with 226/NAMESPACE: `ReadWritePaths=` is set up before any command runs, and the folder did not exist yet.
+**Root cause / mental model:** systemd builds the sandbox first; the paths it names must already exist.
+**What changed:** the release script creates the folder (0700, postgres) before enabling the timer.
+**How we test against recurrence:** the release-script test checks the folder and its owner.
+
+### 2026-11-08 — A validation error is a log line
+**What we expected:** a settings error at startup to name the setting and stop the service.
+**What happened:** on staging a cross-group rule failed (a lease shorter than the slowest turn with a 60 s model timeout); the error printed the whole settings input, and the service log received part of a model key.
+**Root cause / mental model:** validation errors include the input by default, and a failing start writes them to the journal; settings are where every secret is.
+**What changed:** every settings model hides its input in errors; the deployment example states the lease bound next to the model timeout.
+**How we test against recurrence:** a settings test makes a cross-group rule and a secret field fail with keys set and checks that no value appears.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

@@ -45,7 +45,12 @@ def fresh_catalog() -> CatalogService:
 def context(
     catalog: CatalogService, retrieval: SiteRetrieval | None, message: str = ""
 ) -> ToolContext:
-    session = Session(session_id="s" * 16, site_id="demo-electronics", created_at=datetime.now(UTC))
+    session = Session(
+        session_id="s" * 16,
+        tenant_id="demo",
+        site_id="demo-electronics",
+        created_at=datetime.now(UTC),
+    )
     return ToolContext(
         site_id="demo-electronics",
         session=session,

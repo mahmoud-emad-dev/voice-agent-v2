@@ -6,12 +6,13 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import Visitor
 from vagent.adapters.inbound.http.limits import LimitExceeded, TurnLimits
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.config import LimitSettings, Settings
 from vagent.main import create_app
 
-TURN = {"site_id": "demo-electronics", "message": "hello"}
+TURN = {"message": "hello"}
 
 
 class Clock:
@@ -72,10 +73,11 @@ def test_over_a_limit_the_api_answers_429_with_retry_after_and_no_model_call() -
     model = FakeTextModel()
     app = create_app(Settings(_env_file=None, limits={"daily_turn_cap": 1}), model)
     with TestClient(app) as client:
-        assert client.post("/api/v1/turns", json=TURN).status_code == 200
+        visitor = Visitor(client, "demo-electronics")
+        assert visitor.post("/api/v1/turns", json=TURN).status_code == 200
         calls = len(model.calls)
-        blocked = client.post("/api/v1/turns", json=TURN)
-        streamed = client.post("/api/v1/turns/stream", json=TURN)
+        blocked = visitor.post("/api/v1/turns", json=TURN)
+        streamed = visitor.post("/api/v1/turns/stream", json=TURN)
 
     for response in (blocked, streamed):
         assert response.status_code == 429
@@ -88,8 +90,9 @@ def test_a_forged_client_ip_header_from_an_untrusted_peer_is_ignored() -> None:
     # The test client's peer is "testclient": not a trusted proxy, so every request lands in
     # the same bucket whatever the headers claim.
     with app_client(limits={"turns_per_minute_per_ip": 1}) as client:
-        first = client.post("/api/v1/turns", json=TURN, headers={"CF-Connecting-IP": "9.9.9.1"})
-        forged = client.post("/api/v1/turns", json=TURN, headers={"CF-Connecting-IP": "9.9.9.2"})
+        visitor = Visitor(client, "demo-electronics")
+        first = visitor.post("/api/v1/turns", json=TURN, headers={"CF-Connecting-IP": "9.9.9.1"})
+        forged = visitor.post("/api/v1/turns", json=TURN, headers={"CF-Connecting-IP": "9.9.9.2"})
     assert first.status_code == 200
     assert forged.status_code == 429 and forged.json()["detail"]["scope"] == "ip"
 
@@ -102,9 +105,14 @@ def test_the_client_ip_header_from_a_trusted_proxy_picks_the_bucket() -> None:
     )
     app = create_app(settings, FakeTextModel())
     with TestClient(app, client=("10.1.2.3", 50000)) as client:
-        a = client.post("/api/v1/turns", json=TURN, headers={"X-Forwarded-For": "6.6.6.6, 1.2.3.4"})
-        b = client.post("/api/v1/turns", json=TURN, headers={"X-Forwarded-For": "6.6.6.6, 5.6.7.8"})
-        again = client.post("/api/v1/turns", json=TURN, headers={"X-Forwarded-For": "1.2.3.4"})
+        visitor = Visitor(client, "demo-electronics")
+        a = visitor.post(
+            "/api/v1/turns", json=TURN, headers={"X-Forwarded-For": "6.6.6.6, 1.2.3.4"}
+        )
+        b = visitor.post(
+            "/api/v1/turns", json=TURN, headers={"X-Forwarded-For": "6.6.6.6, 5.6.7.8"}
+        )
+        again = visitor.post("/api/v1/turns", json=TURN, headers={"X-Forwarded-For": "1.2.3.4"})
     # The last entry is the address the trusted proxy saw; what the visitor wrote before it
     # (6.6.6.6) does not matter.
     assert (a.status_code, b.status_code, again.status_code) == (200, 200, 429)
@@ -119,6 +127,16 @@ def test_a_body_over_the_limit_is_refused_before_parsing() -> None:
         )
     assert response.status_code == 413
     assert response.json()["detail"]["code"] == "body_too_large"
+
+
+def test_widget_bootstraps_have_their_own_ip_limit() -> None:
+    # Page loads ask for a token; they neither use up the visitor's turns nor run unbounded.
+    with app_client(limits={"bootstraps_per_minute_per_ip": 2}) as client:
+        statuses = [
+            client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-perfume"}).status_code
+            for _ in range(3)
+        ]
+    assert statuses == [200, 200, 429]
 
 
 def test_cors_answers_only_configured_origins() -> None:

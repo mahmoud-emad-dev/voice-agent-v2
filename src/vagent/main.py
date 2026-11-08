@@ -4,12 +4,14 @@ Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-lev
 `app`) lets every test and process build an isolated app from its own Settings.
 """
 
+import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from vagent import __version__
@@ -17,7 +19,14 @@ from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.adapters.outbound.otlp import TraceExporter
-from vagent.application.ports import TextModelPort
+from vagent.adapters.outbound.postgres.database import check_schema, create_engine
+from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenceStore
+from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
+from vagent.adapters.outbound.postgres.sites import register_sites
+from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
+from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
+from vagent.application.identity import VisitorTokens
+from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.bootstrap import (
     build_model,
     build_retrieval,
@@ -40,13 +49,34 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         loaded: list[str] = app.state.loaded
+        engine = None
+        if settings.database.url is not None:
+            engine = create_engine(settings.database)
+            try:
+                await check_schema(engine)
+            except BaseException:
+                await engine.dispose()
+                raise
+        app.state.database = engine
+        loaded.append("database")
         text_model = model or build_model(settings.model)
         # A separate summary model only when configured (and never with an injected model).
         summary_model = None
         if settings.summary_model and model is None:
             summary_model = build_model(settings.summary_model)
         loaded.append("model")
-        sites = load_sites()
+        sites = app.state.sites = load_sites()
+        sessions, preferences = None, None
+        app.state.visitors = InMemoryVisitorStore()
+        if engine is not None:
+            await register_sites(engine, sites)
+            sessions = PostgresSessionStore(
+                engine,
+                idle_ttl_s=settings.sessions.idle_ttl_s,
+                lease_ttl_s=settings.sessions.lease_ttl_s,
+            )
+            app.state.visitors = PostgresVisitorStore(engine)
+            preferences = PostgresPreferenceStore(engine)
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
         loaded.append("catalogs")
@@ -58,6 +88,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             text_model,
             record=_recorder(settings, exporter),
             summary_model=summary_model,
+            sessions=sessions,
+            preferences=preferences,
             sites=sites,
             catalogs=catalogs,
             policies=policies,
@@ -77,6 +109,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             await text_model.aclose()
             if summary_model:
                 await summary_model.aclose()
+            if engine:
+                await engine.dispose()
             logger.info("shutdown complete")
 
     app = FastAPI(title=settings.runtime.service_name, version=__version__, lifespan=lifespan)
@@ -85,18 +119,22 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.run_id = configure_logging(settings)
     app.state.settings = settings
     app.state.loaded = []
+    app.state.database = None
+    app.state.sites = {}
+    app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
     if settings.http.cors_origins:
         app.add_middleware(
             CORSMiddleware,
             allow_origins=settings.http.cors_origins,
-            allow_methods=["GET", "POST"],
-            allow_headers=["Content-Type", "X-Request-ID"],
+            allow_methods=["GET", "POST", "DELETE"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
             expose_headers=["X-Request-ID"],
         )
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.limits.max_body_bytes)
     app.add_middleware(RequestLoggingMiddleware)
     app.include_router(router)
+    app.add_exception_handler(StateUnavailable, _state_unavailable)
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
         app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
@@ -106,6 +144,18 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         # Last: a mount at / matches every path, so the API and widget routes come first.
         app.mount("/", StaticFiles(directory=site_dir, html=True), name="site")
     return app
+
+
+def _visitor_tokens(settings: Settings) -> VisitorTokens:
+    identity = settings.identity
+    # Settings require a fixed secret with a database; without one (development, sessions
+    # in memory) a per-process secret is enough, as nothing outlives the process anyway.
+    secret = (
+        identity.token_secret.get_secret_value().encode()
+        if identity.token_secret
+        else secrets.token_bytes(32)
+    )
+    return VisitorTokens(secret, lifetime_s=identity.token_days * 86400)
 
 
 def _trace_exporter(settings: Settings) -> TraceExporter | None:
@@ -134,3 +184,14 @@ def _recorder(settings: Settings, exporter: TraceExporter | None) -> Callable[[T
             exporter.submit(turn)
 
     return record
+
+
+async def _state_unavailable(request: Request, error: Exception) -> JSONResponse:
+    # The database cannot answer now (restart, outage, pool exhausted): nothing was changed,
+    # so the client may send again shortly. Readiness reports the same at the same time.
+    logger.warning("state unavailable", reason=str(error), path=request.url.path)
+    return JSONResponse(
+        {"detail": {"code": "state_unavailable"}},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )

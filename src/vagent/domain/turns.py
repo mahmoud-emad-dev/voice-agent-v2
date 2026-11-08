@@ -30,8 +30,11 @@ class Message(BaseModel):
 class TurnRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Tenant/site identity from the first turn: there is no default site.
+    # The site, resolved by the server (from the visitor token over HTTP): no default site.
     site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    # The anonymous visitor, set by the server from the verified visitor token (HTTP bodies
+    # cannot carry it). None: a trusted in-process caller (evaluations).
+    visitor_id: str | None = None
     # Absent on the first turn: the server creates the session and returns its id.
     session_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
@@ -175,6 +178,9 @@ class UIAckRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    # The anonymous visitor, set by the server from the verified visitor token (HTTP bodies
+    # cannot carry it). None: a trusted in-process caller (evaluations).
+    visitor_id: str | None = None
     session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
     acks: list[UIAck] = Field(min_length=1, max_length=20)
 
@@ -189,5 +195,8 @@ class CartConfirmRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     site_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
+    # The anonymous visitor, set by the server from the verified visitor token (HTTP bodies
+    # cannot carry it). None: a trusted in-process caller (evaluations).
+    visitor_id: str | None = None
     session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
     idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")

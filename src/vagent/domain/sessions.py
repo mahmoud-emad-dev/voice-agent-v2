@@ -4,8 +4,9 @@ It is not a provider session (a Live session or its resume token) and not a tran
 connection (an HTTP request, later a WebSocket or WebRTC peer). Those can drop, expire or
 change model; the application session is what a turn's context is rebuilt from.
 
-It is working memory only: it lives while the visitor talks and expires when idle. No
-durable preferences, no permanent transcripts.
+It is working memory: it lives while the visitor talks and expires when idle; a restart
+does not end it (it is stored in PostgreSQL). Every session belongs to a tenant and a site,
+and to a visitor when the turn came through the widget.
 """
 
 from datetime import datetime
@@ -38,11 +39,35 @@ class SessionSummary(BaseModel):
     at: datetime
 
 
+class Scope(BaseModel):
+    """Who a state access acts for, resolved by the server (never taken from a request body):
+    the tenant, the site, and the visitor when there is one. Every store call carries it, and
+    the store answers only with state of that scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tenant_id: str
+    site_id: str
+    # None: a trusted in-process caller (an evaluation) without a visitor.
+    visitor_id: str | None = None
+
+
+class SessionKey(BaseModel):
+    """A session as the store addresses it: its id within its scope."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    scope: Scope
+    session_id: str
+
+
 class Session(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     session_id: str
+    tenant_id: str
     site_id: str
+    visitor_id: str | None = None
     created_at: datetime
     # Messages not yet folded into the summary, oldest first.
     messages: tuple[SessionMessage, ...] = ()
@@ -53,3 +78,8 @@ class Session(BaseModel):
     cart: Cart = Cart()
     # Cart lines the agent offered in this visit, newest last (bounded by the cart service).
     proposals: tuple[CartProposal, ...] = ()
+
+    @property
+    def key(self) -> SessionKey:
+        scope = Scope(tenant_id=self.tenant_id, site_id=self.site_id, visitor_id=self.visitor_id)
+        return SessionKey(scope=scope, session_id=self.session_id)

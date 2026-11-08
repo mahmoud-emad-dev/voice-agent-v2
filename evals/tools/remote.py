@@ -28,7 +28,7 @@ HIDDEN = ("args", "forbid_args", "ids")  # need tool arguments, which the API do
 
 
 class Poster(Protocol):
-    def post(self, url: str, *, json: Any) -> Any: ...
+    def post(self, url: str, *, json: Any, headers: dict[str, str] | None = None) -> Any: ...
 
 
 def runnable(case: dict[str, Any]) -> bool:
@@ -37,14 +37,22 @@ def runnable(case: dict[str, Any]) -> bool:
 
 def run_case(client: Poster, case: dict[str, Any], pages: dict[str, Any]) -> dict[str, Any]:
     v = case["vars"]
-    body: dict[str, Any] = {
-        "site_id": v.get("site_id", "demo-electronics"),
-        "message": v["message"],
-    }
+    # Each case is a new visitor of its site, as a fresh browser would be.
+    site = v.get("site_id", "demo-electronics")
+    boot = client.post("/api/v1/widget/bootstrap", json={"site_id": site})
+    if boot.status_code != 200:
+        return {
+            "case_id": v["case_id"],
+            "status": boot.status_code,
+            "pass": False,
+            "reason": f"bootstrap http {boot.status_code}",
+        }
+    headers = {"Authorization": f"Bearer {boot.json()['token']}"}
+    body: dict[str, Any] = {"message": v["message"]}
     if v.get("page"):
         body["page"] = pages[v["page"]]
     started = time.perf_counter()
-    response = client.post("/api/v1/turns", json=body)
+    response = client.post("/api/v1/turns", json=body, headers=headers)
     row: dict[str, Any] = {
         "case_id": v["case_id"],
         "status": response.status_code,

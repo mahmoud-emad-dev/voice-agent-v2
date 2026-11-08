@@ -22,6 +22,9 @@ RUN useradd --system --no-create-home --shell /usr/sbin/nologin vagent \
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY web/widget ./web/widget
+# Migrations ship with the image; the operator runs them (`alembic upgrade head`), not the service.
+COPY alembic.ini ./
+COPY migrations ./migrations
 ENV PATH=/app/.venv/bin:$PATH \
     VAGENT_OBSERVABILITY__TURN_LEDGER_PATH=/var/lib/vagent/turns.jsonl \
     VAGENT_OBSERVABILITY__RESOURCE_LEDGER_PATH=/var/lib/vagent/resources.jsonl \

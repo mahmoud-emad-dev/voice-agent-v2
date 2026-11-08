@@ -13,6 +13,7 @@ drill="${2:-}"
 home="${VAGENT_HOME:-/opt/vagent}"
 etc="${VAGENT_ETC:-/etc/vagent}"
 units="${SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+backups="${VAGENT_BACKUP_DIR:-/var/backups/vagent-db}"
 port="${UVICORN_PORT:-8000}"
 wait_s="${READY_WAIT_S:-600}"   # a cold index build at a free-tier pace plus rate-limit waits
 service=vagent
@@ -22,7 +23,8 @@ show() { systemctl show "$service" -p "$1" --value; }
 log() { echo "release: $*"; }
 
 "$release/deploy/install.sh" "$release"
-for unit in vagent.service vagent-prune.service vagent-prune.timer; do
+for unit in vagent.service vagent-prune.service vagent-prune.timer \
+            vagent-db-backup.service vagent-db-backup.timer; do
   install -m 0644 "$release/deploy/$unit" "$units/$unit"
 done
 previous="$(readlink "$home/current" || true)"
@@ -34,8 +36,12 @@ if [[ $drill == --drill-fail ]]; then
   mkdir -p "$units/$service.service.d"
   printf '[Service]\nEnvironmentFile=%s/drill.env\n' "$etc" > "$units/$service.service.d/drill.conf"
 fi
+# The dump folder must exist before the backup unit starts: its sandbox (ReadWritePaths)
+# is set up before any command of the unit runs.
+install -d -m 0700 "$backups"
+chown postgres:postgres "$backups"
 systemctl daemon-reload
-systemctl enable --now vagent-prune.timer
+systemctl enable --now vagent-prune.timer vagent-db-backup.timer
 systemctl reset-failed "$service" 2>/dev/null || true   # the unit stops after 3 failed starts
 systemctl enable "$service"
 systemctl restart "$service"

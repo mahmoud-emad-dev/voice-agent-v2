@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.conftest import Visitor
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.ports import ModelErrorKind, ToolCall
 from vagent.config import Settings
@@ -24,13 +25,11 @@ def ledger(tmp_path: Path) -> list[dict[str, Any]]:
 def test_a_conversation_over_http_keeps_its_history_on_the_server(tmp_path: Path) -> None:
     model = FakeTextModel()
     with make_client(tmp_path, model) as client:
-        first = client.post(
-            "/api/v1/turns", json={"site_id": "demo-perfume", "message": "عايز برفان رجالي"}
-        )
+        visitor = Visitor(client, "demo-perfume")
+        first = visitor.post("/api/v1/turns", json={"message": "عايز برفان رجالي"})
         session_id = first.json()["session_id"]
-        second = client.post(
-            "/api/v1/turns",
-            json={"site_id": "demo-perfume", "session_id": session_id, "message": "والتاني؟"},
+        second = visitor.post(
+            "/api/v1/turns", json={"session_id": session_id, "message": "والتاني؟"}
         )
 
     assert first.status_code == second.status_code == 200
@@ -48,9 +47,9 @@ def test_a_conversation_over_http_keeps_its_history_on_the_server(tmp_path: Path
 
 
 def test_an_unknown_session_is_404_so_the_client_starts_over(tmp_path: Path) -> None:
-    body = {"site_id": "demo-perfume", "session_id": "x" * 22, "message": "hi"}
+    body = {"session_id": "x" * 22, "message": "hi"}
     with make_client(tmp_path) as client:
-        response = client.post("/api/v1/turns", json=body)
+        response = Visitor(client, "demo-perfume").post("/api/v1/turns", json=body)
 
     assert response.status_code == 404
     assert response.json()["detail"]["code"] == "unknown_session"
@@ -58,10 +57,69 @@ def test_an_unknown_session_is_404_so_the_client_starts_over(tmp_path: Path) -> 
 
 def test_unknown_site_is_404_not_a_default_site(tmp_path: Path) -> None:
     with make_client(tmp_path) as client:
-        response = client.post("/api/v1/turns", json={"site_id": "other-shop", "message": "hi"})
+        response = client.post("/api/v1/widget/bootstrap", json={"site_id": "other-shop"})
 
     assert response.status_code == 404
     assert response.json()["detail"]["code"] == "unknown_site"
+
+
+def test_another_visitors_session_is_404_like_a_missing_one(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        mine = Visitor(client, "demo-perfume")
+        session_id = mine.post("/api/v1/turns", json={"message": "hi"}).json()["session_id"]
+        theirs = Visitor(client, "demo-perfume").post(
+            "/api/v1/turns", json={"session_id": session_id, "message": "show me"}
+        )
+        other_site = Visitor(client, "demo-electronics").post(
+            "/api/v1/turns", json={"session_id": session_id, "message": "show me"}
+        )
+
+    assert theirs.status_code == other_site.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    [None, "Bearer ", "Bearer v1.e30.AAAA", "Basic abc", "Bearer not-a-token"],
+)
+def test_a_turn_needs_a_valid_visitor_token(tmp_path: Path, authorization: str | None) -> None:
+    model = FakeTextModel()
+    headers = {"Authorization": authorization} if authorization else {}
+    with make_client(tmp_path, model) as client:
+        response = client.post("/api/v1/turns", json={"message": "hi"}, headers=headers)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == {"code": "invalid_token"}
+    assert response.headers["WWW-Authenticate"] == "Bearer" and model.calls == []
+
+
+def test_a_browser_cannot_pick_its_site_in_the_body(tmp_path: Path) -> None:
+    # The token says demo-perfume; a body naming another site is not even accepted.
+    with make_client(tmp_path) as client:
+        visitor = Visitor(client, "demo-perfume")
+        response = visitor.post(
+            "/api/v1/turns", json={"site_id": "demo-electronics", "message": "hi"}
+        )
+
+    assert response.status_code == 422
+
+
+def test_a_returning_browser_keeps_its_visitor(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        first = Visitor(client, "demo-perfume")
+        again = client.post(
+            "/api/v1/widget/bootstrap", json={"site_id": "demo-perfume", "token": first.token}
+        )
+        elsewhere = client.post(
+            "/api/v1/widget/bootstrap", json={"site_id": "demo-electronics", "token": first.token}
+        )
+        tokens = client.app.state.tokens  # type: ignore[attr-defined]
+        same = tokens.verify(again.json()["token"]).visitor_id
+        other = tokens.verify(elsewhere.json()["token"]).visitor_id
+
+    assert again.headers["Cache-Control"] == "no-store"
+    assert same == tokens.verify(first.token).visitor_id
+    # A token is for its own site only: another site makes a new visitor.
+    assert other != same
 
 
 @pytest.mark.parametrize(
@@ -76,7 +134,7 @@ def test_model_failures_map_to_gateway_errors_and_are_recorded(
     tmp_path: Path, kind: ModelErrorKind, status: int, code: str
 ) -> None:
     with make_client(tmp_path, FakeTextModel(fail_with=kind)) as client:
-        response = client.post("/api/v1/turns", json={"site_id": "demo-perfume", "message": "hi"})
+        response = Visitor(client, "demo-perfume").post("/api/v1/turns", json={"message": "hi"})
 
     assert response.status_code == status
     assert response.json()["detail"] == {"code": code, "kind": kind}
@@ -86,16 +144,16 @@ def test_model_failures_map_to_gateway_errors_and_are_recorded(
 @pytest.mark.parametrize(
     "body",
     [
-        {"site_id": "demo-perfume", "message": ""},
+        {"message": ""},
         # The client no longer sends history; the server holds it.
-        {"site_id": "demo-perfume", "message": "hi", "history": []},
-        {"site_id": "demo-perfume", "session_id": "../../etc", "message": "hi"},
+        {"message": "hi", "history": []},
+        {"session_id": "../../etc", "message": "hi"},
     ],
 )
 def test_invalid_requests_are_rejected_before_the_model(tmp_path: Path, body: Any) -> None:
     model = FakeTextModel()
     with make_client(tmp_path, model) as client:
-        response = client.post("/api/v1/turns", json=body)
+        response = Visitor(client, "demo-perfume").post("/api/v1/turns", json=body)
 
     assert response.status_code == 422
     assert model.calls == []
@@ -113,7 +171,7 @@ def test_only_configured_browser_origins_may_call_the_api(
     preflight = {
         "Origin": "http://localhost:8080",
         "Access-Control-Request-Method": "POST",
-        "Access-Control-Request-Headers": "content-type",
+        "Access-Control-Request-Headers": "authorization,content-type",
     }
     with TestClient(create_app(settings, FakeTextModel())) as client:
         response = client.options("/api/v1/turns", headers=preflight)
@@ -141,8 +199,8 @@ def test_a_streamed_tool_turn_sends_activity_page_commands_and_text_in_order(
         model={"tools": True},
     )
     with TestClient(create_app(settings, model)) as client:
-        response = client.post(
-            "/api/v1/turns/stream", json={"site_id": "demo-electronics", "message": "cheapest?"}
+        response = Visitor(client, "demo-electronics").post(
+            "/api/v1/turns/stream", json={"message": "cheapest?"}
         )
 
     assert response.headers["content-type"].startswith("text/event-stream")
@@ -163,27 +221,26 @@ def test_a_streamed_tool_turn_sends_activity_page_commands_and_text_in_order(
 
 
 def test_stream_errors_arrive_as_an_error_event(tmp_path: Path) -> None:
+    body = {"session_id": "x" * 22, "message": "hi"}
     with make_client(tmp_path) as client:
-        response = client.post("/api/v1/turns/stream", json={"site_id": "nope", "message": "hi"})
+        response = Visitor(client, "demo-perfume").post("/api/v1/turns/stream", json=body)
 
     assert response.status_code == 200
     assert sse_events(response.text) == [
-        ("error", {"type": "error", "code": "unknown_site", "retryable": False})
+        ("error", {"type": "error", "code": "unknown_session", "retryable": False})
     ]
 
 
 def test_ui_acks_are_recorded_for_a_known_session_only(tmp_path: Path) -> None:
     acks = [{"seq": 0, "type": "show_products", "status": "done", "ms": 42.0}]
     with make_client(tmp_path) as client:
-        turn = client.post("/api/v1/turns", json={"site_id": "demo-electronics", "message": "hi"})
+        visitor = Visitor(client, "demo-electronics")
+        turn = visitor.post("/api/v1/turns", json={"message": "hi"})
         session_id, turn_id = turn.json()["session_id"], turn.json()["turn_id"]
-        ok = client.post(
-            f"/api/v1/turns/{turn_id}/ui-acks",
-            json={"site_id": "demo-electronics", "session_id": session_id, "acks": acks},
-        )
-        other_site = client.post(
-            f"/api/v1/turns/{turn_id}/ui-acks",
-            json={"site_id": "demo-perfume", "session_id": session_id, "acks": acks},
+        body = {"session_id": session_id, "acks": acks}
+        ok = visitor.post(f"/api/v1/turns/{turn_id}/ui-acks", json=body)
+        other_site = Visitor(client, "demo-perfume").post(
+            f"/api/v1/turns/{turn_id}/ui-acks", json=body
         )
 
     assert ok.status_code == 204 and other_site.status_code == 404
@@ -206,25 +263,25 @@ def test_only_the_visitors_confirm_adds_to_the_cart_and_only_once(tmp_path: Path
     )
     site = "demo-electronics"
     with TestClient(create_app(settings, model)) as client:
-        events = sse_events(
-            client.post("/api/v1/turns/stream", json={"site_id": site, "message": "add it"}).text
-        )
+        visitor = Visitor(client, site)
+        events = sse_events(visitor.post("/api/v1/turns/stream", json={"message": "add it"}).text)
         offer = next(d for k, d in events if k == "ui_commands")["commands"][0]
         session_id = events[-1][1]["result"]["session_id"]
 
-        def confirm(key: str, site_id: str = site) -> Any:
-            body = {"site_id": site_id, "session_id": session_id, "idempotency_key": key}
-            return client.post(f"/api/v1/cart/proposals/{offer['proposal_id']}/confirm", json=body)
+        def confirm(key: str, who: Visitor = visitor) -> Any:
+            body = {"session_id": session_id, "idempotency_key": key}
+            return who.post(f"/api/v1/cart/proposals/{offer['proposal_id']}/confirm", json=body)
 
-        foreign = confirm("click-0001", "demo-perfume")
+        # Another visitor (same site, or another) cannot confirm this visitor's offer.
+        foreign = confirm("click-0001", Visitor(client, "demo-perfume"))
+        stranger = confirm("click-0001", Visitor(client, site))
         first, retry = confirm("click-0001"), confirm("click-0001")
-        later = client.post(
-            "/api/v1/turns",
-            json={"site_id": site, "session_id": session_id, "message": "what's in my cart?"},
+        later = visitor.post(
+            "/api/v1/turns", json={"session_id": session_id, "message": "what's in my cart?"}
         )
 
     assert offer["type"] == "show_cart_proposal" and offer["unit_price"] == 4699
-    assert foreign.status_code == 404
+    assert foreign.status_code == stranger.status_code == 404
     assert first.json()["status"] == "added" and first.json()["cart_count"] == 1
     assert retry.json()["status"] == "already_added" and retry.json()["cart_count"] == 1
     cart = later.json()["tools"][0]
@@ -246,7 +303,7 @@ def test_a_deployment_can_offer_fewer_tools(tmp_path: Path) -> None:
     )
     model = FakeTextModel(scripts=[[[policy], "ok"]])
     with TestClient(create_app(settings, model)) as client:
-        client.post("/api/v1/turns", json={"site_id": "demo-electronics", "message": "fees?"})
+        Visitor(client, "demo-electronics").post("/api/v1/turns", json={"message": "fees?"})
 
     record = ledger(tmp_path)[-1]
     assert record["tool_calls"][0]["status"] == "unknown_tool"  # not offered here

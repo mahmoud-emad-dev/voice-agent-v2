@@ -123,7 +123,8 @@ scripts/resource_snapshot.py measures startup time, RSS and CPU of a real server
 
 ## Text turn
 ```text
-POST /api/v1/turns {site_id, session_id?, message}
+POST /api/v1/turns {session_id?, message}   Authorization: Bearer <visitor token>
+  -> visitor.py (verify the token: tenant, site, visitor; 401 invalid_token)
   -> turns.py (parse, map errors) -> TurnService.handle
      -> site lookup (404 unknown_site)
      -> session: create (first turn) or load by id (404 unknown_session; 409 session_busy)
@@ -189,14 +190,29 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 
 ## Sessions
 - **Application session** (ours): the canonical conversation for one visitor on one site, created by the server with a 128-bit random id. **Provider session** (e.g. a Live session and its resume token) and **transport connection** (HTTP request, later WebSocket/WebRTC) are separate and disposable: after a dropped connection, an expired provider session or a model switch, the next turn is rebuilt from the application session (its summary and recent messages).
-- A session id is bound to its site; another site's id is answered like an unknown one. Until authentication exists, the id is a bearer capability; the auth phase binds sessions to a visitor and tenant, and tenant identity will come from that, never from request bodies alone.
+- Storage (P6): PostgreSQL (`PostgresSessionStore`): the session row holds summary, page state, cart and offers; its messages are rows in order. Every store call carries a server-resolved scope (tenant, site, visitor) and every statement matches it, so a session of another scope is answered like a missing one. Each call is one short transaction; no model call runs inside one. One turn per session is a lease in the session row (claimed before the session is read, released at the end, lapsing after `lease_ttl_s` if a process dies). The in-memory store keeps the same contract for development and fast tests; deployments require a database.
+- A session id is bound to its scope, including the visitor: another visitor holding the id, on the same site or another, gets 404 as for a missing session.
 - History policy: recent messages verbatim; past a message count or token trigger, older messages are folded into a generated summary (D-031). The summary is conversation state with provenance, not a source of facts. The fold runs before the turn that triggers it, so that turn waits for it (0.3–0.7 s on text models).
-- Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no long-term memory, no permanent transcripts: sessions expire when idle.
+- Session messages carry a channel (`text` now); voice transcripts (native or cascade) will become the same records. No audio, no permanent transcripts: sessions expire when idle and survive restarts until then.
 - Later, proactive messages follow the same path: a browser or app event → a deterministic trigger and policy → context built from the session → the agent. The model never watches the site.
+
+## Identity and tenant isolation (P6)
+- Tenant → site → visitor. Tenants and sites come from the server's site registry (`sites.toml`, each site naming its tenant) and are written to the database at startup. A visitor is anonymous: a random id per browser and site, no account, no login (users are a later phase).
+- `POST /api/v1/widget/bootstrap {site_id, token?}` (limited per client IP) returns a visitor token: the scope (tenant, site, visitor) and an expiry, signed by the server (HMAC-SHA256, `VAGENT_IDENTITY__TOKEN_SECRET`). A still valid token of the same site keeps its visitor; otherwise a new visitor is made. The widget keeps the token in the site's `localStorage` and sends it as `Authorization: Bearer` on every turn, ack and cart confirm; bodies name no site. An expired token or a deleted visitor answers 401, and the widget bootstraps again once.
+- The token is a bearer credential for an anonymous visitor: it proves the server issued that scope, not who the person is. It does not bind the site to the page's origin: CORS limits browsers to configured origins, but a non-browser client can bootstrap for any known site. Acceptable for anonymous demo visitors; per-site origin binding comes with site onboarding.
+- Two layers keep tenants apart. Every store statement matches the scope (tenant, site, visitor). Under that, PostgreSQL row-level security on `visitors`, `sessions` and `messages`: each transaction declares its tenant and site (`set_config(..., true)`, gone at commit, so a pooled connection carries nothing over), and the service role sees and writes only rows of that scope; a statement without a declared scope sees nothing. `tenants` and `sites` are registry rows the service reads and registers at startup; they hold no visitor state and stay outside row-level security. The schema owner (migrations, maintenance) is not subject to the policies.
+
+- Retention, deletion ("delete my data": `DELETE /api/v1/widget/visitor`), the daily prune and backups: [PRIVACY.md](PRIVACY.md).
+
+## Visitor memory (P6)
+- Remembered across conversations: a few preferences per visitor and site (`domain/memory.py`), one row per key from a fixed set (brand, avoid, budget, category, style, size, language), a value of at most 80 characters. Not a memory bucket, no transcripts, no vector recall; shop facts (prices, stock, orders) are always looked up live, never remembered.
+- Written by the model through `remember_preference` / `forget_preference`, decided by code (`application/memory.py`). **Explicit**: the quote the model passes is found in the visitor's message this turn (case, spacing, Arabic diacritics and digit forms ignored) and the value is found in the quote (a budget by its numbers); kept for `memory.retention_days` (30) after it was last stated. **Inferred**: anything else; stored only with `memory.store_inferred` (off by default), with the model's confidence, for `memory.inferred_days` (7), and never over a valid explicit value. The quote itself is not stored: the row keeps key, value, kind, confidence, the session it came from and its expiry.
+- Read on each turn with a visitor: explicit preferences, and inferred ones at or above `memory.min_confidence_to_use` (0.8), newest first, at most `memory.max_in_context` (8). They reach the model as a `visitor_preferences` section (trust `memory`), fenced and labelled as data that the current conversation overrides, after the site profile and before the summary; it has its own budget and is dropped after the summary when the total is short. The section and its tokens are in every turn record.
+- Turns without a visitor (evaluations in process) neither read nor write memory, and the memory tools are not offered to them. `memory.enabled=false` turns it off for a deployment.
 
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).
-- Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). Readiness probes nothing outside the process.
+- Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: database, model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). With a database configured, each probe also runs one bounded query: an unreachable database, or a schema not at the version the release needs, answers 503 with `database` missing. Nothing else outside the process is probed.
 - Product APIs live under `/api/v1/...`. Cross-origin browser calls are allowed only from the origins in `VAGENT_HTTP__CORS_ORIGINS`.
 - Edge limits (P5) guard every turn before any model call: token buckets per client IP and per site, a daily cap on all turns (UTC day), and a request body limit; over a limit the answer is 429 with `Retry-After` (413 for a body). The client IP is the direct peer unless that peer is one of `VAGENT_HTTP__TRUSTED_PROXIES`; only then is the proxy's header believed. Limits live in process memory, like sessions.
 - An optional static folder (`VAGENT_HTTP__SITE_DIR`, e.g. a demo store) is mounted at `/` after every route, so the host page, widget and API share one origin.

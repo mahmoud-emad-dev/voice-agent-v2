@@ -2,10 +2,11 @@
 
   uv run python scripts/load_smoke.py --url https://<agent> --sessions 5 --turns 2
 
-Each session is one visitor: it streams a turn, waits for the end, then sends the next in
-the same server session. Per turn it records the HTTP status, the time to the first text
-event and to the end of the stream, as the visitor's browser would see them. A 429 is the
-service's own limit answering (per client, per site, per day), counted apart from errors.
+Each session is one visitor (its own token from the widget bootstrap): it streams a turn,
+waits for the end, then sends the next in the same server session. Per turn it records the
+HTTP status, the time to the first text event and to the end of the stream, as the visitor's
+browser would see them. A 429 is the service's own limit answering (per client, per site,
+per day), counted apart from errors.
 asyncio and the HTTP client the service already uses are enough at this scale; no load
 tool to install.
 """
@@ -22,15 +23,17 @@ QUESTIONS = ("laptops under 6000", "what is your return policy?", "phones with t
 
 
 async def turn(
-    client: httpx2.AsyncClient, site: str, message: str, session: str | None
+    client: httpx2.AsyncClient, headers: dict[str, str], message: str, session: str | None
 ) -> dict[str, Any]:
-    body: dict[str, Any] = {"site_id": site, "message": message}
+    body: dict[str, Any] = {"message": message}
     if session:
         body["session_id"] = session
     started = time.perf_counter()
     row: dict[str, Any] = {"status": None, "ttft_ms": None, "total_ms": None, "session_id": session}
     try:
-        async with client.stream("POST", "/api/v1/turns/stream", json=body) as response:
+        async with client.stream(
+            "POST", "/api/v1/turns/stream", json=body, headers=headers
+        ) as response:
             row["status"] = response.status_code
             if response.status_code != 200:
                 await response.aread()
@@ -54,9 +57,13 @@ async def turn(
 async def visitor(
     client: httpx2.AsyncClient, site: str, turns: int, index: int
 ) -> list[dict[str, Any]]:
+    # One visitor token per simulated browser, as the widget gets on page load.
+    boot = await client.post("/api/v1/widget/bootstrap", json={"site_id": site})
+    boot.raise_for_status()
+    headers = {"Authorization": f"Bearer {boot.json()['token']}"}
     rows, session = [], None
     for n in range(turns):
-        row = await turn(client, site, QUESTIONS[(index + n) % len(QUESTIONS)], session)
+        row = await turn(client, headers, QUESTIONS[(index + n) % len(QUESTIONS)], session)
         session = row["session_id"]
         rows.append(row)
     return rows

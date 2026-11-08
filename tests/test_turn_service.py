@@ -25,10 +25,11 @@ from vagent.application.turn_service import (
     UnknownSite,
 )
 from vagent.bootstrap import load_catalogs, load_policies, load_sites
-from vagent.domain.sessions import SessionMessage
+from vagent.domain.sessions import Scope, SessionMessage
 from vagent.domain.turns import Message, TurnRequest, Usage
 from vagent.observability.measurement import TurnRecord
 
+PERFUME = Scope(tenant_id="demo", site_id="demo-perfume")
 PROMPTS = Path(__file__).parents[1] / "src" / "vagent" / "prompts"
 PROMPTS_REGISTRY = PromptRegistry(PROMPTS, core="base_v2", site="site_v2")
 BUDGET = ContextBudget(
@@ -98,11 +99,11 @@ def make_service(
 
 
 async def seeded(store: InMemorySessionStore, n: int, site_id: str = "demo-perfume") -> str:
-    session = await store.create(site_id)
+    session = await store.create(Scope(tenant_id="demo", site_id=site_id))
     roles = ("user", "assistant")
     now = datetime.now(UTC)
     await store.append(
-        session.session_id,
+        session.key,
         [SessionMessage(role=roles[i % 2], content=f"message {i}", at=now) for i in range(n)],
     )
     return session.session_id
@@ -230,7 +231,7 @@ async def test_older_messages_become_a_generated_summary_past_the_threshold() ->
     summary_section = next(s for s in record.sections if s.name == "summary")
     assert (summary_section.trust, summary_section.included) == ("generated", True)
     assert summary_section.source.startswith("prompt:summary_v2#")
-    stored = await store.get(session_id)
+    stored = await store.get(PERFUME, session_id)
     assert stored is not None and stored.summary is not None
     assert stored.summary.covers_messages == 6 and len(stored.messages) == 8
 
@@ -251,7 +252,7 @@ async def test_a_failed_summary_keeps_the_messages_and_is_recorded() -> None:
     assert not result.summary_used
     [record] = records
     assert record.summary is not None and record.summary.error_kind == "rate_limited"
-    stored = await store.get(session_id)
+    stored = await store.get(PERFUME, session_id)
     assert stored is not None and stored.summary is None and len(stored.messages) == 14
 
 
@@ -307,7 +308,7 @@ async def test_a_failed_model_call_is_recorded_and_leaves_the_session_unchanged(
     [record] = records
     assert (record.outcome, record.error_kind) == ("error", "timeout")
     assert record.cost_usd is None and record.turn_ms is not None
-    stored = await store.get(session_id)
+    stored = await store.get(PERFUME, session_id)
     assert stored is not None and len(stored.messages) == 2
 
 
@@ -350,13 +351,13 @@ async def test_the_model_context_window_caps_the_context_budget() -> None:
     model, records = FakeTextModel(), list[TurnRecord]()
     # 1700 window - 400 reserved for the reply = 1300 input tokens for ~920 of policy and site.
     service = make_service(model, records, store=store, context_window=1700)
-    session = await store.create("demo-perfume")
+    session = await store.create(PERFUME)
     now = datetime.now(UTC)
     long = [
         SessionMessage(role=("user", "assistant")[i % 2], content="word " * 60, at=now)
         for i in range(8)
     ]
-    await store.append(session.session_id, long)
+    await store.append(session.key, long)
 
     await service.handle(
         TurnRequest(site_id="demo-perfume", session_id=session.session_id, message="hi")

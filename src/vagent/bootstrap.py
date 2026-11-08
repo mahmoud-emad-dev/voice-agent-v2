@@ -15,11 +15,12 @@ from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
-from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
 from vagent.application.context import ContextBudget
+from vagent.application.memory import MemoryPolicy
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
 from vagent.application.page_context import PagePolicy
-from vagent.application.ports import EmbeddingPort, SessionStore, TextModelPort
+from vagent.application.ports import EmbeddingPort, PreferenceStore, SessionStore, TextModelPort
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.retrieval.dense import BuildPacing, build_index
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
@@ -32,8 +33,10 @@ from vagent.application.retrieval.service import (
 )
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.memory import MEMORY_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
+from vagent.application.tools.spec import ToolRegistry
 from vagent.application.turn_service import ContextPolicy, TurnService
 from vagent.config import ContextSettings, ModelSettings, RetrievalSettings, Settings
 from vagent.domain.catalog import Catalog, PolicyBook
@@ -150,8 +153,30 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
             recent_turns=context.recent_budget_tokens,
             page_context=context.page_budget_tokens,
             min_recent_messages=context.min_recent_messages,
+            visitor_preferences=context.memory_budget_tokens,
         ),
     )
+
+
+def _tools(settings: Settings) -> ToolRegistry:
+    tools = SHOP_TOOLS + MEMORY_TOOLS if settings.memory.enabled else SHOP_TOOLS
+    return tools.only(settings.tools.only) if settings.tools.only else tools
+
+
+def _memory(
+    settings: Settings, store: PreferenceStore | None
+) -> tuple[PreferenceStore, MemoryPolicy] | None:
+    if not settings.memory.enabled:
+        return None
+    memory = settings.memory
+    policy = MemoryPolicy(
+        store_inferred=memory.store_inferred,
+        min_confidence_to_use=memory.min_confidence_to_use,
+        retention_days=memory.retention_days,
+        inferred_days=memory.inferred_days,
+        max_in_context=memory.max_in_context,
+    )
+    return store or InMemoryPreferenceStore(), policy
 
 
 def load_retrieval_profiles(path: Path = RETRIEVAL_FILE) -> dict[str, RetrievalProfile]:
@@ -249,18 +274,23 @@ def build_turn_service(
     *,
     summary_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
+    preferences: PreferenceStore | None = None,
     record: Callable[[TurnRecord], None] | None = None,
     sites: dict[str, Site] | None = None,
     catalogs: Mapping[str, CatalogService] | None = None,
     policies: Mapping[str, PolicyBook] | None = None,
     retrieval: Retrieval | None = None,
 ) -> TurnService:
-    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store;
+    """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
+    app passes the PostgreSQL store when a database is configured);
+    `preferences` to a new in-memory store (PostgreSQL likewise);
     `record` (turn records) to appending to the configured turn ledger; site data to the
     fixtures; no `retrieval`: free-text search uses the catalog's word matching."""
     if sessions is None:
         sessions = InMemorySessionStore(
-            idle_ttl_s=settings.sessions.idle_ttl_s, max_sessions=settings.sessions.max_sessions
+            idle_ttl_s=settings.sessions.idle_ttl_s,
+            max_sessions=settings.sessions.max_sessions,
+            lease_ttl_s=settings.sessions.lease_ttl_s,
         )
     summary_settings = settings.summary_model if summary_model else None
     summary_model = summary_model or model
@@ -292,9 +322,7 @@ def build_turn_service(
         policies=policies if policies is not None else load_policies(sites),
         retrieval=retrieval.sites if retrieval else None,
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
-        tools=ToolRunner(
-            SHOP_TOOLS.only(settings.tools.only) if settings.tools.only else SHOP_TOOLS,
-            max_rounds=settings.tools.max_rounds,
-        ),
+        tools=ToolRunner(_tools(settings), max_rounds=settings.tools.max_rounds),
+        memory=_memory(settings, preferences),
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
     )

@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily database dump for Voice Agent V2
+
+[Timer]
+# Before the 03:30 retention run, so a dump holds the day's state before rows are pruned.
+OnCalendar=*-*-* 03:20:00 UTC
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

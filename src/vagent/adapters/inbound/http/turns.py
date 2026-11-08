@@ -6,6 +6,9 @@ POST /api/v1/turns/stream   the same turn as Server-Sent Events while it runs (s
                             `error` event. If the client goes away, the turn is cancelled.
 POST /api/v1/turns/{turn_id}/ui-acks   the widget's report on the turn's page commands.
 POST /api/v1/cart/proposals/{proposal_id}/confirm   the visitor's click on a cart offer.
+
+Each needs the visitor token (adapters/inbound/http/visitor.py): the site and visitor come
+from it, so the bodies carry neither.
 """
 
 import asyncio
@@ -15,23 +18,64 @@ from typing import Annotated
 import structlog
 from fastapi import APIRouter, HTTPException, Path, Request, status
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.limits import limit_turn
-from vagent.application.ports import ModelError, UnknownSession
+from vagent.adapters.inbound.http.visitor import VisitorScope, unauthorized
+from vagent.application.ports import ModelError, StateUnavailable, UnknownSession, UnknownVisitor
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
 from vagent.domain.cart import CartConfirmResult
+from vagent.domain.page import PageState
 from vagent.domain.turns import (
+    MAX_MESSAGE_CHARS,
     CartConfirmRequest,
     TurnEvent,
     TurnFailed,
     TurnRequest,
     TurnResult,
+    UIAck,
     UIAckRequest,
 )
 
 logger = structlog.stdlib.get_logger("vagent.http")
 
 router = APIRouter(prefix="/api/v1", tags=["turns"])
+
+_SESSION_ID = r"^[A-Za-z0-9_-]{16,64}$"
+
+
+class TurnBody(BaseModel):
+    """A turn as the widget sends it; site and visitor come from its token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str | None = Field(default=None, pattern=_SESSION_ID)
+    message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    page: PageState | None = None
+
+    def request(self, scope: VisitorScope) -> TurnRequest:
+        return TurnRequest(
+            site_id=scope.site_id,
+            visitor_id=scope.visitor_id,
+            session_id=self.session_id,
+            message=self.message,
+            page=self.page,
+        )
+
+
+class UIAckBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(pattern=_SESSION_ID)
+    acks: list[UIAck] = Field(min_length=1, max_length=20)
+
+
+class CartConfirmBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(pattern=_SESSION_ID)
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
 
 # Provider failures are ours, not the caller's: they map to 5xx with a stable code.
 _MODEL_ERRORS = {
@@ -43,7 +87,8 @@ _MODEL_ERRORS = {
 @router.post(
     "/turns",
     responses={
-        404: {"description": "unknown site, or unknown or expired session"},
+        401: {"description": "missing, invalid or expired visitor token, or unknown visitor"},
+        404: {"description": "unknown or expired session"},
         409: {"description": "a turn for this session is still running"},
         429: {"description": "a rate limit or the daily turn cap; see Retry-After"},
         502: {},
@@ -51,11 +96,14 @@ _MODEL_ERRORS = {
         504: {},
     },
 )
-async def create_turn(body: TurnRequest, request: Request) -> TurnResult:
-    limit_turn(request, body.site_id)
+async def create_turn(body: TurnBody, scope: VisitorScope, request: Request) -> TurnResult:
+    limit_turn(request, scope.site_id)
     service: TurnService = request.app.state.turn_service
     try:
-        return await service.handle(body)
+        return await service.handle(body.request(scope))
+    except UnknownVisitor as error:
+        # The visitor was deleted since the token was made: the widget asks for a new one.
+        raise unauthorized("unknown_visitor") from error
     except UnknownSite as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_site"}) from error
     except UnknownSession as error:
@@ -74,11 +122,20 @@ async def create_turn(body: TurnRequest, request: Request) -> TurnResult:
     responses={404: {"description": "unknown or expired session"}},
 )
 async def ui_acks(
-    turn_id: Annotated[str, Path(pattern=r"^[a-f0-9]{16}$")], body: UIAckRequest, request: Request
+    turn_id: Annotated[str, Path(pattern=r"^[a-f0-9]{16}$")],
+    body: UIAckBody,
+    scope: VisitorScope,
+    request: Request,
 ) -> None:
     service: TurnService = request.app.state.turn_service
+    acks = UIAckRequest(
+        site_id=scope.site_id,
+        visitor_id=scope.visitor_id,
+        session_id=body.session_id,
+        acks=body.acks,
+    )
     try:
-        await service.record_ui_acks(turn_id, body)
+        await service.record_ui_acks(turn_id, acks)
     except UnknownSession as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
 
@@ -89,7 +146,8 @@ async def ui_acks(
 )
 async def confirm_cart(
     proposal_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{8,32}$")],
-    body: CartConfirmRequest,
+    body: CartConfirmBody,
+    scope: VisitorScope,
     request: Request,
 ) -> CartConfirmResult:
     """Only this endpoint changes the cart, and only for a proposal of this session.
@@ -97,8 +155,14 @@ async def confirm_cart(
     A repeat (double click, retry) answers `already_added` and changes nothing.
     """
     service: TurnService = request.app.state.turn_service
+    click = CartConfirmRequest(
+        site_id=scope.site_id,
+        visitor_id=scope.visitor_id,
+        session_id=body.session_id,
+        idempotency_key=body.idempotency_key,
+    )
     try:
-        done = await service.confirm_cart(proposal_id, body)
+        done = await service.confirm_cart(proposal_id, click)
     except UnknownSession as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_session"}) from error
     return CartConfirmResult(
@@ -111,23 +175,33 @@ async def confirm_cart(
 
 
 # Stream error codes: what the client should do. Retryable ones may be sent again as is.
-_RETRYABLE = {"session_busy", "model_timeout", "model_rate_limited", "model_error"}
+_RETRYABLE = {
+    "session_busy",
+    "state_unavailable",
+    "model_timeout",
+    "model_rate_limited",
+    "model_error",
+}
 
 
 @router.post(
     "/turns/stream",
     response_class=StreamingResponse,
-    responses={429: {"description": "a rate limit or the daily turn cap; see Retry-After"}},
+    responses={
+        401: {"description": "missing, invalid or expired visitor token"},
+        429: {"description": "a rate limit or the daily turn cap; see Retry-After"},
+    },
 )
-async def stream_turn(body: TurnRequest, request: Request) -> StreamingResponse:
-    # Limits answer before the stream starts, so the client sees a plain 429.
-    limit_turn(request, body.site_id)
+async def stream_turn(body: TurnBody, scope: VisitorScope, request: Request) -> StreamingResponse:
+    # Token and limits answer before the stream starts, so the client sees a plain 401/429.
+    limit_turn(request, scope.site_id)
+    turn = body.request(scope)
     service: TurnService = request.app.state.turn_service
     queue: asyncio.Queue[TurnEvent | None] = asyncio.Queue()
 
     async def run() -> None:
         try:
-            await service.handle(body, emit=queue.put_nowait)
+            await service.handle(turn, emit=queue.put_nowait)
         except Exception as error:
             code = _stream_code(error)
             if code == "internal_error":
@@ -157,8 +231,12 @@ def _stream_code(error: Exception) -> str:
             return "unknown_site"
         case UnknownSession():
             return "unknown_session"
+        case UnknownVisitor():
+            return "unknown_visitor"
         case SessionBusy():
             return "session_busy"
+        case StateUnavailable():
+            return "state_unavailable"
         case ModelError():
             return _MODEL_ERRORS.get(error.kind, (0, "model_error"))[1]
     return "internal_error"
