@@ -160,6 +160,13 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the release script creates the folder (0700, postgres) before enabling the timer.
 **How we test against recurrence:** the release-script test checks the folder and its owner.
 
+### 2026-11-08 — A validation error is a log line
+**What we expected:** a settings error at startup to name the setting and stop the service.
+**What happened:** on staging a cross-group rule failed (a lease shorter than the slowest turn with a 60 s model timeout); the error printed the whole settings input, and the service log received part of a model key.
+**Root cause / mental model:** validation errors include the input by default, and a failing start writes them to the journal; settings are where every secret is.
+**What changed:** every settings model hides its input in errors; the deployment example states the lease bound next to the model timeout.
+**How we test against recurrence:** a settings test makes a cross-group rule and a secret field fail with keys set and checks that no value appears.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
