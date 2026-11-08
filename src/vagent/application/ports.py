@@ -164,6 +164,11 @@ class UnknownSession(Exception):
     visitor's (all answered alike, so a caller learns nothing about other scopes)."""
 
 
+class StateUnavailable(Exception):
+    """The state store cannot answer now (down, restarting, overloaded). Nothing was
+    changed by the failed call; the caller may try again shortly."""
+
+
 class LeaseLost(Exception):
     """A turn's lease ended (it ran past the lease time and another turn claimed the session):
     its writes are refused, so two turns can never both append."""

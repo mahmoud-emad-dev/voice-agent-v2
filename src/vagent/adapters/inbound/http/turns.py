@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.limits import limit_turn
 from vagent.adapters.inbound.http.visitor import VisitorScope, unauthorized
-from vagent.application.ports import ModelError, UnknownSession, UnknownVisitor
+from vagent.application.ports import ModelError, StateUnavailable, UnknownSession, UnknownVisitor
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
 from vagent.domain.cart import CartConfirmResult
 from vagent.domain.page import PageState
@@ -175,7 +175,13 @@ async def confirm_cart(
 
 
 # Stream error codes: what the client should do. Retryable ones may be sent again as is.
-_RETRYABLE = {"session_busy", "model_timeout", "model_rate_limited", "model_error"}
+_RETRYABLE = {
+    "session_busy",
+    "state_unavailable",
+    "model_timeout",
+    "model_rate_limited",
+    "model_error",
+}
 
 
 @router.post(
@@ -229,6 +235,8 @@ def _stream_code(error: Exception) -> str:
             return "unknown_visitor"
         case SessionBusy():
             return "session_busy"
+        case StateUnavailable():
+            return "state_unavailable"
         case ModelError():
             return _MODEL_ERRORS.get(error.kind, (0, "model_error"))[1]
     return "internal_error"

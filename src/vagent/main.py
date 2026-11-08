@@ -9,8 +9,9 @@ from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from vagent import __version__
@@ -25,7 +26,7 @@ from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
 from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
 from vagent.application.identity import VisitorTokens
-from vagent.application.ports import TextModelPort
+from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.bootstrap import (
     build_model,
     build_retrieval,
@@ -133,6 +134,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.limits.max_body_bytes)
     app.add_middleware(RequestLoggingMiddleware)
     app.include_router(router)
+    app.add_exception_handler(StateUnavailable, _state_unavailable)
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
         app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
@@ -182,3 +184,14 @@ def _recorder(settings: Settings, exporter: TraceExporter | None) -> Callable[[T
             exporter.submit(turn)
 
     return record
+
+
+async def _state_unavailable(request: Request, error: Exception) -> JSONResponse:
+    # The database cannot answer now (restart, outage, pool exhausted): nothing was changed,
+    # so the client may send again shortly. Readiness reports the same at the same time.
+    logger.warning("state unavailable", reason=str(error), path=request.url.path)
+    return JSONResponse(
+        {"detail": {"code": "state_unavailable"}},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )

@@ -19,7 +19,7 @@ from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenc
 from vagent.adapters.outbound.postgres.retention import prune_state
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
-from vagent.application.ports import ToolCall
+from vagent.application.ports import StateUnavailable, ToolCall
 from vagent.config import DatabaseSettings, Settings
 from vagent.domain.memory import Preference
 from vagent.domain.sessions import Scope, SessionMessage
@@ -164,3 +164,43 @@ async def test_prune_as_the_service_role_removes_expired_state_of_every_tenant(
         )
     owner.dispose()
     assert left == ["acme fresh", "beta fresh"]
+
+
+# --- the database cannot answer ------------------------------------------------------------
+
+
+@pytest.mark.anyio
+async def test_an_unreachable_database_is_state_unavailable(tmp_path: Path) -> None:
+    # A socket folder with no server in it: the connection fails as during a restart.
+    url = f"postgresql+psycopg://vagent@/vagent?host={tmp_path}"
+    engine = create_app_engine(DatabaseSettings(url=SecretStr(url), connect_timeout_s=1))
+    visitors = PostgresVisitorStore(engine)
+    try:
+        with pytest.raises(StateUnavailable):
+            await visitors.create("demo", "demo-electronics")
+    finally:
+        await engine.dispose()
+
+
+def test_a_turn_during_a_database_outage_is_a_retryable_503(
+    postgres: Postgres, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(
+        _env_file=None,
+        database={"url": postgres.sync_url(postgres.app_url)},
+        identity={"token_secret": "s" * 32},
+        observability={"turn_ledger_path": tmp_path / "t.jsonl"},
+    )
+
+    async def outage(*_: object, **__: object) -> None:
+        raise StateUnavailable("OperationalError")
+
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        visitor = Visitor(client, "demo-electronics")
+        monkeypatch.setattr(client.app.state.turn_service, "handle", outage)  # type: ignore[attr-defined]
+        plain = visitor.post("/api/v1/turns", json={"message": "hi"})
+        streamed = visitor.post("/api/v1/turns/stream", json={"message": "hi"})
+
+    assert plain.status_code == 503 and plain.headers["Retry-After"] == "5"
+    assert plain.json()["detail"] == {"code": "state_unavailable"}
+    assert '"code":"state_unavailable","retryable":true' in streamed.text.replace(" ", "")
