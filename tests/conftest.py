@@ -24,6 +24,10 @@ from sqlalchemy import URL, create_engine, make_url, text
 ROOT = Path(__file__).parents[1]
 ADMIN_URL = os.environ.get("VAGENT_TEST_DATABASE_URL")
 TABLES = ("preferences", "messages", "sessions", "visitors", "sites", "tenants")
+# Roles belong to the whole server, not to one database: one password per role for the whole
+# test run, so creating another database never invalidates the URLs of an open one. Random,
+# for servers reached over TCP (CI); a socket with trust ignores them.
+PASSWORDS = {role: secrets.token_urlsafe(16) for role in ("vagent_migrate", "vagent")}
 
 needs_postgres = pytest.mark.skipif(
     not ADMIN_URL, reason="VAGENT_TEST_DATABASE_URL not set: no PostgreSQL to test against"
@@ -51,9 +55,7 @@ def create_database(name: str) -> Postgres:
     """A new database, set up as on a server (roles, privileges), not yet migrated."""
     assert ADMIN_URL
     admin = make_url(ADMIN_URL)
-    # Random passwords per run, for servers reached over TCP; a socket with trust ignores them.
-    passwords = {role: secrets.token_urlsafe(16) for role in ("vagent_migrate", "vagent")}
-    for role, password in passwords.items():
+    for role, password in PASSWORDS.items():
         limit = " CONNECTION LIMIT 12" if role == "vagent" else ""
         _admin(
             f"DO $$ BEGIN CREATE ROLE {role} LOGIN{limit};"
@@ -71,7 +73,7 @@ def create_database(name: str) -> Postgres:
     engine.dispose()
 
     def url(role: str) -> URL:
-        return admin.set(username=role, password=passwords[role], database=name)
+        return admin.set(username=role, password=PASSWORDS[role], database=name)
 
     return Postgres(owner_url=url("vagent_migrate"), app_url=url("vagent"))
 
