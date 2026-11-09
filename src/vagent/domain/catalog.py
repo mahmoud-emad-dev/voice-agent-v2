@@ -63,6 +63,9 @@ class Variant(BaseModel):
     regular_price: float
     stock_status: StockStatus
     stock_quantity: int | None  # None: not tracked (pre-order)
+    # The commerce backend's id of this variation (WooCommerce); None in a fixture catalog,
+    # where the SKU addresses it.
+    external_id: str | None = None
 
 
 class Provenance(BaseModel):
@@ -111,6 +114,8 @@ class Product(BaseModel):
     # Other names shoppers use for this product (Arabic spellings of its model names).
     aliases: list[str]
     provenance: Provenance
+    # The commerce backend's product id (WooCommerce); None in a fixture catalog.
+    external_id: str | None = None
 
     @property
     def in_stock(self) -> bool:

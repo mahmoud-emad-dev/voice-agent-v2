@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, Protocol
 
+from vagent.domain.commerce import ItemRef, LiveOffer, OrderProof, OrderView, ProviderCart
 from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
@@ -270,3 +271,36 @@ class SessionStore(Protocol):
     async def release_turn(self, key: SessionKey, token: str) -> None:
         """End the turn holding `token` (nothing happens if its lease has already gone)."""
         ...
+
+
+class CommercePort(Protocol):
+    """A site's commerce backend: the authority for volatile shop facts and the shopper's cart.
+
+    Kept to what the application does: read live terms, add a confirmed line to the
+    shopper's cart and read that cart back, and read an order the shopper proves is theirs.
+    Two implementations: WooCommerce, and the fixture adapter (tests, offline evaluation).
+    Reads may be retried inside the adapter within its time budget; an effect never is.
+    """
+
+    async def live_offers(self, refs: Sequence[ItemRef]) -> dict[ItemRef, LiveOffer]:
+        """Current terms of each item. An item the backend no longer sells (deleted,
+        unpublished, unknown) is absent. Raises CommerceError when the backend cannot answer."""
+        ...
+
+    async def read_cart(self, handle: str | None) -> ProviderCart:
+        """The cart `handle` names; a new empty cart (with its new handle) when None, or when
+        the backend no longer knows the handle. Raises CommerceError."""
+        ...
+
+    async def add_to_cart(self, handle: str, ref: ItemRef, quantity: int) -> ProviderCart:
+        """Add `quantity` of the item to the cart and return the cart as the backend now
+        holds it. Raises CommerceError when the backend refused (nothing changed), and
+        EffectOutcomeUnknown when the request may have reached it without an answer."""
+        ...
+
+    async def order(self, proof: OrderProof) -> OrderView | None:
+        """The order, if the proof matches it; None otherwise (wrong number, key or email are
+        indistinguishable). Raises CommerceError when the backend cannot answer."""
+        ...
+
+    async def aclose(self) -> None: ...
