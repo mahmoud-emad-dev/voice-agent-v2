@@ -5,4 +5,6 @@
 !README.md
 !src/
 !web/widget/
+!alembic.ini
+!migrations/
 **/__pycache__
