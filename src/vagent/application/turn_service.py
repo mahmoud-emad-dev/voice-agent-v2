@@ -185,9 +185,10 @@ class TurnService:
         self._record = record
         # Records that are not turns: widget acks, cart effects.
         self._record_effects = record_effects or (lambda _: None)
-        self._catalogs = catalogs or {}
+        # The same mappings the caller holds: a synchronized catalog is swapped into them.
+        self._catalogs = catalogs if catalogs is not None else {}
         self._policies = policies or {}
-        self._retrieval = retrieval or {}
+        self._retrieval = retrieval if retrieval is not None else {}
         self._page_policy = page_policy
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.

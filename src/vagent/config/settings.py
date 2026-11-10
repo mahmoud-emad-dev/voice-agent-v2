@@ -265,6 +265,36 @@ class DatabaseSettings(_Group):
     statement_timeout_ms: int = Field(default=5000, gt=0)
 
 
+class SitesSettings(_Group):
+    """Where site profiles come from besides the packaged `sites.toml`."""
+
+    # A server-local TOML file of more sites (same format), read at startup: a real store's
+    # address stays out of the repository. A site id in both files is an error.
+    extra_file: Path | None = None
+
+
+class CommerceSettings(_Group):
+    """Commerce backends (WooCommerce): how they are called and how the catalog keeps up.
+
+    Starting controls (P7): timeout 3 s, 2 retries for sync reads, 1 for the reads behind an
+    answer or a confirm (a visitor is waiting), poll every 300 s (the timer), reconcile hourly.
+    """
+
+    # Per-site credential folders (site `commerce.credentials` names one), readable only by
+    # the service. Required when any site has a commerce backend.
+    secrets_dir: Path | None = None
+    timeout_s: float = Field(default=3.0, gt=0, le=30)
+    retries: int = Field(default=2, ge=0, le=5)
+    live_retries: int = Field(default=1, ge=0, le=3)
+    # The service checks its sites' local catalog version this often (a webhook it processed
+    # itself reloads at once).
+    refresh_s: float = Field(default=15, gt=0)
+    # The sync command reconciles when the last reconciliation is older than this.
+    reconcile_every_s: int = Field(default=3600, gt=0)
+    # A webhook body larger than this is refused unread (a product is a few kilobytes).
+    webhook_max_bytes: int = Field(default=262144, gt=0)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="VAGENT_",
@@ -291,6 +321,8 @@ class Settings(BaseSettings):
     database: DatabaseSettings = DatabaseSettings()
     identity: IdentitySettings = IdentitySettings()
     memory: MemorySettings = MemorySettings()
+    sites: SitesSettings = SitesSettings()
+    commerce: CommerceSettings = CommerceSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

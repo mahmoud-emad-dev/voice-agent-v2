@@ -20,7 +20,11 @@ logger = structlog.stdlib.get_logger("vagent.retention")
 async def _prune_database(settings: Settings) -> None:
     engine = create_engine(settings.database)
     try:
-        result = await prune_state(engine, visitor_days=settings.identity.token_days)
+        result = await prune_state(
+            engine,
+            visitor_days=settings.identity.token_days,
+            log_days=settings.observability.retention_days,
+        )
     finally:
         await engine.dispose()
     logger.info(
@@ -29,6 +33,7 @@ async def _prune_database(settings: Settings) -> None:
         sessions=result.sessions,
         preferences=result.preferences,
         visitors=result.visitors,
+        sync_records=result.sync_records,
     )
 
 

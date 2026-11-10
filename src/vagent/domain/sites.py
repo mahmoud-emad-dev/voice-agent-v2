@@ -5,9 +5,30 @@ assistant can do there and fixed constraints. Catalog, live prices, stock and po
 never belong here; they arrive later through tools and retrieval.
 """
 
-from typing import Literal
+import re
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+_URL = r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$"
+_ORIGIN = r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
+
+
+class CommerceConfig(BaseModel):
+    """The site's commerce backend: where it is and which secrets reach it, never the secrets.
+
+    `credentials` names a folder under the deployment's secrets directory holding the files
+    `rest-read-consumer-key`, `rest-read-consumer-secret` and `webhook-secret`.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    provider: Literal["woocommerce"]
+    # WordPress's home URL (the public name shoppers use).
+    home_url: str = Field(pattern=_URL)
+    # Where the server sends requests, when not the home URL (a private address).
+    base_url: str | None = Field(default=None, pattern=_URL)
+    credentials: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
 class Site(BaseModel):
@@ -32,3 +53,24 @@ class Site(BaseModel):
     tool_constraints: list[str] | None = Field(default=None, max_length=10)
     # The site's catalog fixture (fixtures/<name>); None: the agent has no shop data here.
     catalog: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$")
+    # A real commerce backend: its catalog is synchronized into the database, its live terms
+    # and cart are the authority. Exclusive with a catalog fixture.
+    commerce: CommerceConfig | None = None
+    # Page origins allowed to start a widget visitor for this site (exact scheme://host[:port]).
+    # Empty: any page may (demo sites only; a commerce site must name its storefront).
+    allowed_origins: list[str] = Field(default=[], max_length=10)
+
+    @model_validator(mode="after")
+    def _one_catalog_source(self) -> Self:
+        if self.catalog and self.commerce:
+            raise ValueError("a site has a catalog fixture or a commerce backend, not both")
+        if self.commerce and not self.allowed_origins:
+            raise ValueError("a commerce site must list the allowed_origins of its storefront")
+        for origin in self.allowed_origins:
+            if not _matches(_ORIGIN, origin):
+                raise ValueError("allowed_origins holds scheme://host[:port] origins only")
+        return self
+
+
+def _matches(pattern: str, value: str) -> bool:
+    return re.fullmatch(pattern, value) is not None

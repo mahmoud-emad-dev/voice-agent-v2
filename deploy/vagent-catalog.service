@@ -1,0 +1,33 @@
+# Keeps every commerce site's local catalog in step with its store: waiting webhook
+# deliveries, a poll for changes, and a reconciliation when the last one is older than
+# VAGENT_COMMERCE__RECONCILE_EVERY_S. Does nothing when no site has a commerce backend.
+# Started every 5 minutes by vagent-catalog.timer; same user and settings as vagent.service.
+# Store keys are read from VAGENT_COMMERCE__SECRETS_DIR (root-owned, readable by the group).
+[Unit]
+Description=Voice Agent V2: synchronize commerce catalogs
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=vagent
+Group=vagent
+WorkingDirectory=/opt/vagent/current
+EnvironmentFile=/etc/vagent/vagent.env
+ExecStart=/opt/vagent/current/.venv/bin/vagent-catalog auto
+# A store that does not answer must not stack runs: one run at most 4 minutes.
+TimeoutStartSec=240
+
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=

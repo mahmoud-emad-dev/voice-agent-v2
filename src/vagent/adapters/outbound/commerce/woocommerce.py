@@ -25,7 +25,9 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import html
 import random
+import re
 import secrets
 import time
 from collections.abc import Mapping, Sequence
@@ -47,6 +49,9 @@ from vagent.domain.commerce import (
     ProviderCart,
     ProviderCartLine,
     StockStatus,
+    SyncedCategory,
+    SyncedProduct,
+    SyncedVariant,
 )
 
 logger = structlog.stdlib.get_logger("vagent.woo")
@@ -366,6 +371,145 @@ class WooCommerce:
             raise CommerceError("malformed", "a variation without its product")
         self._parents[item_id] = parent
         return ItemRef(product=parent, variation=item_id)
+
+
+class WooCatalog:
+    """The catalog as the REST API holds it, for the sync (CatalogSource)."""
+
+    def __init__(self, client: WooClient) -> None:
+        self._client = client
+
+    @property
+    def requests(self) -> int:
+        return self._client.requests
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def categories(self) -> list[SyncedCategory]:
+        rows = await self._pages("/products/categories", {})
+        slugs = {str(c["id"]): str(c["slug"]) for c in rows}
+        return [
+            SyncedCategory(
+                external_id=str(c["id"]),
+                slug=str(c["slug"]),
+                name=html.unescape(str(c["name"])),
+                parent=slugs.get(str(c.get("parent") or 0)),
+            )
+            for c in rows
+        ]
+
+    async def products(self, modified_after: str | None = None) -> list[SyncedProduct]:
+        """Every published product (a full sync), or every product of any status changed
+        after `modified_after` (UTC ISO; a poll), with its variations."""
+        params = {"status": "publish"}
+        if modified_after is not None:
+            params = {"status": "any", "modified_after": modified_after, "dates_are_gmt": "true"}
+        return [await self._with_variations(p) for p in await self._pages("/products", params)]
+
+    async def product(self, external_id: str) -> SyncedProduct | None:
+        """One product as it is now; a variation's id gives its product. None: gone."""
+        response = await self._client.rest(f"/products/{int(external_id)}")
+        if response.status_code == 404:
+            return None
+        data = _json_dict(response)
+        parent = data.get("parent_id") or 0
+        if data.get("type") == "variation" and parent:
+            return await self.product(str(parent))
+        return await self._with_variations(data)
+
+    async def listing(self) -> dict[str, str]:
+        """Published product ids and their last modification: the reconciliation's view."""
+        rows = await self._pages(
+            "/products", {"status": "publish", "_fields": "id,date_modified_gmt"}
+        )
+        return {str(r["id"]): str(r["date_modified_gmt"]) for r in rows}
+
+    async def _pages(self, resource: str, params: Mapping[str, str]) -> list[dict[str, Any]]:
+        """Every page of a collection, in order (page 1 is not the catalog)."""
+        rows: list[dict[str, Any]] = []
+        page, pages = 1, 1
+        while page <= pages:
+            query = {**params, "per_page": str(PAGE_SIZE), "page": str(page)}
+            response = await self._client.rest(resource, query)
+            if response.status_code == 404:
+                return rows
+            rows += _json_list(response)
+            pages = int(response.headers.get("X-WP-TotalPages", "1") or 1)
+            page += 1
+        return rows
+
+    async def _with_variations(self, data: Mapping[str, Any]) -> SyncedProduct:
+        variations: list[dict[str, Any]] = []
+        if data.get("type") == "variable":
+            variations = await self._pages(f"/products/{int(data['id'])}/variations", {})
+        try:
+            return _synced(data, variations)
+        except (KeyError, TypeError, ValueError) as error:
+            raise CommerceError("malformed", "product") from error
+
+
+def _synced(p: Mapping[str, Any], variations: list[dict[str, Any]]) -> SyncedProduct:
+    visible = p.get("catalog_visibility", "visible") in ("visible", "catalog", "search")
+    variants = tuple(
+        SyncedVariant(
+            external_id=str(v["id"]),
+            sku=v.get("sku") or None,
+            options={str(a["name"]): html.unescape(str(a["option"])) for a in v["attributes"]},
+            price=_amount(v.get("price")),
+            regular_price=_amount(v.get("regular_price") or v.get("price")),
+            stock_status=_stock(v.get("stock_status")),
+            stock_quantity=v.get("stock_quantity"),
+            active=v.get("status", "publish") == "publish",
+        )
+        for v in variations
+    )
+    images = p.get("images") or []
+    return SyncedProduct(
+        external_id=str(p["id"]),
+        sku=p.get("sku") or None,
+        slug=str(p["slug"]),
+        name=html.unescape(str(p["name"])),
+        kind=str(p.get("type", "simple")),
+        active=p.get("status") == "publish" and visible,
+        # Most specific first: a child category before its parent.
+        categories=tuple(str(c["slug"]) for c in p.get("categories", [])),
+        brands=tuple(str(b.get("slug", "")) for b in p.get("brands", []) if b.get("slug")),
+        tags=tuple(html.unescape(str(t["name"])) for t in p.get("tags", [])),
+        options={
+            str(a["name"]): tuple(html.unescape(str(o)) for o in a.get("options", []))
+            for a in p.get("attributes", [])
+            if a.get("variation")
+        },
+        description=_text(p.get("description")),
+        short_description=_text(p.get("short_description")),
+        permalink=p.get("permalink"),
+        image=str(images[0]["src"]) if images else None,
+        price=_amount(p.get("price")),
+        regular_price=_amount(p.get("regular_price") or p.get("price")),
+        stock_status=_stock(p.get("stock_status")),
+        stock_quantity=p.get("stock_quantity"),
+        featured=bool(p.get("featured")),
+        rating=float(p.get("average_rating") or 0),
+        rating_count=int(p.get("rating_count") or 0),
+        created=str(p.get("date_created_gmt") or ""),
+        modified=str(p["date_modified_gmt"]),
+        variants=variants,
+    )
+
+
+def _amount(value: Any) -> float:
+    return float(value) if value not in (None, "") else 0.0
+
+
+def _stock(value: Any) -> StockStatus:
+    return value if value in ("instock", "outofstock", "onbackorder") else "outofstock"
+
+
+def _text(markup: Any) -> str:
+    """Plain text from the shop's HTML: tags dropped, entities decoded, spaces folded."""
+    text = re.sub(r"<[^>]+>", " ", str(markup or ""))
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
 def _offer(ref: ItemRef, item: Mapping[str, Any]) -> LiveOffer:

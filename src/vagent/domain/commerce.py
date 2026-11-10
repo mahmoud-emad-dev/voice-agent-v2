@@ -125,3 +125,54 @@ class OrderView(_Frozen):
     items: tuple[OrderItem, ...]
     total: float
     currency: str | None
+
+
+# ---- the synchronized catalog -------------------------------------------------------------
+# What the catalog sync copies from the backend into the local read model (PostgreSQL), in
+# the backend's own words (option names as the shop writes them). Price and stock here are
+# snapshots for filtering and display only: answers and effects ask the backend again.
+
+
+class SyncedVariant(_Frozen):
+    external_id: str
+    sku: str | None
+    options: dict[str, str]  # axis name -> option name, e.g. {"Color": "Black / أسود"}
+    price: float = Field(ge=0)
+    regular_price: float = Field(ge=0)
+    stock_status: StockStatus
+    stock_quantity: int | None
+    active: bool = True  # published and for sale
+
+
+class SyncedProduct(_Frozen):
+    external_id: str
+    sku: str | None
+    slug: str
+    name: str
+    kind: str  # simple, variable, ... (the backend's product type)
+    active: bool  # published, visible in the catalog: eligible for search and offers
+    categories: tuple[str, ...]  # category slugs, most specific first
+    brands: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+    options: dict[str, tuple[str, ...]] = {}  # variation axes and their option names
+    description: str = ""  # plain text (markup removed)
+    short_description: str = ""
+    permalink: str | None = None
+    image: str | None = None
+    price: float = Field(default=0, ge=0)
+    regular_price: float = Field(default=0, ge=0)
+    stock_status: StockStatus = "instock"
+    stock_quantity: int | None = None
+    featured: bool = False
+    rating: float = 0
+    rating_count: int = 0
+    created: str = ""  # ISO date
+    modified: str  # the backend's last modification (UTC, ISO), the sync cursor's unit
+    variants: tuple[SyncedVariant, ...] = ()
+
+
+class SyncedCategory(_Frozen):
+    external_id: str
+    slug: str
+    name: str
+    parent: str | None  # parent slug

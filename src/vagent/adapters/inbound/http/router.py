@@ -2,9 +2,10 @@
 
 from fastapi import APIRouter
 
-from vagent.adapters.inbound.http import health, turns, widget
+from vagent.adapters.inbound.http import health, turns, webhooks, widget
 
 router = APIRouter()
 router.include_router(health.router)
 router.include_router(turns.router)
 router.include_router(widget.router)
+router.include_router(webhooks.router)

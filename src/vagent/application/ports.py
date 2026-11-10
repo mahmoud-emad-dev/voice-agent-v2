@@ -7,11 +7,20 @@ ToolCall, ToolReply). The session store has a PostgreSQL implementation for ever
 deployment and an in-memory one for development and fast tests.
 """
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal, Protocol
 
-from vagent.domain.commerce import ItemRef, LiveOffer, OrderProof, OrderView, ProviderCart
+from vagent.domain.commerce import (
+    ItemRef,
+    LiveOffer,
+    OrderProof,
+    OrderView,
+    ProviderCart,
+    SyncedCategory,
+    SyncedProduct,
+)
 from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
@@ -304,3 +313,126 @@ class CommercePort(Protocol):
         ...
 
     async def aclose(self) -> None: ...
+
+
+class CatalogSource(Protocol):
+    """A commerce backend's catalog as the sync reads it (server to server). Raises
+    CommerceError; reads retry inside the adapter."""
+
+    @property
+    def requests(self) -> int:
+        """Requests sent so far (retries included): the cost of a sync run."""
+        ...
+
+    async def categories(self) -> list[SyncedCategory]: ...
+
+    async def products(self, modified_after: str | None = None) -> list[SyncedProduct]:
+        """Every published product with its variants; with `modified_after` (UTC ISO), every
+        product changed since then, whatever its status (unpublished ones come inactive)."""
+        ...
+
+    async def product(self, external_id: str) -> SyncedProduct | None:
+        """One product as it is now (a variation's id gives its product); None: deleted."""
+        ...
+
+    async def listing(self) -> dict[str, str]:
+        """Published product ids and their last modification (UTC ISO)."""
+        ...
+
+    async def aclose(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class CatalogStatus:
+    version: int  # 0: never synced
+    cursor: datetime | None  # how far polling has read (the backend's modification time)
+    full_sync_at: datetime | None
+    reconcile_at: datetime | None
+
+
+@dataclass(frozen=True)
+class CatalogSnapshot:
+    """The local catalog at one version: its active products and the categories."""
+
+    version: int
+    products: list[SyncedProduct]
+    categories: list[SyncedCategory]
+
+
+@dataclass(frozen=True)
+class CatalogChange:
+    changed: int  # products written (new or different)
+    removed: int  # products that became inactive
+    version: int  # the catalog version after the change
+
+
+@dataclass(frozen=True)
+class SyncRun:
+    kind: Literal["full", "poll", "reconcile", "webhook"]
+    started_at: datetime
+    status: Literal["ok", "failed"]
+    fetched: int = 0
+    changed: int = 0
+    removed: int = 0
+    requests: int = 0
+    version: int | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class InboxItem:
+    id: int
+    topic: str
+    resource_id: str
+    attempts: int
+
+
+SyncMark = Literal["full", "poll", "reconcile"]
+
+
+class CatalogStore(Protocol):
+    """A site's local catalog (the read model of its commerce backend), its sync state and
+    its webhook inbox. Every call is scoped to one site; every write is one short
+    transaction, never held across a backend call."""
+
+    async def status(self, scope: Scope) -> CatalogStatus: ...
+
+    async def apply(
+        self,
+        scope: Scope,
+        products: Sequence[SyncedProduct],
+        *,
+        categories: Sequence[SyncedCategory] | None = None,
+        removed: Collection[str] = (),
+        cursor: datetime | None = None,
+        mark: SyncMark | None = None,
+        inbox_done: Sequence[int] = (),
+    ) -> CatalogChange:
+        """In one transaction: write the products that changed (never over a newer copy),
+        make `removed` inactive, replace the categories when given, move the cursor forward
+        to `cursor`, stamp `mark`'s time, mark the inbox items done, and add one to the
+        version if any product changed. A crash leaves all of it or none of it."""
+        ...
+
+    async def snapshot(self, scope: Scope) -> CatalogSnapshot:
+        """The active products and the categories, with the version they make up (one read)."""
+        ...
+
+    async def known(self, scope: Scope) -> dict[str, str]:
+        """Active product ids and their backend modification time (UTC ISO)."""
+        ...
+
+    async def record_run(self, scope: Scope, run: SyncRun) -> None: ...
+
+    async def receive(self, scope: Scope, delivery_id: str, topic: str, resource_id: str) -> bool:
+        """Record a verified webhook delivery; False if this delivery was recorded before."""
+        ...
+
+    async def claim(self, scope: Scope, limit: int) -> list[InboxItem]:
+        """Take up to `limit` pending deliveries (and ones a crashed processor left claimed
+        long ago), oldest first; concurrent processors never take the same one."""
+        ...
+
+    async def release(self, scope: Scope, item_id: int, error: str, *, give_up: bool) -> None:
+        """A delivery that could not be processed: pending again, or failed for good."""
+        ...
