@@ -366,7 +366,8 @@ webhook_inbox = Table(
     CheckConstraint("status IN ('pending', 'processing', 'done', 'failed')", name="status"),
     CheckConstraint("length(delivery_id) BETWEEN 1 AND 64", name="delivery_id"),
     _site_fk(),
-    UniqueConstraint("tenant_id", "site_id", "delivery_id"),
+    # Per (delivery id, product): see migration 0004.
+    UniqueConstraint("tenant_id", "site_id", "delivery_id", "resource_id"),
     Index(
         "ix_webhook_inbox_pending",
         "tenant_id",

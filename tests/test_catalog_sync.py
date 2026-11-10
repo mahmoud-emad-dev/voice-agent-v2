@@ -422,3 +422,70 @@ async def test_old_sync_runs_and_finished_deliveries_are_pruned_waiting_ones_kep
 
         assert result.sync_records == 2 + 3  # the full and webhook runs, three done deliveries
         assert [i.resource_id for i in await store.claim(A, 10)] == ["10"]
+
+
+async def test_a_product_hidden_by_reconcile_comes_back_when_published_again(
+    postgres: Postgres,
+) -> None:
+    source = Source([product("10"), product("11")])
+    async with catalog_store(postgres) as (store, _):
+        sync = CatalogSync(store, source, A)
+        await sync.full()
+        source.catalog.pop("11")  # left the published listing
+        await sync.reconcile()
+        source.catalog["11"] = product("11", "2026-11-05T08:00:00")  # back, same content
+        await sync.poll()
+        back = await store.snapshot(A)
+    assert [p.external_id for p in back.products] == ["10", "11"]
+
+
+async def test_woocommerce_delivery_ids_dedupe_per_product_and_retries_change_nothing(
+    postgres: Postgres,
+) -> None:
+    # Woo's delivery id is per webhook and second: two products saved in one second share it,
+    # and a retry of one delivery comes with a new id.
+    source = Source([product("10"), product("11")])
+    async with catalog_store(postgres) as (store, _):
+        sync = CatalogSync(store, source, A)
+        await sync.full()
+        source.catalog["10"] = product("10", "2026-11-05T08:00:00", price=90)
+        source.catalog["11"] = product("11", "2026-11-05T08:00:00", price=91)
+
+        both = [await store.receive(A, "s" * 32, "product.updated", pid) for pid in ("10", "11")]
+        first = await sync.process_inbox()
+        await store.receive(A, "r" * 32, "product.updated", "10")  # the store retrying
+        retry = await sync.process_inbox()
+
+        by_id = {p.external_id: p.price for p in (await store.snapshot(A)).products}
+    assert both == [True, True]
+    assert first is not None and first.changed == 2 and first.version == 3  # one per delivery
+    assert retry is not None and retry.changed == 0 and retry.version == 3
+    assert by_id == {"10": 90, "11": 91}
+
+
+async def test_a_failed_refresh_keeps_the_loaded_catalog_and_the_next_round_retries(
+    postgres: Postgres,
+) -> None:
+    source = Source([product("10")])
+    calls: list[int] = []
+
+    async def build(site_id: str, catalog: CatalogService) -> None:
+        calls.append(catalog.catalog.version)  # type: ignore[arg-type]
+        if len(calls) == 2:
+            raise RuntimeError("embedding service down")
+
+    async with catalog_store(postgres) as (store, _):
+        catalogs: dict[str, CatalogService] = {}
+        serving = SiteCatalogs(store, {"woo-a": SITE}, catalogs, {}, build)
+        sync = CatalogSync(store, source, A)
+        await sync.full()
+        await serving.refresh_all()
+        source.catalog["11"] = product("11", "2026-11-06T08:00:00")
+        await sync.poll()
+
+        await serving.refresh_all()  # fails: the version 1 catalog stays
+        kept = len(catalogs["woo-a"].catalog.products)
+        await serving.refresh_all()  # works
+
+    assert kept == 1 and len(catalogs["woo-a"].catalog.products) == 2
+    assert serving.versions["woo-a"] == 2

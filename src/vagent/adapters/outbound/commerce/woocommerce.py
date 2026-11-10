@@ -434,7 +434,10 @@ class WooCatalog:
         rows: list[dict[str, Any]] = []
         page, pages = 1, 1
         while page <= pages:
-            query = {**params, "per_page": str(PAGE_SIZE), "page": str(page)}
+            # By id, oldest first: a product created while the pages are read lands at the
+            # end instead of shifting one already read onto the next page.
+            query = {"orderby": "id", "order": "asc", **params}
+            query |= {"per_page": str(PAGE_SIZE), "page": str(page)}
             response = await self._client.rest(resource, query)
             if response.status_code == 404:
                 return rows

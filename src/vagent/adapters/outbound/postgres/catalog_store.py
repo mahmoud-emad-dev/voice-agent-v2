@@ -101,7 +101,9 @@ class PostgresCatalogStore:
                     catalog_products.c.external_id.in_(list(removed)),
                     catalog_products.c.active,
                 )
-                .values(active=False, synced_at=func.now())
+                # The hash goes too: the same content published again must be written back
+                # as active, not skipped as unchanged.
+                .values(active=False, content_hash="", synced_at=func.now())
                 .returning(catalog_products.c.external_id)
             )
             removed_count = len(gone.all())

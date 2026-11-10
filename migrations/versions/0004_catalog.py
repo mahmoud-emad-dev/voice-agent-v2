@@ -203,12 +203,15 @@ def upgrade() -> None:
         ),
         _site_fk("webhook_inbox"),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_webhook_inbox")),
-        # A delivery is recorded once, however often it arrives.
+        # WooCommerce's delivery id is per webhook and second (wp_hash(webhook id . time)):
+        # several products changed in one second share it, so a delivery is the id with its
+        # product. A retry gets a new id; the content hash makes processing it again harmless.
         sa.UniqueConstraint(
             "tenant_id",
             "site_id",
             "delivery_id",
-            name=op.f("uq_webhook_inbox_tenant_id_site_id_delivery_id"),
+            "resource_id",
+            name=op.f("uq_webhook_inbox_tenant_id_site_id_delivery_id_resource_id"),
         ),
     )
     op.create_index(

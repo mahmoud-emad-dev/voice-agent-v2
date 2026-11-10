@@ -505,7 +505,11 @@ class TurnService:
             return None, None, "none"
         policy = self._page_policy
         rendered = render_page(
-            state, self._catalogs.get(site.site_id), policy.format, policy.max_items
+            state,
+            self._catalogs.get(site.site_id),
+            policy.format,
+            policy.max_items,
+            prices=site.site_id not in self._commerce,  # a synced copy: live terms via tools
         )
         text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
         return text, rendered, source

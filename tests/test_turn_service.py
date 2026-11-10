@@ -77,6 +77,7 @@ def make_service(
     context_window: int = 32768,
     tools: bool = False,
     max_rounds: int = 3,
+    commerce: dict[str, Any] | None = None,
 ) -> TurnService:
     if store is None:
         store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
@@ -95,6 +96,7 @@ def make_service(
         catalogs=CATALOGS,
         policies=load_policies(load_sites()),
         tools=ToolRunner(SHOP_TOOLS, max_rounds=max_rounds),
+        commerce=commerce,
     )
 
 

@@ -415,6 +415,12 @@ class SiteCatalogs:
             except StateUnavailable:
                 # Keep serving the version already loaded; the next round tries again.
                 logger.warning("catalog refresh postponed", site_id=site_id)
+            except Exception as error:
+                # An embedding outage, a row the catalog refuses: the same. One site's failure
+                # must neither stop the refresh loop nor the other sites' refresh.
+                logger.exception(
+                    "catalog refresh failed", site_id=site_id, error=type(error).__name__
+                )
 
     async def run(self, interval_s: float) -> None:
         """Refresh every `interval_s`, or at once when woken."""

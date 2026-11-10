@@ -3,8 +3,10 @@ from pydantic import ValidationError
 
 from tests.test_catalog import service
 from tests.test_turn_service import make_service
+from vagent.adapters.outbound.commerce.fixture import FixtureCommerce
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.page_context import render_page
+from vagent.application.services.catalog import CatalogService
 from vagent.domain.page import PageState
 from vagent.domain.turns import TurnRequest
 from vagent.observability.measurement import TurnRecord
@@ -23,6 +25,24 @@ LISTING = PageState(
     cart_count=2,
     recent=["category smartphones", "sort price_asc"],
 )
+
+
+def test_a_commerce_sites_page_never_states_a_synced_price_or_stock() -> None:
+    # Its catalog is a copy; only the shop's live terms (the tools) may state them.
+    page = render_page(LISTING, service(), "lines_v1", max_items=8, prices=False)
+
+    lines = page.text.splitlines()
+    assert lines[3] == "1. NB-PH-002 Samsung Galaxy S22 Ultra | Phantom Black"  # colours stay
+    assert "SAR" not in page.text and "2902" not in page.text and "stock:" in page.text
+    assert "ask get_product" in page.text
+
+
+def test_prices_are_in_the_catalogs_currency() -> None:
+    catalog = CatalogService(service().catalog.model_copy(update={"currency": "EGP"}))
+
+    page = render_page(LISTING, catalog, "lines_v1", max_items=8)
+
+    assert "2902 EGP" in page.text and "SAR" not in page.text.replace("1 SAR", "")
 
 
 def test_lines_list_products_in_screen_order_with_catalog_facts() -> None:
@@ -65,6 +85,19 @@ def test_formats_trade_detail_for_tokens() -> None:
 def test_page_state_from_the_browser_is_bounded(bad: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         PageState.model_validate(bad)
+
+
+@pytest.mark.anyio
+async def test_on_a_commerce_site_the_prompt_never_carries_the_synced_price() -> None:
+    model, records = FakeTextModel(), list[TurnRecord]()
+    shop = FixtureCommerce(service().catalog)  # its live terms are for the tools to state
+    turns = make_service(model, records, commerce={"demo-electronics": shop})
+
+    await turns.handle(TurnRequest(site_id="demo-electronics", message="التاني بكم؟", page=LISTING))
+
+    sent = model.calls[0][1][-1].content
+    assert "NB-PH-002 Samsung Galaxy S22 Ultra" in sent
+    assert "2902" not in sent and "2799" not in sent
 
 
 @pytest.mark.anyio
