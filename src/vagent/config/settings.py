@@ -293,6 +293,9 @@ class CommerceSettings(_Group):
     reconcile_every_s: int = Field(default=3600, gt=0)
     # A webhook body larger than this is refused unread (a product is a few kilobytes).
     webhook_max_bytes: int = Field(default=262144, gt=0)
+    # After a cart add that got no answer, how long the shop may still apply it: until then
+    # a click only reads the cart, never sends again. Above the store's longest request.
+    effect_settle_s: int = Field(default=90, ge=10, le=600)
 
 
 class Settings(BaseSettings):

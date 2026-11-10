@@ -15,8 +15,10 @@ the storefront gave this browser. That effect is sent at most once per offer:
    in the cart just before, and a digest of which cart), so concurrent clicks send one;
 2. the add is sent once and never retried by us;
 3. no answer (EffectOutcomeUnknown): the cart is read back. The quantity grew by the line:
-   applied. Otherwise the offer stays "unknown" and says so; the visitor's next click reads
-   the cart again before anything is sent again, so a late add is never doubled;
+   applied. Otherwise the offer stays "unknown" and says so. The shop keeps running a
+   request our client gave up on (its own limits allow about a minute), so a later click
+   only reads the cart until SETTLE has passed since the send; after that, a cart still at
+   the quantity read before the send means the add never happened and it may be sent again;
 4. a refusal releases the claim (nothing was added; the visitor may try again).
 A cart token the shop no longer knows is its own outcome (cart_expired), never "not added".
 """
@@ -43,9 +45,11 @@ logger = structlog.stdlib.get_logger("vagent.cart")
 
 MAX_QUANTITY = 5
 MAX_PROPOSALS = 10  # per session; older offers can no longer be confirmed
-# A claim older than this whose process never recorded an outcome (a crash, a restart) is
-# treated as unknown: reconciled from the cart, never sent again blindly.
-PENDING_FOR = timedelta(seconds=30)
+# How long after a send the shop may still apply it: above the store's longest request
+# (WooCommerce on PHP-FPM: max_execution_time 30 s of CPU, the web server's 60 s read
+# timeout). Before it, an unanswered or stale claim is only read from the cart, never sent
+# again. A deployment setting (commerce.effect_settle_s); this is its default.
+SETTLE = timedelta(seconds=90)
 
 
 @dataclass(frozen=True)
@@ -62,10 +66,12 @@ class CartService:
         sessions: SessionStore,
         *,
         ttl: timedelta = timedelta(minutes=15),
+        settle: timedelta = SETTLE,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._sessions = sessions
         self._ttl = ttl
+        self._settle = settle
         self._clock = clock
 
     async def propose(
@@ -171,7 +177,9 @@ class CartService:
             return Confirmation("expired", detail="offer expired or unknown")
         if found.effect == "applied":
             return Confirmation("already_added", found.line)
-        if found.effect == "pending" and found.effect_at and now - found.effect_at < PENDING_FOR:
+        # effect_at is the time of the send (claim); it is never moved by an outcome.
+        settling = found.effect_at is not None and now - found.effect_at < self._settle
+        if found.effect == "pending" and settling:
             return Confirmation("in_progress", found.line)
         ref = _ref(catalog, found.line)
         if ref is None:
@@ -193,7 +201,9 @@ class CartService:
                 return await self._record(key, found, "applied", cart, catalog)
             if seen != found.baseline:
                 return Confirmation("unknown", found.line, detail="cart changed meanwhile")
-            # Not in the cart, long enough after the send: the visitor's click may send it.
+            if settling:  # the shop may still apply the first send: read, never resend
+                return Confirmation("unknown", found.line, detail="not in the cart yet")
+            # Not in the cart, long after the send: it never landed; this click may send it.
         try:
             line = await live_line(commerce, catalog, found.line)
         except CatalogError as refused:
@@ -298,7 +308,7 @@ class CartService:
             found = _find(session, claimed.proposal_id)
             if found is None:
                 return session
-            done = found.model_copy(update={"effect": effect, "effect_at": self._clock()})
+            done = found.model_copy(update={"effect": effect})  # effect_at: the send time
             return _replace(session, done, cart=mirror)
 
         await self._sessions.update(key, record)

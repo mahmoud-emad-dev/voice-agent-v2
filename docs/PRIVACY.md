@@ -46,7 +46,11 @@ What it does not rewrite:
   turn ledger).
 - Turn records carry ids, not raw text, unless visitor-text tracing is on. Tool arguments
   are kept (short filter values such as a category or a price limit); the memory tools'
-  quote, which is the visitor's verbatim words, is never recorded.
+  quote, which is the visitor's verbatim words, is never recorded; nor are the order key and
+  billing email that lookup_order checks an order with. What a visitor types (an order
+  number, key or email) stays in their own message in the session, as any message does,
+  and is deleted with it. A shop cart token is never stored: the session keeps a digest of
+  which cart only.
 - Metric and span attributes are ids, names and numbers; visitor text appears in spans only
   with visitor-text tracing on.
 - Database errors name rows by ids only.

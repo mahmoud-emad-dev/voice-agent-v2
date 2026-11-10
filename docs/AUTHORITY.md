@@ -43,8 +43,14 @@ visitor) and the session id; a session answers only to its own visitor, so a ses
 by someone else is not enough on its own. A page on another origin cannot send the confirm
 from a browser: the JSON request needs a CORS preflight, and only configured shop origins pass
 it. What remains is script running on the shop's own page, which can read both the token and
-the id: it acts as that visitor. The effect is a line in a fake cart, never an order or a
+the id: it acts as that visitor. The effect is a line in the visitor's cart (on a commerce
+site, the shop's own cart named by the storefront's cart token), never an order or a
 payment; offers expire after 15 minutes and each applies once.
+
+A commerce site's widget bootstrap is accepted only from its listed storefront origins. The
+Origin header binds browsers only: a client outside a browser can send any Origin and get a
+visitor token for that site. That token reaches only its own sessions and the effects above;
+if a merchant needs more, a per-site bootstrap key is the next step.
 
 ## What model text never does
 

@@ -7,6 +7,7 @@ gave it: the test reads it first, as the widget does, and sends its token with e
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -14,7 +15,7 @@ from tests.fake_woo import FakeWooStore
 from tests.test_commerce import fake_woo
 from vagent.adapters.outbound.commerce.woocommerce import WooCommerce
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
-from vagent.application.cart import CartService
+from vagent.application.cart import SETTLE, CartService
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.bootstrap import load_catalogs, load_sites
 from vagent.domain.catalog import Catalog
@@ -51,7 +52,8 @@ class World:
         self.shop: WooCommerce = fake_woo(self.store)
         self.catalog = CatalogService(synced(self.store))
         self.sessions = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
-        self.cart = CartService(self.sessions)
+        self.now = datetime(2026, 11, 10, 20, 0, tzinfo=UTC)
+        self.cart = CartService(self.sessions, clock=lambda: self.now)
         self.key: SessionKey
         self.token: str
 
@@ -167,11 +169,41 @@ async def test_a_timeout_before_the_shop_applied_it_is_unknown_until_the_cart_sa
     w.store.fault = "timeout_before_apply"
 
     first = await w.click(offer)
-    second = await w.click(offer, key="click-0002")  # the cart still shows nothing: send now
-    third = await w.click(offer, key="click-0003")
+    soon = await w.click(offer, key="click-0002")  # the shop may still be running it
+    w.now += SETTLE  # long after the send, the cart still shows nothing: it never landed
+    second = await w.click(offer, key="click-0003")
+    third = await w.click(offer, key="click-0004")
 
-    assert (first, second, third) == ("unknown", "added", "already_added")
+    assert (first, soon, second, third) == ("unknown", "unknown", "added", "already_added")
     assert w.adds() == 2 and await w.in_cart(PHONE) == 1  # one send lost, one applied
+
+
+async def test_a_send_the_shop_applies_late_is_never_doubled_by_a_quick_click() -> None:
+    w = await world()
+    offer = await w.offer(PHONE)
+    w.store.fault = "late_apply"
+
+    first = await w.click(offer)  # our client gives up; the store keeps the request
+    w.now += timedelta(seconds=5)
+    quick = await w.click(offer, key="click-0002")  # cart still at baseline: read only
+    w.store.apply_late()
+    w.now += timedelta(seconds=5)
+    later = await w.click(offer, key="click-0003")
+
+    assert (first, quick, later) == ("unknown", "unknown", "added")
+    assert w.adds() == 1 and await w.in_cart(PHONE) == 1
+
+
+async def test_an_unanswered_send_is_only_read_inside_the_settle_window() -> None:
+    w = await world()
+    offer = await w.offer(PHONE)
+    w.store.fault = "late_apply"
+    await w.click(offer)
+    w.now += timedelta(seconds=45)  # past the store's 30 s CPU limit, inside its 60 s timeout
+
+    again = await w.click(offer, key="click-0002")
+
+    assert again == "unknown" and w.adds() == 1
 
 
 async def test_an_expired_or_missing_shop_cart_is_its_own_outcome() -> None:

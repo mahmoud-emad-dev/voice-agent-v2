@@ -45,8 +45,11 @@ Our client to the store keeps no cookies: it serves every shopper of the site.
 5. No answer to the add (timeout, dropped connection, 5xx): `outcome_unknown`, never a
    retry. The cart is read back and compared with the item's quantity read just before the
    add: grown by the line means applied. Otherwise the offer stays `unknown` and the visitor
-   is told so; their next click reads the cart again before anything is sent again. A
-   claim left by a crash is treated the same way after 30 seconds.
+   is told so. The store keeps running a request our client gave up on (PHP-FPM's
+   execution limit counts CPU time, behind the web server's 60 s read timeout), so for a
+   settle window after the send (`commerce.effect_settle_s`, 90 s) a click only reads the
+   cart; after it, a cart still at the earlier quantity means the add never landed and the
+   click may send it. A claim left by a crash waits the same window.
 6. A refusal (out of stock, quantity over stock, not purchasable) releases the offer:
    nothing was added. An unknown token is `cart_expired`: never "not added", never a new cart.
 7. A merchant site lists its storefront origins; the widget bootstrap for that site is

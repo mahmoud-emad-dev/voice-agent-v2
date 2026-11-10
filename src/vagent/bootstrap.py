@@ -6,6 +6,7 @@ Switching the model is a settings change; nothing in the application layer chang
 import time
 import tomllib
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
+from vagent.application.cart import CartService
 from vagent.application.context import ContextBudget
 from vagent.application.memory import MemoryPolicy
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
@@ -398,4 +400,5 @@ def build_turn_service(
         memory=_memory(settings, preferences),
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
         commerce=commerce,
+        cart=CartService(sessions, settle=timedelta(seconds=settings.commerce.effect_settle_s)),
     )

@@ -21,7 +21,9 @@ import httpx2
 
 from vagent.domain.catalog import Catalog, Product, Variant
 
-Fault = Literal["timeout_after_apply", "timeout_before_apply", "server_error"]
+# late_apply: the client gives up, the store keeps the request and applies it when the test
+# says (apply_late), as PHP keeps running a request whose client disconnected.
+Fault = Literal["timeout_after_apply", "timeout_before_apply", "late_apply", "server_error"]
 
 
 @dataclass
@@ -45,6 +47,7 @@ class FakeWooStore:
     orders: dict[int, tuple[str, str, dict[str, Any]]] = field(default_factory=dict)
     fault: Fault | None = None
     requests: list[str] = field(default_factory=list)  # "METHOD /path", in order
+    late: list[tuple[httpx2.Request, str | None]] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         next_variation = 5000
@@ -116,6 +119,9 @@ class FakeWooStore:
         fault, self.fault = self.fault, None
         if fault == "timeout_before_apply":
             raise httpx2.ReadTimeout("timed out", request=request)
+        if fault == "late_apply":
+            self.late.append((request, token))
+            raise httpx2.ReadTimeout("timed out", request=request)
         if token not in self.carts:
             return _error(403, "woocommerce_rest_cart_token_invalid")
         assert token is not None
@@ -157,6 +163,12 @@ class FakeWooStore:
         if fault == "server_error":
             return _error(500, "internal_server_error")
         return self._cart(token, 201)
+
+    def apply_late(self) -> None:
+        """The store finishes the requests its clients gave up on."""
+        for request, token in self.late:
+            self._add(request, token)
+        self.late.clear()
 
     def _order(self, request: httpx2.Request, order_id: int) -> httpx2.Response:
         known = self.orders.get(order_id)
