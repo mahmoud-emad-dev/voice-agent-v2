@@ -29,6 +29,8 @@ CatalogErrorCode = Literal[
     "choose_option",  # the product has variants and the visitor has not chosen one
     "out_of_stock",
     "not_enough_stock",
+    "no_longer_sold",  # the shop does not sell it now (deleted, hidden, not purchasable)
+    "shop_unavailable",  # the shop could not be asked; an action needs its live terms
 ]
 
 
@@ -226,6 +228,11 @@ class CatalogService:
             and not (q.in_stock and v.stock_status == "outofstock")
         ]
         return sorted(offers, key=lambda v: v.price)
+
+    def matches(self, p: Product, q: ProductQuery) -> bool:
+        """Whether a product (possibly on newer terms than the catalog's) meets the query's
+        hard constraints; `q` as resolved by `search`."""
+        return self._matches(p, q)
 
     def _matches(self, p: Product, q: ProductQuery) -> bool:
         if q.category and not self.in_category(p, q.category):

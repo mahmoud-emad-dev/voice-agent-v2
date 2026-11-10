@@ -152,7 +152,10 @@ async def test_live_offers_are_the_shops_current_terms(world: World) -> None:
     wrong_parent = ItemRef(product=refs[i.simple].product, variation=refs[i.variant].variation)
 
     offers = await world.port.live_offers(
-        [refs[i.simple], refs[i.variant], refs[i.variant_out_of_stock], unknown, wrong_parent]
+        [
+            *(refs[i.simple], refs[i.variant], refs[i.variant_out_of_stock], refs[i.variable]),
+            *(unknown, wrong_parent),
+        ]
     )
 
     assert offers[refs[i.simple]].price == i.simple_price
@@ -161,6 +164,8 @@ async def test_live_offers_are_the_shops_current_terms(world: World) -> None:
     assert not offers[refs[i.variant_out_of_stock]].available
     assert unknown not in offers  # not sold: absent, not an error
     assert wrong_parent not in offers  # a variation is only ever its own product's
+    # A product with variations is not sold as itself: no one price or stock for all options.
+    assert refs[i.variable] not in offers
 
 
 async def test_a_confirmed_line_lands_in_the_shoppers_cart(world: World) -> None:

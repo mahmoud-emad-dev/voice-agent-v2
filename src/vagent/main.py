@@ -32,6 +32,7 @@ from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCat
 from vagent.application.identity import VisitorTokens
 from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.bootstrap import (
+    build_commerce,
     build_model,
     build_retrieval,
     build_turn_service,
@@ -119,6 +120,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             if syncs:
                 refresher = asyncio.create_task(site_catalogs.run(settings.commerce.refresh_s))
         app.state.inbox = inbox
+        commerce = build_commerce(sites, settings.commerce)
         loaded.append("retrieval")
         exporter = app.state.trace_exporter = _trace_exporter(settings)
         app.state.turn_service = build_turn_service(
@@ -132,6 +134,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             catalogs=catalogs,
             policies=policies,
             retrieval=retrieval,
+            commerce=commerce,
         )
         loaded.append("turns")
         logger.info("startup complete", version=__version__, **text_model.info.model_dump())
@@ -145,6 +148,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             await inbox.aclose()
             for source in sources:
                 await source.aclose()
+            for backend in commerce.values():
+                await backend.aclose()
             await app.state.turn_service.aclose()
             await retrieval.aclose()
             if exporter:

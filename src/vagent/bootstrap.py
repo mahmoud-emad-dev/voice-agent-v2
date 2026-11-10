@@ -351,6 +351,7 @@ def build_turn_service(
     catalogs: Mapping[str, CatalogService] | None = None,
     policies: Mapping[str, PolicyBook] | None = None,
     retrieval: Retrieval | None = None,
+    commerce: Mapping[str, CommercePort] | None = None,
 ) -> TurnService:
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
     app passes the PostgreSQL store when a database is configured);
@@ -396,4 +397,5 @@ def build_turn_service(
         tools=ToolRunner(_tools(settings), max_rounds=settings.tools.max_rounds),
         memory=_memory(settings, preferences),
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
+        commerce=commerce,
     )

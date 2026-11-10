@@ -5,6 +5,11 @@ The model may only ask for a proposal (`propose`): an exact line resolved from t
 widget, which calls `confirm` with the proposal id and a fresh idempotency key. Confirm
 revalidates the line against the catalog and applies it at most once, whatever the number
 of clicks, retries or keys. Model text ("ok, add it") is never a confirmation.
+
+On a commerce site the line is also checked with the shop's live offer, at proposal and
+again at confirmation (application/live.py): the shop's price is the one offered, an item it
+no longer sells or has too few of is refused, and if the shop cannot be asked no proposal is
+made and no confirmation goes through.
 """
 
 import re
@@ -15,10 +20,12 @@ from datetime import UTC, datetime, timedelta
 
 import structlog
 
-from vagent.application.ports import SessionStore
+from vagent.application.live import ref_for, same_price
+from vagent.application.ports import CommercePort, SessionStore
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.domain.cart import Cart, CartLine, CartProposal, ConfirmStatus
 from vagent.domain.catalog import Product
+from vagent.domain.commerce import CommerceError
 from vagent.domain.sessions import Session, SessionKey
 
 logger = structlog.stdlib.get_logger("vagent.cart")
@@ -54,10 +61,13 @@ class CartService:
         product_id: str,
         quantity: int,
         variant: str | None,
+        commerce: CommercePort | None = None,
     ) -> CartProposal:
         """An exact, available line for the product; raises CatalogError if there is none."""
         options = options_in(catalog.get(product_id), variant or "", catalog)
         line = resolve_line(catalog, product_id, quantity, options)
+        if commerce is not None:
+            line = await live_line(commerce, catalog, line)
         proposal = CartProposal(
             proposal_id=secrets.token_urlsafe(12), line=line, created_at=self._clock()
         )
@@ -70,10 +80,19 @@ class CartService:
         return proposal
 
     async def confirm(
-        self, catalog: CatalogService, session: SessionKey, proposal_id: str, key: str
+        self,
+        catalog: CatalogService,
+        session: SessionKey,
+        proposal_id: str,
+        key: str,
+        commerce: CommercePort | None = None,
     ) -> Confirmation:
         """Apply a proposal the visitor confirmed. Raises UnknownSession."""
         outcome: list[Confirmation] = []
+        # The shop is asked before the session is locked (no lock held across a request).
+        live: CartLine | CatalogError | None = None
+        if commerce is not None:
+            live = await self._live_terms(catalog, commerce, session, proposal_id)
 
         def apply(session: Session) -> Session:
             # Runs atomically in the store (in PostgreSQL under the session row's lock): check
@@ -92,6 +111,11 @@ class CartService:
             except CatalogError as gone:
                 outcome.append(Confirmation("changed", detail=gone.code))
                 return session
+            if isinstance(live, CatalogError):
+                outcome.append(Confirmation("changed", detail=live.code))
+                return session
+            if live is not None:
+                current = live
             if current != found.line:
                 outcome.append(Confirmation("changed", current, detail="price changed"))
                 return session
@@ -111,6 +135,45 @@ class CartService:
             detail=result.detail or None,
         )
         return result
+
+    async def _live_terms(
+        self, catalog: CatalogService, commerce: CommercePort, key: SessionKey, proposal_id: str
+    ) -> CartLine | CatalogError | None:
+        session = await self._sessions.get(key.scope, key.session_id)
+        proposals = session.proposals if session else ()
+        found = next((p for p in proposals if p.proposal_id == proposal_id), None)
+        if found is None or found.confirmed_with is not None:
+            return None  # expired, unknown or already added: decided under the lock
+        try:
+            return await live_line(commerce, catalog, found.line)
+        except CatalogError as refused:
+            return refused
+
+
+async def live_line(commerce: CommercePort, catalog: CatalogService, line: CartLine) -> CartLine:
+    """The line on the shop's live terms; raises CatalogError when the shop would not sell
+    it as is, or cannot be asked."""
+    product = catalog.get(line.product_id)
+    variant = next((v for v in product.variants if v.sku == line.sku), None)
+    ref = ref_for(product, variant)
+    if ref is None:
+        raise CatalogError("no_longer_sold", "this item is not in the shop's catalog")
+    try:
+        offers = await commerce.live_offers([ref])
+    except CommerceError as error:
+        raise CatalogError(
+            "shop_unavailable", "the shop could not be asked just now; try again shortly"
+        ) from error
+    offer = offers.get(ref)
+    if offer is None or not offer.purchasable:
+        raise CatalogError("no_longer_sold", "the shop no longer sells this item")
+    if offer.stock_status == "outofstock":
+        raise CatalogError("out_of_stock", "this product or option is out of stock")
+    if offer.max_quantity is not None and line.quantity > offer.max_quantity:
+        raise CatalogError("not_enough_stock", f"only {offer.max_quantity} left")
+    if same_price(offer.price, line.unit_price):
+        return line  # unchanged (a float read again from minor units is not compared raw)
+    return line.model_copy(update={"unit_price": offer.price})
 
 
 def options_in(product: Product, text: str, catalog: CatalogService) -> dict[str, str]:

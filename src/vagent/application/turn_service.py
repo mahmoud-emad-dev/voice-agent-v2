@@ -41,6 +41,7 @@ from vagent.application.page_context import (
     render_page,
 )
 from vagent.application.ports import (
+    CommercePort,
     LeaseLost,
     ModelError,
     ModelResponse,
@@ -172,6 +173,7 @@ class TurnService:
         cart: CartService | None = None,
         retrieval: Mapping[str, SiteRetrieval] | None = None,
         memory: tuple[PreferenceStore, MemoryPolicy] | None = None,
+        commerce: Mapping[str, CommercePort] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -190,6 +192,8 @@ class TurnService:
         self._policies = policies or {}
         self._retrieval = retrieval if retrieval is not None else {}
         self._page_policy = page_policy
+        # Commerce sites' backends: live terms for tools, the cart effect on confirm.
+        self._commerce = commerce or {}
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
         self._tools = tools if profile.tools else None
@@ -280,7 +284,13 @@ class TurnService:
         session = await self._scoped(request.site_id, request.visitor_id, request.session_id)
         if catalog is None:
             raise UnknownSession(request.session_id)
-        done = await self._cart.confirm(catalog, session.key, proposal_id, request.idempotency_key)
+        done = await self._cart.confirm(
+            catalog,
+            session.key,
+            proposal_id,
+            request.idempotency_key,
+            self._commerce.get(request.site_id),
+        )
         line = done.line
         self._record_effects(
             CartEffectRecord(
@@ -445,6 +455,7 @@ class TurnService:
             cart=self._cart,
             retrieval=self._retrieval.get(site.site_id),
             memory=self._visitor_memory(session, request),
+            commerce=self._commerce.get(site.site_id),
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None

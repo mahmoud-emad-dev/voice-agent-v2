@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from vagent.application.cart import CartService
 from vagent.application.memory import VisitorMemory
-from vagent.application.ports import ToolDeclaration
+from vagent.application.ports import CommercePort, ToolDeclaration
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
@@ -57,6 +57,8 @@ class ToolContext:
     # Ranks free-text requests (products, policy questions); None: catalog word matching.
     retrieval: SiteRetrieval | None = None
     memory: VisitorMemory | None = None
+    # The site's shop backend (commerce sites): prices and stock are checked with it.
+    commerce: CommercePort | None = None
 
     def has(self, data: SiteData) -> bool:
         present = {

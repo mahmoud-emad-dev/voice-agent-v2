@@ -13,6 +13,11 @@ that set, and every price and stock level in the result is read from the catalog
 again, never from the index. The evidence pack and the retrieval trace go to the turn
 record, not to the model.
 
+On a commerce site the catalog is a synchronized copy: every product a tool returns is
+re-priced from the shop's live offers first (application/live.py); what the shop no longer
+sells is dropped, and the hard constraints are applied again to the live terms. When the
+shop cannot be asked the result says the terms are unverified.
+
 Hard constraints (category, brand, storage, price bounds) are filters over every product
 returned and over the page listing, never a ranking signal. One the model left out of its
 arguments is still applied when the visitor's own words state it unambiguously (the rule
@@ -26,6 +31,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.application import live
 from vagent.application.cart import MAX_QUANTITY
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import ProductFilters, extract_filters
@@ -113,6 +119,8 @@ class SearchProductsResult(BaseModel):
     total: int
     products: list[ProductBrief]  # the first `limit`, in this order
     note: str | None = None
+    # Commerce sites: false when the shop could not confirm prices and stock just now.
+    terms_verified: bool | None = None
 
 
 async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
@@ -137,6 +145,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         return await _retrieve_products(request, ctx)
     outcome = catalog.search(request)
     q = outcome.query
+    products, total, verified = await _live(ctx, outcome.products, outcome.total, q)
     applied = {
         k: v
         for k, v in {
@@ -156,19 +165,20 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
     note = None
     if outcome.relaxed:
         note = "no product matched every word of the query; these match all but one"
-    elif not outcome.total:
+    elif not total:
         note = "nothing matches: say so; do not suggest products that were not returned"
     found = ProductsFound(
         search=SearchFilters.model_validate(applied),
-        product_ids=[p.id for p in outcome.products],
-        total=outcome.total,
+        product_ids=[p.id for p in products],
+        total=total,
     )
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
-            total=outcome.total,
-            products=[_brief(p, catalog, q) for p in outcome.products],
-            note=note,
+            total=total,
+            products=[_brief(p, catalog, q) for p in products],
+            note=_with_unverified(note, verified),
+            terms_verified=verified,
         ),
         (found,),
     )
@@ -193,7 +203,8 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     result = await ctx.retrieval.products.retrieve(
         request.query, filters, within=[p.id for p in valid.products], limit=request.limit
     )
-    products = [catalog.get(h.id) for h in result.hits]  # live price and stock
+    products = [catalog.get(h.id) for h in result.hits]  # the catalog's price and stock
+    products, _, verified = await _live(ctx, products, len(products), q)
     applied: dict[str, str | float | bool] = {"query": request.query}
     for key, value in (
         ("category", q.category),
@@ -222,7 +233,8 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied=applied,
             total=len(products),
             products=[_brief(p, catalog, q) for p in products],
-            note=note,
+            note=_with_unverified(note, verified),
+            terms_verified=verified,
         ),
         (found,),
         trace=_retrieval_trace(result),
@@ -230,6 +242,26 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
 
 
 _ALL = 10_000  # "every allowed product" for the filter stage
+
+
+async def _live(
+    ctx: ToolContext, products: list[Product], total: int, q: ProductQuery
+) -> tuple[list[Product], int, bool | None]:
+    """The products on the shop's live terms, still meeting the query's hard constraints;
+    the total less those that no longer do. Unchanged on a site without a shop backend."""
+    if ctx.commerce is None:
+        return products, total, None
+    checked = await live.check(ctx.commerce, products)
+    if not checked.verified:
+        return products, total, False
+    kept = [p for p in checked.products if _catalog(ctx).matches(p, q)]
+    return kept, max(total - (len(products) - len(kept)), len(kept)), True
+
+
+def _with_unverified(note: str | None, verified: bool | None) -> str | None:
+    if verified is not False:
+        return note
+    return f"{note}; {live.UNVERIFIED_NOTE}" if note else live.UNVERIFIED_NOTE
 
 
 def _retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
@@ -366,11 +398,19 @@ class ProductDetails(BaseModel):
     warranty_months: int
     rating: float
     rating_count: int
+    terms_verified: bool | None = None  # commerce sites: see SearchProductsResult
+    note: str | None = None
 
 
 async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
     catalog = _catalog(ctx)
     p = catalog.get(args.product_id)
+    verified = None
+    if ctx.commerce is not None:
+        checked = await live.check(ctx.commerce, [p])
+        if checked.gone:
+            raise CatalogError("no_longer_sold", "the shop no longer sells this product")
+        p, verified = checked.products[0], checked.verified
     return ToolOutput(
         ProductDetails(
             id=p.id,
@@ -394,6 +434,8 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             warranty_months=p.warranty_months,
             rating=p.rating,
             rating_count=p.rating_count,
+            terms_verified=verified,
+            note=_with_unverified(None, verified),
         ),
         (ProductViewed(product_id=p.id),),
     )
@@ -540,7 +582,7 @@ class ProposalResult(BaseModel):
 async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
     assert ctx.cart is not None  # the runner checks `requires`
     proposal = await ctx.cart.propose(
-        _catalog(ctx), ctx.session.key, args.product_id, args.quantity, args.variant
+        _catalog(ctx), ctx.session.key, args.product_id, args.quantity, args.variant, ctx.commerce
     )
     line = proposal.line
     return ToolOutput(

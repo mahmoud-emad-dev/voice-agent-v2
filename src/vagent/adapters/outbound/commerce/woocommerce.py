@@ -276,6 +276,10 @@ class WooCommerce:
                 if str(found_item.get("parent")) != ref.product:
                     continue  # a variation of another product: not this item
                 self._parents[ref.variation] = ref.product
+            elif found_item.get("type") == "variable":
+                # The parent alone is not sold: Woo gives it the lowest variation's price and
+                # is_purchasable, which would read as one price and stock for every option.
+                continue
             offers[ref] = _offer(ref, found_item)
         return offers
 
