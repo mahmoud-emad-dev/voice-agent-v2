@@ -172,10 +172,17 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.webhook_secrets = {}
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
-    if settings.http.cors_origins:
+    # A merchant site's storefront calls the API from its own origin. CORS only lets its
+    # browser read the answers; the boundary is the bootstrap's origin check (widget.py).
+    merchants = [
+        origin
+        for site in load_sites(extra=settings.sites.extra_file).values()
+        for origin in site.allowed_origins
+    ]
+    if origins := list(dict.fromkeys([*settings.http.cors_origins, *merchants])):
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=settings.http.cors_origins,
+            allow_origins=origins,
             allow_methods=["GET", "POST", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
             expose_headers=["X-Request-ID"],

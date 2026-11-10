@@ -6,17 +6,28 @@ widget, which calls `confirm` with the proposal id and a fresh idempotency key. 
 revalidates the line against the catalog and applies it at most once, whatever the number
 of clicks, retries or keys. Model text ("ok, add it") is never a confirmation.
 
-On a commerce site the line is also checked with the shop's live offer, at proposal and
-again at confirmation (application/live.py): the shop's price is the one offered, an item it
-no longer sells or has too few of is refused, and if the shop cannot be asked no proposal is
-made and no confirmation goes through.
+On a commerce site the shop owns the cart (docs/adr/0009-shop-cart.md). The line is checked
+with the shop's live offer at proposal and again at confirmation (application/live.py), and
+the confirmed line is added to the shopper's own cart in the shop, named by the cart token
+the storefront gave this browser. That effect is sent at most once per offer:
+
+1. the offer is claimed under the session lock (effect "pending", with the item's quantity
+   in the cart just before, and a digest of which cart), so concurrent clicks send one;
+2. the add is sent once and never retried by us;
+3. no answer (EffectOutcomeUnknown): the cart is read back. The quantity grew by the line:
+   applied. Otherwise the offer stays "unknown" and says so; the visitor's next click reads
+   the cart again before anything is sent again, so a late add is never doubled;
+4. a refusal releases the claim (nothing was added; the visitor may try again).
+A cart token the shop no longer knows is its own outcome (cart_expired), never "not added".
 """
 
+import hashlib
 import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 import structlog
 
@@ -24,14 +35,17 @@ from vagent.application.live import ref_for, same_price
 from vagent.application.ports import CommercePort, SessionStore
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.domain.cart import Cart, CartLine, CartProposal, ConfirmStatus
-from vagent.domain.catalog import Product
-from vagent.domain.commerce import CommerceError
+from vagent.domain.catalog import Product, Variant
+from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown, ItemRef, ProviderCart
 from vagent.domain.sessions import Session, SessionKey
 
 logger = structlog.stdlib.get_logger("vagent.cart")
 
 MAX_QUANTITY = 5
 MAX_PROPOSALS = 10  # per session; older offers can no longer be confirmed
+# A claim older than this whose process never recorded an outcome (a crash, a restart) is
+# treated as unknown: reconciled from the cart, never sent again blindly.
+PENDING_FOR = timedelta(seconds=30)
 
 
 @dataclass(frozen=True)
@@ -86,18 +100,34 @@ class CartService:
         proposal_id: str,
         key: str,
         commerce: CommercePort | None = None,
+        shop_cart: str | None = None,
     ) -> Confirmation:
         """Apply a proposal the visitor confirmed. Raises UnknownSession."""
-        outcome: list[Confirmation] = []
-        # The shop is asked before the session is locked (no lock held across a request).
-        live: CartLine | CatalogError | None = None
         if commerce is not None:
-            live = await self._live_terms(catalog, commerce, session, proposal_id)
+            result = await self._confirm_in_shop(
+                catalog, commerce, session, proposal_id, key, shop_cart
+            )
+        else:
+            result = await self._confirm_here(catalog, session, proposal_id, key)
+        logger.info(
+            "cart confirmation",
+            status=result.status,
+            proposal_id=proposal_id,
+            idempotency_key=key,
+            detail=result.detail or None,
+        )
+        return result
+
+    async def _confirm_here(
+        self, catalog: CatalogService, session: SessionKey, proposal_id: str, key: str
+    ) -> Confirmation:
+        """A site without a shop backend: the cart lives in the session."""
+        outcome: list[Confirmation] = []
 
         def apply(session: Session) -> Session:
             # Runs atomically in the store (in PostgreSQL under the session row's lock): check
             # and write cannot interleave with a second confirmation, so the line is added once.
-            found = next((p for p in session.proposals if p.proposal_id == proposal_id), None)
+            found = _find(session, proposal_id)
             if found is None or self._clock() - found.created_at > self._ttl:
                 outcome.append(Confirmation("expired", detail="offer expired or unknown"))
                 return session
@@ -111,43 +141,229 @@ class CartService:
             except CatalogError as gone:
                 outcome.append(Confirmation("changed", detail=gone.code))
                 return session
-            if isinstance(live, CatalogError):
-                outcome.append(Confirmation("changed", detail=live.code))
-                return session
-            if live is not None:
-                current = live
             if current != found.line:
                 outcome.append(Confirmation("changed", current, detail="price changed"))
                 return session
             cart = _with(session.cart, found.line)
             confirmed = found.model_copy(update={"confirmed_with": key})
-            proposals = tuple(confirmed if p is found else p for p in session.proposals)
             outcome.append(Confirmation("added", found.line, cart))
-            return session.model_copy(update={"cart": cart, "proposals": proposals})
+            return _replace(session, confirmed, cart=cart)
 
         await self._sessions.update(session, apply)
-        result = outcome[0]
-        logger.info(
-            "cart confirmation",
-            status=result.status,
-            proposal_id=proposal_id,
-            idempotency_key=key,
-            detail=result.detail or None,
-        )
-        return result
+        return outcome[0]
 
-    async def _live_terms(
-        self, catalog: CatalogService, commerce: CommercePort, key: SessionKey, proposal_id: str
-    ) -> CartLine | CatalogError | None:
+    async def _confirm_in_shop(
+        self,
+        catalog: CatalogService,
+        commerce: CommercePort,
+        key: SessionKey,
+        proposal_id: str,
+        idempotency_key: str,
+        handle: str | None,
+    ) -> Confirmation:
+        """A commerce site: add the line to the shopper's cart in the shop, at most once."""
+        if handle is None:
+            return Confirmation("cart_expired", detail="no shop cart was sent")
         session = await self._sessions.get(key.scope, key.session_id)
-        proposals = session.proposals if session else ()
-        found = next((p for p in proposals if p.proposal_id == proposal_id), None)
-        if found is None or found.confirmed_with is not None:
-            return None  # expired, unknown or already added: decided under the lock
+        found = _find(session, proposal_id) if session else None
+        now = self._clock()
+        if found is None or (found.effect is None and now - found.created_at > self._ttl):
+            return Confirmation("expired", detail="offer expired or unknown")
+        if found.effect == "applied":
+            return Confirmation("already_added", found.line)
+        if found.effect == "pending" and found.effect_at and now - found.effect_at < PENDING_FOR:
+            return Confirmation("in_progress", found.line)
+        ref = _ref(catalog, found.line)
+        if ref is None:
+            return Confirmation("changed", detail="no_longer_sold")
         try:
-            return await live_line(commerce, catalog, found.line)
+            cart = await commerce.read_cart(handle)
+        except CommerceError as error:
+            return Confirmation("refused", found.line, detail=error.kind)
+        if not cart.continued:
+            return Confirmation("cart_expired", detail="the shop no longer knows this cart")
+        cart_ref = _digest(cart.cart_id)  # handles are re-issued; the cart's id is stable
+        if found.effect is not None and found.cart_ref != cart_ref:
+            # Sent to another cart than this browser's: only that cart could tell.
+            return Confirmation("unknown", found.line, detail="sent to another cart")
+        if found.effect is not None:  # unknown (or a stale claim): reconcile before anything
+            assert found.baseline is not None
+            seen = cart.quantity_of(ref)
+            if seen >= found.baseline + found.line.quantity:
+                return await self._record(key, found, "applied", cart, catalog)
+            if seen != found.baseline:
+                return Confirmation("unknown", found.line, detail="cart changed meanwhile")
+            # Not in the cart, long enough after the send: the visitor's click may send it.
+        try:
+            line = await live_line(commerce, catalog, found.line)
         except CatalogError as refused:
-            return refused
+            await self._release(key, found)
+            return Confirmation("changed", detail=refused.code)
+        if line != found.line:
+            await self._release(key, found)
+            return Confirmation("changed", line, detail="price changed")
+        claimed = await self._claim(key, found, idempotency_key, cart.quantity_of(ref), cart_ref)
+        if claimed is not None:
+            return claimed
+        try:
+            after = await commerce.add_to_cart(handle, ref, line.quantity)
+        except CommerceError as error:
+            await self._release(key, found)
+            if error.detail == "cart_expired":
+                return Confirmation("cart_expired", detail="the shop no longer knows this cart")
+            return Confirmation("refused", line, detail=error.kind)
+        except EffectOutcomeUnknown:
+            return await self._reconcile(catalog, commerce, key, found, handle, ref)
+        return await self._record(key, found, "applied", after, catalog)
+
+    async def _claim(
+        self, key: SessionKey, seen: CartProposal, idem: str, baseline: int, cart_ref: str
+    ) -> Confirmation | None:
+        """Mark the offer as being applied, if it is still as it was read; else the outcome."""
+        lost: list[Confirmation] = []
+
+        def claim(session: Session) -> Session:
+            found = _find(session, seen.proposal_id)
+            if found is None or (found.effect, found.effect_at) != (seen.effect, seen.effect_at):
+                lost.append(Confirmation("in_progress", seen.line))  # another click won
+                return session
+            pending = found.model_copy(
+                update={
+                    "confirmed_with": idem,
+                    "effect": "pending",
+                    "effect_at": self._clock(),
+                    "baseline": baseline,
+                    "cart_ref": cart_ref,
+                }
+            )
+            return _replace(session, pending)
+
+        await self._sessions.update(key, claim)
+        return lost[0] if lost else None
+
+    async def _release(self, key: SessionKey, seen: CartProposal) -> None:
+        """Nothing was added: the offer can be confirmed again."""
+
+        def release(session: Session) -> Session:
+            found = _find(session, seen.proposal_id)
+            if found is None or found.effect == "applied":
+                return session
+            free = found.model_copy(
+                update={"confirmed_with": None, "effect": None, "effect_at": None}
+            )
+            return _replace(session, free)
+
+        await self._sessions.update(key, release)
+
+    async def _reconcile(
+        self,
+        catalog: CatalogService,
+        commerce: CommercePort,
+        key: SessionKey,
+        seen: CartProposal,
+        handle: str,
+        ref: ItemRef,
+    ) -> Confirmation:
+        """The add was sent and no answer came: the cart says what happened, never a retry."""
+        session = await self._sessions.get(key.scope, key.session_id)
+        claimed = _find(session, seen.proposal_id) if session else None
+        assert claimed is not None and claimed.baseline is not None
+        try:
+            cart = await commerce.read_cart(handle)
+        except CommerceError:
+            cart = None
+        grown = (
+            cart is not None
+            and cart.continued
+            and (cart.quantity_of(ref) >= claimed.baseline + claimed.line.quantity)
+        )
+        if grown:
+            assert cart is not None
+            return await self._record(key, claimed, "applied", cart, catalog)
+        await self._record(key, claimed, "unknown", None, catalog)
+        detail = "not in the cart yet" if cart is not None else "the cart could not be read"
+        return Confirmation("unknown", claimed.line, detail=detail)
+
+    async def _record(
+        self,
+        key: SessionKey,
+        claimed: CartProposal,
+        effect: Literal["applied", "unknown"],
+        cart: ProviderCart | None,
+        catalog: CatalogService,
+    ) -> Confirmation:
+        mirror = mirror_cart(cart, catalog) if cart is not None else None
+
+        def record(session: Session) -> Session:
+            found = _find(session, claimed.proposal_id)
+            if found is None:
+                return session
+            done = found.model_copy(update={"effect": effect, "effect_at": self._clock()})
+            return _replace(session, done, cart=mirror)
+
+        await self._sessions.update(key, record)
+        if effect == "applied":
+            return Confirmation("added", claimed.line, mirror)
+        return Confirmation("unknown", claimed.line)
+
+
+def _find(session: Session, proposal_id: str) -> CartProposal | None:
+    return next((p for p in session.proposals if p.proposal_id == proposal_id), None)
+
+
+def _replace(session: Session, proposal: CartProposal, *, cart: Cart | None = None) -> Session:
+    proposals = tuple(
+        proposal if p.proposal_id == proposal.proposal_id else p for p in session.proposals
+    )
+    update: dict[str, object] = {"proposals": proposals}
+    if cart is not None:
+        update["cart"] = cart
+    return session.model_copy(update=update)
+
+
+def _digest(cart_id: str) -> str:
+    """Which cart, without keeping anything that names it to the shop."""
+    return hashlib.sha256(cart_id.encode()).hexdigest()[:16]
+
+
+def _ref(catalog: CatalogService, line: CartLine) -> ItemRef | None:
+    product = catalog.find(line.product_id)
+    if product is None:
+        return None
+    variant = next((v for v in product.variants if v.sku == line.sku), None)
+    return ref_for(product, variant)
+
+
+def mirror_cart(cart: ProviderCart, catalog: CatalogService) -> Cart:
+    """The shop cart as the session's copy (what the widget and get_cart show)."""
+    names: dict[ItemRef, tuple[Product, Variant | None]] = {}
+    for product in catalog.catalog.products:
+        for variant in product.variants:
+            if (ref := ref_for(product, variant)) is not None:
+                names[ref] = (product, variant)
+        if not product.variants and (ref := ref_for(product, None)) is not None:
+            names[ref] = (product, None)
+    lines = []
+    for item in cart.lines:
+        options: dict[str, str] = {}
+        known = names.get(item.ref)
+        if known is None:  # in the cart but not in our catalog: as the shop names it
+            product_id, sku, name = f"WC-{item.ref.product}", item.sku, item.name
+        else:
+            product_id, name, sku = known[0].id, known[0].name.en, known[0].id
+            if known[1] is not None:
+                sku, options = known[1].sku, known[1].options
+        lines.append(
+            CartLine(
+                product_id=product_id,
+                sku=sku or product_id,
+                name=name,
+                options=options,
+                quantity=max(item.quantity, 1),
+                unit_price=item.unit_price,
+            )
+        )
+    return Cart(lines=tuple(lines))
 
 
 async def live_line(commerce: CommercePort, catalog: CatalogService, line: CartLine) -> CartLine:

@@ -100,9 +100,10 @@ from vagent.observability.measurement import (
 logger = structlog.stdlib.get_logger("vagent.turns")
 
 
-# Tool arguments that are the visitor's verbatim words (the memory tools' quote): checked
-# during the turn, never written to records or spans.
-_NOT_RECORDED = frozenset({"quote"})
+# Tool arguments that are the visitor's verbatim words (the memory tools' quote) or a proof
+# of who they are (an order's key and billing email): used during the turn, never written to
+# records or spans.
+_NOT_RECORDED = frozenset({"quote", "order_key", "email"})
 
 
 def _recorded(args: dict[str, object] | None) -> dict[str, object] | None:
@@ -290,6 +291,7 @@ class TurnService:
             proposal_id,
             request.idempotency_key,
             self._commerce.get(request.site_id),
+            request.shop_cart,
         )
         line = done.line
         self._record_effects(
@@ -456,6 +458,7 @@ class TurnService:
             retrieval=self._retrieval.get(site.site_id),
             memory=self._visitor_memory(session, request),
             commerce=self._commerce.get(site.site_id),
+            shop_cart=request.shop_cart,
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None

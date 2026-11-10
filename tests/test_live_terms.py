@@ -27,7 +27,7 @@ from vagent.application.tools.shop import (
 from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import load_catalogs, load_sites
 from vagent.domain.catalog import Catalog
-from vagent.domain.commerce import CommerceError, ItemRef, LiveOffer
+from vagent.domain.commerce import CommerceError, ItemRef, LiveOffer, ProviderCart
 from vagent.domain.sessions import Scope, Session
 
 pytestmark = pytest.mark.anyio
@@ -74,6 +74,9 @@ class Down:
     """A shop that does not answer."""
 
     async def live_offers(self, refs: Sequence[ItemRef]) -> dict[ItemRef, LiveOffer]:
+        raise CommerceError("unavailable", "timeout")
+
+    async def read_cart(self, handle: str | None) -> ProviderCart:
         raise CommerceError("unavailable", "timeout")
 
 
@@ -198,12 +201,15 @@ async def test_a_confirmation_checks_the_shop_again() -> None:
     first = await cart.propose(catalog, ctx.session.key, "NB-PH-001", 1, "256", shop)
     second = await cart.propose(catalog, ctx.session.key, "NB-PH-007", 1, None, shop)
 
+    token = (await shop.read_cart(None)).handle  # the storefront's cart in this browser
+    key = ctx.session.key
+
     shop.catalog = changed(SHOP, "NB-PH-001-LAVENDER-256", price=4111)
-    repriced = await cart.confirm(catalog, ctx.session.key, first.proposal_id, "click-01", shop)
-    down = await cart.confirm(catalog, ctx.session.key, second.proposal_id, "click-02", Down())  # type: ignore[arg-type]
-    added = await cart.confirm(catalog, ctx.session.key, second.proposal_id, "click-03", shop)
+    repriced = await cart.confirm(catalog, key, first.proposal_id, "click-01", shop, token)
+    down = await cart.confirm(catalog, key, second.proposal_id, "click-02", Down(), token)  # type: ignore[arg-type]
+    added = await cart.confirm(catalog, key, second.proposal_id, "click-03", shop, token)
 
     assert repriced.status == "changed" and repriced.line is not None
     assert repriced.line.unit_price == 4111
-    assert (down.status, down.detail) == ("changed", "shop_unavailable")
+    assert (down.status, down.detail) == ("refused", "unavailable")
     assert added.status == "added"

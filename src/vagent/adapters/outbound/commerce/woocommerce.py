@@ -26,12 +26,14 @@ import base64
 import hashlib
 import hmac
 import html
+import json
 import random
 import re
 import secrets
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -94,6 +96,9 @@ class WooClient:
         self._signing_base = f"{scheme}://{home.netloc}{home.path.rstrip('/')}"
         self._http = httpx2.AsyncClient(
             base_url=connection.base_url.rstrip("/"),
+            # One client serves every shopper of the site: it must never carry one shopper's
+            # store cookies (cart hash, session) into another's request.
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
             timeout=connection.timeout_s,
             transport=transport,
             headers=headers,
@@ -290,11 +295,21 @@ class WooCommerce:
             response = await self._client.store("GET", "/cart")
         if response.status_code != 200:
             raise _store_error(response)
-        return await self._cart(response, handle)
+        cart = await self._cart(response, handle)
+        # Woo answers an unknown token with a new cart (and a token naming it).
+        continued = handle is None or cart.cart_id == _cart_id(handle)
+        return cart if continued else cart.model_copy(update={"continued": False})
 
     async def add_to_cart(self, handle: str, ref: ItemRef, quantity: int) -> ProviderCart:
         body = {"id": int(ref.variation or ref.product), "quantity": quantity}
         response = await self._client.store_effect("/cart/add-item", body, handle)
+        answered = _token(response)
+        renamed = answered is not None and _cart_id(answered) != _cart_id(handle)
+        if response.status_code in (401, 403) or renamed:
+            # An unknown or expired Cart-Token: Woo refuses the write (401 missing_nonce, as
+            # checked on WC 11.3) and names a new empty cart. The shopper's cart is gone; never
+            # let a line land in a cart they cannot see.
+            raise CommerceError("rejected", "cart_expired", status=response.status_code)
         if response.status_code not in (200, 201):
             raise _store_error(response)
         if ref.variation:
@@ -331,6 +346,7 @@ class WooCommerce:
         handle = response.headers.get("Cart-Token") or sent
         if not handle:
             raise CommerceError("malformed", "the store sent no Cart-Token")
+        cart_id = _cart_id(handle)
         data = _json_dict(response)
         lines = []
         for item in data.get("items", []):
@@ -357,6 +373,7 @@ class WooCommerce:
         totals = data.get("totals") or {}
         return ProviderCart(
             handle=handle,
+            cart_id=cart_id,
             lines=tuple(lines),
             subtotal=_money(totals.get("total_items"), totals.get("currency_minor_unit")),
             currency=totals.get("currency_code"),
@@ -541,6 +558,23 @@ def _offer(ref: ItemRef, item: Mapping[str, Any]) -> LiveOffer:
         )
     except (KeyError, TypeError, ValueError) as error:
         raise CommerceError("malformed", "product") from error
+
+
+def _token(response: httpx2.Response) -> str | None:
+    return response.headers.get("cart-token")
+
+
+def _cart_id(token: str) -> str:
+    """The cart a Cart-Token names: the session id in its claims (Woo signs a JWT whose
+    `user_id` is the cart session, re-issued with a new `iat` each second). Read without
+    checking the signature: only to tell carts apart, never to trust anything. A token that
+    is not a JWT names itself."""
+    try:
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return str(claims["user_id"])
+    except IndexError, ValueError, KeyError, TypeError:
+        return token
 
 
 def _store_error(response: httpx2.Response) -> CommerceError:

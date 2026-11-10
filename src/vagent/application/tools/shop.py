@@ -32,13 +32,14 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.application import live
-from vagent.application.cart import MAX_QUANTITY
+from vagent.application.cart import MAX_QUANTITY, mirror_cart
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import ProductFilters, extract_filters
 from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
+from vagent.domain.commerce import CommerceError, OrderProof
 from vagent.domain.events import (
     CartLineProposed,
     CartViewed,
@@ -524,10 +525,20 @@ class CartResult(BaseModel):
     items: list[CartLineBrief]
     count: int
     subtotal: float
+    note: str | None = None
 
 
 async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
-    cart = ctx.session.cart
+    cart, note = ctx.session.cart, None
+    if ctx.commerce is not None:
+        # The shop owns the cart: read the one this browser has (the shopper may have changed
+        # it on the storefront); the session's copy only when the shop cannot be asked.
+        try:
+            if ctx.shop_cart is None:
+                raise CommerceError("rejected", "no shop cart was sent")
+            cart = mirror_cart(await ctx.commerce.read_cart(ctx.shop_cart), _catalog(ctx))
+        except CommerceError:
+            note = "the shop cart could not be read just now: this is the last copy we saw"
     return ToolOutput(
         CartResult(
             items=[
@@ -542,6 +553,7 @@ async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
             ],
             count=cart.count,
             subtotal=cart.subtotal,
+            note=note,
         ),
         (CartViewed(count=cart.count),),
     )
@@ -603,6 +615,69 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
                 unit_price=line.unit_price,
             ),
         ),
+    )
+
+
+# ---- lookup_order -----------------------------------------------------------------------
+
+# Failed lookups a conversation may make: the proof is not guessable, but a model talked
+# into trying many keys or emails should stop early (per process; bounded).
+MAX_FAILED_LOOKUPS = 5
+_failed_lookups: dict[str, int] = {}
+
+
+class LookupOrderArgs(_Args):
+    order_id: int = Field(ge=1, le=10**12, description="The order number the visitor gave.")
+    order_key: str = Field(
+        pattern=r"^wc_order_[A-Za-z0-9]{6,40}$",
+        description=(
+            "The order key from the visitor's confirmation email or order-received link "
+            '(starts with "wc_order_"), exactly as they gave it.'
+        ),
+    )
+    email: str = Field(
+        min_length=3, max_length=200, description="The billing email of the order, as given."
+    )
+
+
+class OrderLine(BaseModel):
+    name: str
+    quantity: int
+
+
+class OrderResult(BaseModel):
+    order_id: int
+    status: str  # the shop's status: pending, processing, on-hold, completed, cancelled...
+    items: list[OrderLine]
+    total: float
+    currency: str | None = None
+
+
+async def lookup_order(args: LookupOrderArgs, ctx: ToolContext) -> ToolOutput:
+    assert ctx.commerce is not None  # the runner checks `requires`
+    session = ctx.session.session_id
+    if _failed_lookups.get(session, 0) >= MAX_FAILED_LOOKUPS:
+        raise CatalogError("too_many_attempts", "ask the visitor to contact the shop instead")
+    proof = OrderProof(order_id=args.order_id, order_key=args.order_key, email=args.email)
+    try:
+        view = await ctx.commerce.order(proof)
+    except CommerceError as error:
+        raise CatalogError("shop_unavailable", "the shop could not be asked just now") from error
+    if view is None:
+        if len(_failed_lookups) > 10_000:
+            _failed_lookups.clear()
+        _failed_lookups[session] = _failed_lookups.get(session, 0) + 1
+        # One answer for a wrong number, key or email: nothing to tell them apart by.
+        raise CatalogError("order_not_found", "no order matches that number, key and email")
+    return ToolOutput(
+        OrderResult(
+            order_id=view.order_id,
+            status=view.status,
+            items=[OrderLine(name=i.name, quantity=i.quantity) for i in view.items],
+            total=view.total,
+            currency=view.currency,
+        ),
+        (),
     )
 
 
@@ -686,6 +761,22 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=propose_add_to_cart,
             requires=frozenset({"catalog", "cart"}),
+        ),
+        ToolSpec(
+            name="lookup_order",
+            description=(
+                "The status and items of one of the visitor's own orders, read from the shop. "
+                "Needs all three from the visitor: the order number, the order key from their "
+                "confirmation email or order-received page, and the billing email. Never guess "
+                "or reuse them from another order; if one is missing, ask for it. It only reads: "
+                "it cannot change, cancel or pay for an order."
+            ),
+            args=LookupOrderArgs,
+            authority="read",
+            group="cart",
+            handler=lookup_order,
+            requires=frozenset({"shop"}),
+            timeout_s=4.0,
         ),
     )
 )

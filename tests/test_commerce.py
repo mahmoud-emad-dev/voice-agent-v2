@@ -177,10 +177,26 @@ async def test_a_confirmed_line_lands_in_the_shoppers_cart(world: World) -> None
 
     assert after.quantity_of(refs[i.simple]) == 2
     assert next(x for x in after.lines if x.ref == refs[i.simple]).unit_price == i.simple_price
-    again = await world.port.read_cart(after.handle)
-    assert again.quantity_of(refs[i.simple]) == 2  # the same cart, read back by its handle
+    again = await world.port.read_cart(cart.handle)  # the first handle still names it
+    assert again.quantity_of(refs[i.simple]) == 2 and again.continued
+    # Handles may be re-issued (Woo: each second); the cart's identity does not change.
+    assert again.cart_id == after.cart_id == cart.cart_id
     variant = await world.port.add_to_cart(after.handle, refs[i.variant], 1)
     assert variant.quantity_of(refs[i.variant]) == 1  # a variation keeps its own identity
+
+
+async def test_an_unknown_cart_token_is_refused_never_a_new_cart(world: World) -> None:
+    # WooCommerce answers a write with an unknown Cart-Token with 401 (missing nonce) and a new
+    # empty cart's token: the shopper's cart is gone, and nothing may land in one they never
+    # see. Reading with it gives a new cart with a new handle (the caller compares handles).
+    i, refs = world.items, world.refs
+
+    with pytest.raises(CommerceError) as refused:
+        await world.port.add_to_cart("no-such-cart-token", refs[i.simple], 1)
+    fresh = await world.port.read_cart("no-such-cart-token")
+
+    assert (refused.value.kind, refused.value.detail) == ("rejected", "cart_expired")
+    assert fresh.handle != "no-such-cart-token" and fresh.count == 0
 
 
 async def test_the_shop_refuses_what_it_cannot_sell(world: World) -> None:
@@ -204,7 +220,7 @@ async def test_the_shop_refuses_what_it_cannot_sell(world: World) -> None:
 
 async def test_an_order_is_read_only_with_its_own_proof(world: World) -> None:
     if not world.orders:
-        pytest.skip("the hosted store's order proof is checked by the acceptance run")
+        pytest.skip("hosted orders have their own test, with proofs read from the store")
 
     assert await world.port.order(PROOF) == ORDER
     for wrong in (
@@ -213,6 +229,47 @@ async def test_an_order_is_read_only_with_its_own_proof(world: World) -> None:
         PROOF.model_copy(update={"order_id": 54}),
     ):
         assert await world.port.order(wrong) is None  # all alike: nothing to enumerate
+
+
+async def test_the_hosted_stores_orders_are_read_only_with_their_own_proof() -> None:
+    # Two test orders (53 processing, 54 completed; cash on delivery, never paid). Their proof
+    # is read here as an operator would, with the store's read key; the shopper-facing path
+    # under test is the Store API order endpoint with that proof alone.
+    if not all(LIVE.values()):
+        pytest.skip("VAGENT_TEST_WOO_* not set: no hosted test store")
+    secrets = Path(str(LIVE["SECRETS"]))
+    client = WooClient(
+        WooConnection(
+            base_url=str(LIVE["BASE_URL"]),
+            home_url=str(LIVE["HOME_URL"]),
+            consumer_key=(secrets / "rest-read-consumer-key").read_text().strip(),
+            consumer_secret=(secrets / "rest-read-consumer-secret").read_text().strip(),
+        )
+    )
+    port = WooCommerce(client)
+    proofs = []
+    for order_id in (53, 54):
+        data = (await client.rest(f"/orders/{order_id}", {})).json()
+        proofs.append(
+            OrderProof(
+                order_id=order_id, order_key=data["order_key"], email=data["billing"]["email"]
+            )
+        )
+    a, b = proofs
+
+    own = await port.order(a)
+    wrong = [
+        await port.order(a.model_copy(update={"email": "someone@example.com"})),
+        await port.order(a.model_copy(update={"order_key": "wc_order_Zzz999zzz"})),
+        await port.order(a.model_copy(update={"order_key": b.order_key})),  # another's key
+        await port.order(b.model_copy(update={"email": a.email})),  # another's email
+        await port.order(a.model_copy(update={"order_id": 999999})),
+    ]
+    await port.aclose()
+
+    assert own is not None and own.order_id == 53 and own.items
+    assert "address" not in own.model_dump_json()  # the view carries no contact details
+    assert wrong == [None] * 5  # all alike: nothing to tell one order from another
 
 
 # ---- WooCommerce transport behaviour ----------------------------------------------------------

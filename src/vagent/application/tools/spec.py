@@ -38,7 +38,7 @@ from vagent.domain.sessions import Session
 Authority = Literal["read", "ui", "proposal", "memory"]
 Group = Literal["catalog", "policy", "cart", "navigation", "memory"]
 # visitor_memory: a known visitor and a memory store (not for evaluations without one).
-SiteData = Literal["catalog", "policies", "cart", "visitor_memory"]
+SiteData = Literal["catalog", "policies", "cart", "visitor_memory", "shop"]
 
 
 @dataclass(frozen=True)
@@ -59,6 +59,7 @@ class ToolContext:
     memory: VisitorMemory | None = None
     # The site's shop backend (commerce sites): prices and stock are checked with it.
     commerce: CommercePort | None = None
+    shop_cart: str | None = field(default=None, repr=False)  # the shopper's cart token
 
     def has(self, data: SiteData) -> bool:
         present = {
@@ -66,6 +67,7 @@ class ToolContext:
             "policies": self.policies,
             "cart": self.cart,
             "visitor_memory": self.memory,
+            "shop": self.commerce,  # a real shop backend: orders, the shop's own cart
         }
         return present[data] is not None
 

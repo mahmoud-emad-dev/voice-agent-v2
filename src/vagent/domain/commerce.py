@@ -89,8 +89,16 @@ class ProviderCart(_Frozen):
     """The shopper's cart in the backend, as last read."""
 
     # The handle that names this cart in the backend (WooCommerce: the Store API
-    # Cart-Token). A bearer credential for this one cart: never logged or traced.
+    # Cart-Token). A bearer credential for this one cart: never logged or traced. The
+    # backend may re-issue it (Woo signs a new token each second); use the latest one.
     handle: str = Field(repr=False)
+    # Which cart this is, stable across re-issued handles (Woo: the cart session id inside
+    # the token). Two reads are of the same cart when their ids are equal, never compare
+    # handles. Not a credential on its own, but kept out of logs too.
+    cart_id: str = Field(repr=False)
+    # False when the handle asked for named no cart the backend knows: this is a new, empty
+    # cart (the shopper's earlier cart is gone).
+    continued: bool = True
     lines: tuple[ProviderCartLine, ...] = ()
     subtotal: float = Field(default=0, ge=0)
     currency: str | None = None

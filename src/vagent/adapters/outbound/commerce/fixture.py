@@ -66,14 +66,15 @@ class FixtureCommerce:
         return offers
 
     async def read_cart(self, handle: str | None) -> ProviderCart:
+        continued = handle is None or handle in self._carts
         if handle is None or handle not in self._carts:
             handle = secrets.token_urlsafe(16)
             self._carts[handle] = ()
-        return self._cart(handle)
+        return self._cart(handle).model_copy(update={"continued": continued})
 
     async def add_to_cart(self, handle: str, ref: ItemRef, quantity: int) -> ProviderCart:
         if handle not in self._carts:
-            raise CommerceError("rejected", "unknown cart")
+            raise CommerceError("rejected", "cart_expired")
         found = self._find(ref)
         if found is None:
             raise CommerceError("invalid_item", "no such product or variation")
@@ -122,5 +123,9 @@ class FixtureCommerce:
         lines = self._carts[handle]
         subtotal = round(sum(x.quantity * x.unit_price for x in lines), 2)
         return ProviderCart(
-            handle=handle, lines=lines, subtotal=subtotal, currency=self.catalog.currency
+            handle=handle,
+            cart_id=handle,  # the fixture never re-issues handles
+            lines=lines,
+            subtotal=subtotal,
+            currency=self.catalog.currency,
         )

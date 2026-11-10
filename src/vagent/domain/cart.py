@@ -50,6 +50,14 @@ class CartProposal(BaseModel):
     created_at: datetime
     # Set once by the first accepted confirmation; a repeat gets the same outcome.
     confirmed_with: str | None = None
+    # Commerce sites: the effect in the shop's cart. pending: sent (or about to be);
+    # applied: seen in the cart; unknown: sent without an answer and not seen yet.
+    effect: Literal["pending", "applied", "unknown"] | None = None
+    effect_at: datetime | None = None
+    # The item's quantity in the shop cart just before the effect, and which cart (a digest
+    # of its token, never the token): what reconciliation compares the cart with.
+    baseline: int | None = None
+    cart_ref: str | None = None
 
 
 ConfirmStatus = Literal[
@@ -57,6 +65,11 @@ ConfirmStatus = Literal[
     "already_added",  # a repeat of an accepted confirmation: nothing changed
     "changed",  # price or availability changed since the offer: nothing added
     "expired",  # the offer is too old or unknown in this session: nothing added
+    # Commerce sites only:
+    "refused",  # the shop refused the line (detail: why): nothing added
+    "cart_expired",  # the shopper's shop cart is gone or was not sent: nothing added
+    "unknown",  # sent, but not seen in the cart yet: check the cart, or click again
+    "in_progress",  # another click on this offer is being applied now
 ]
 
 

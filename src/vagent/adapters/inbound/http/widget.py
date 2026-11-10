@@ -2,7 +2,11 @@
 token for its site.
 
 POST /api/v1/widget/bootstrap is the one call that takes a site id from the browser: the
-site's public id, as the embed snippet names it (data-site). The server resolves its tenant
+site's public id, as the embed snippet names it (data-site). A site that lists its
+storefront's origins (every commerce site must) is bootstrapped only from a page of one of
+them: the browser's Origin header, which page scripts cannot set, must match exactly. A
+page elsewhere cannot start a visitor of that merchant, so it never gets a token to act on
+its shop with (D-065 revisited in P7). The server resolves its tenant
 from its own registry, keeps the visitor an earlier valid token names (if it still exists)
 or creates a new anonymous one, and answers a signed token for that scope. Every later call
 uses the token, so its site and visitor can no longer be changed by the browser.
@@ -11,6 +15,8 @@ DELETE /api/v1/widget/visitor deletes the visitor the token names, with everythi
 (conversations, messages, preferences): the visitor's "delete my data". The token then
 stops working; the next page load starts a new visitor.
 """
+
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -48,11 +54,18 @@ class BootstrapRequest(BaseModel):
 class VisitorToken(BaseModel):
     token: str
     expires_at: int  # unix seconds; a later bootstrap renews it
+    # The site's shop, when it has one: the widget then sends the storefront's cart token
+    # with its calls (docs/adr/0009-shop-cart.md).
+    shop: Literal["woocommerce"] | None = None
 
 
 @router.post(
     "/bootstrap",
-    responses={404: {"description": "unknown site"}, 429: {"description": "see Retry-After"}},
+    responses={
+        403: {"description": "page origin not allowed for this site"},
+        404: {"description": "unknown site"},
+        429: {"description": "see Retry-After"},
+    },
 )
 async def bootstrap(body: BootstrapRequest, request: Request, response: Response) -> VisitorToken:
     limit_bootstrap(request)
@@ -62,12 +75,15 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     site = sites.get(body.site_id)
     if site is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_site"})
+    if site.allowed_origins and request.headers.get("origin") not in site.allowed_origins:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "origin_not_allowed"})
     scope = await _returning(body.token, site, tokens, visitors)
     if scope is None:
         scope = await visitors.create(site.tenant_id, site.site_id)
     issued = tokens.issue(scope)
     response.headers["Cache-Control"] = "no-store"
-    return VisitorToken(token=issued.token, expires_at=issued.expires_at)
+    shop = site.commerce.provider if site.commerce else None
+    return VisitorToken(token=issued.token, expires_at=issued.expires_at, shop=shop)
 
 
 async def _returning(

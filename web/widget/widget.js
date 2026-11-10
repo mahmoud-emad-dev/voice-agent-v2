@@ -27,7 +27,9 @@ const TEXT = {
     forgotten: "Deleted: this conversation and your saved preferences are gone.",
     add: "Add to cart", notNow: "Not now", adding: "Adding…",
     offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
-             expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added" },
+             expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added",
+             refused: "The shop could not add it: ask again", cart_expired: "Your cart could not be found: reload the page",
+             unknown: "Not sure it was added: check your cart, or press Add again", in_progress: "Adding…" },
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
@@ -44,7 +46,9 @@ const TEXT = {
     forgotten: "تم الحذف: لم تعد المحادثة ولا تفضيلاتك المحفوظة موجودة.",
     add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
     offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
-             expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة" },
+             expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة",
+             refused: "رفض المتجر الإضافة: اطلب مرة أخرى", cart_expired: "تعذر العثور على سلتك: أعد تحميل الصفحة",
+             unknown: "لسنا متأكدين أنه أضيف: راجع سلتك أو اضغط إضافة مرة أخرى", in_progress: "جارٍ الإضافة…" },
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
@@ -357,14 +361,22 @@ class AgentWidget extends HTMLElement {
       add.textContent = this.t.adding;
       const sessionId = sessionStorage.getItem(this.sessionKey);
       const result = await this.api.confirm(card.proposal_id, sessionId, key);
-      if (result.status === "error") {
+      if (result.status === "error" || result.status === "unknown") {
+        // Unknown: the server re-reads the shop cart before sending anything again.
         add.disabled = later.disabled = false;
         add.textContent = this.t.add;
-        note.textContent = this.t.offer.error;
+        note.textContent = this.t.offer[result.status] || this.t.offer.error;
         return;
       }
       settle(this.t.offer[result.status] || this.t.offer.error);
       if (result.status !== "added") return;
+      if (this.api.shop) {
+        // The line is already in the shop's own cart: ask the storefront to show it (block
+        // themes listen for this event), never add it a second time through the host.
+        document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
+        if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", status: "done", detail: "shop cart" }]);
+        return;
+      }
       // Our cart changed; the page's own cart follows it (a mirror, reported as an ack).
       let mirror = { status: "done", detail: "no host cart" };
       try {

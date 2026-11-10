@@ -5,8 +5,13 @@ minor-unit strings, Cart-Token header, error codes, the guest order proof), buil
 fixture catalog: product i gets id 1000 + i, its variations 5000 + a running number. Faults
 can be injected into the next add-to-cart: a timeout after the store applied it, a timeout
 before, or a server error.
+
+Cart-Tokens are re-issued on every answer, as WooCommerce does (a signed token around the
+cart session, with a new issue time each second): callers must tell carts apart by the
+session inside, never by comparing tokens.
 """
 
+import base64
 import json
 import secrets
 from dataclasses import dataclass, field
@@ -35,7 +40,8 @@ class _Item:
 class FakeWooStore:
     catalog: Catalog
     items: dict[int, _Item] = field(default_factory=dict)
-    carts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    carts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # by cart session
+    issued: int = 0  # tokens issued: each answer names its cart with a new one
     orders: dict[int, tuple[str, str, dict[str, Any]]] = field(default_factory=dict)
     fault: Fault | None = None
     requests: list[str] = field(default_factory=list)  # "METHOD /path", in order
@@ -80,7 +86,7 @@ class FakeWooStore:
     def handle(self, request: httpx2.Request) -> httpx2.Response:
         path = request.url.path.removeprefix("/wp-json/wc/store/v1")
         self.requests.append(f"{request.method} {path}")
-        token = request.headers.get("Cart-Token")
+        token = _session(request.headers.get("Cart-Token"))
         if request.method == "GET" and path == "/products":
             ids = [int(x) for x in request.url.params.get("include", "").split(",") if x]
             want_variations = request.url.params.get("type") == "variation"
@@ -97,7 +103,7 @@ class FakeWooStore:
             return httpx2.Response(200, json=self._product(item))
         if path == "/cart" and request.method == "GET":
             if token not in self.carts:
-                token = secrets.token_urlsafe(24)
+                token = secrets.token_hex(16)
                 self.carts[token] = []
             return self._cart(token, 200)
         if path == "/cart/add-item" and request.method == "POST":
@@ -196,7 +202,12 @@ class FakeWooStore:
                 "currency_code": self.catalog.currency,
             },
         }
-        return httpx2.Response(status, json=body, headers={"Cart-Token": token})
+        return httpx2.Response(status, json=body, headers={"Cart-Token": self._token(token)})
+
+    def _token(self, session: str) -> str:
+        self.issued += 1
+        claims = json.dumps({"iat": self.issued, "user_id": session}).encode()
+        return f"hdr.{base64.urlsafe_b64encode(claims).decode().rstrip('=')}.sig"
 
 
 def _minor(amount: float) -> str:
@@ -205,3 +216,16 @@ def _minor(amount: float) -> str:
 
 def _error(status: int, code: str) -> httpx2.Response:
     return httpx2.Response(status, json={"code": code, "message": "x", "data": {"status": status}})
+
+
+def _session(token: str | None) -> str | None:
+    """The cart session a token names (None for no token or one we cannot read)."""
+    if not token:
+        return None
+    try:
+        payload = token.split(".")[1]
+        return str(
+            json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["user_id"]
+        )
+    except IndexError, ValueError, KeyError:
+        return None
