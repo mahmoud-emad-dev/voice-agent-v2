@@ -238,7 +238,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             terms_verified=verified,
         ),
         (found,),
-        trace=_retrieval_trace(result),
+        trace=retrieval_trace(result),
     )
 
 
@@ -265,7 +265,7 @@ def _with_unverified(note: str | None, verified: bool | None) -> str | None:
     return f"{note}; {live.UNVERIFIED_NOTE}" if note else live.UNVERIFIED_NOTE
 
 
-def _retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
+def retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
     t = result.trace
     return {
         "evidence": evidence(result).model_dump(mode="json", exclude_none=True),
@@ -480,7 +480,7 @@ async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
     if args.question and ctx.retrieval and ctx.retrieval.policies:
         result = await ctx.retrieval.policies.retrieve(args.question, limit=3)
         passages = [_passage(ctx.policies, h.id, lang) for h in result.hits]
-        trace = _retrieval_trace(result)
+        trace = retrieval_trace(result)
     return ToolOutput(
         PolicyResult(
             topic=policy.id,

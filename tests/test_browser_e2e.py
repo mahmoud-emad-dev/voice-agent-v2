@@ -37,6 +37,7 @@ def shop(
     tmp_path: Path,
     limits: dict[str, int] | None = None,
     visitor_text: bool = False,
+    start: str = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}",
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open."""
     model = FakeTextModel(scripts=scripts)
@@ -47,7 +48,7 @@ def shop(
             "trace_visitor_content": visitor_text,
         },
         model={"tools": True},
-        http={"widget_dir": ROOT / "web" / "widget"},
+        http={"widget_dir": ROOT / "web" / "widget", "docs_dir": ROOT / "web" / "docs-site"},
         limits=limits or {},
     )
     app = create_app(settings, model)
@@ -64,7 +65,7 @@ def shop(
         with playwright.sync_playwright() as p:
             browser = p.chromium.launch(channel="chrome", headless=True)
             page = browser.new_page(viewport={"width": 1280, "height": 860})
-            page.goto(f"{base}/test-host/index.html?catalog=/fixture/catalog.json&api={base}")
+            page.goto(base + start.format(base=base))
             page.locator("agent-widget .launcher").click()
             yield page, model
             browser.close()
@@ -254,3 +255,25 @@ def _records(tmp_path: Path) -> list[dict[str, Any]]:
     time.sleep(0.3)
     lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines]
+
+
+def test_a_help_answer_opens_its_page_and_frames_the_section(tmp_path: Path) -> None:
+    reset = "/docs/en/troubleshooting.html"
+    script: list[Step] = [
+        [ToolCall("c1", "search_docs", {"query": "factory reset"})],
+        [ToolCall("c2", "show_docs_section", {"page": reset, "section": "factory-reset"})],
+        "Hold the back button for 20 seconds (Troubleshooting, Factory reset).",
+    ]
+    with shop([script], tmp_path, start="/docs/en/setup.html") as (page, _):
+        page.locator("agent-widget textarea").fill("how do I factory reset the hub?")
+        page.keyboard.press("Enter")
+        page.wait_for_url(f"**{reset}")  # the page moves once the reply is complete
+        page.locator("agent-widget .fx .ring").wait_for()
+        shot(page, "docs-section")
+
+        framed = rings(page)  # each ring names what it frames
+        replies = page.locator("agent-widget .msg.assistant").all_inner_texts()
+
+    assert replies and "20 seconds" in replies[-1]  # the conversation came along, open
+    assert framed == ["factory-reset"]  # that section of the new page, nothing else
+    assert [a["type"] for a in acks(tmp_path)] == ["go_to_page"]

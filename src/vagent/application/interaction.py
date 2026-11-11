@@ -7,6 +7,8 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
 - after each tool call (`on_events`), so the page moves while the answer is still coming:
   a search shows its filters, order and products; a product looked up is highlighted if
   it is on screen, or shown as a preview card if not; a cart read opens the cart;
+- a help section shown (DocsSectionShown) opens its page, or frames the section when the
+  visitor is on that page already;
 - after the reply (`on_reply`): the products the reply actually names, among the products
   verified in this turn or visible on the page, are highlighted as recommended. Highlights
   therefore follow what the agent said and never point at a product from an older page.
@@ -23,6 +25,7 @@ from vagent.domain.catalog import Product
 from vagent.domain.events import (
     CartLineProposed,
     CartViewed,
+    DocsSectionShown,
     DomainEvent,
     PolicyViewed,
     ProductsFound,
@@ -30,7 +33,9 @@ from vagent.domain.events import (
 )
 from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
+    GoToPage,
     HighlightProducts,
+    HighlightSection,
     OpenCart,
     ShowCartProposal,
     ShowProductPreview,
@@ -45,7 +50,7 @@ _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 
 @dataclass
 class InteractionDispatcher:
-    catalog: CatalogService
+    catalog: CatalogService | None  # None: a site without products (a help centre)
     currency: str
     page: PageState | None
     commands: list[UICommand] = field(default_factory=list)
@@ -71,6 +76,8 @@ class InteractionDispatcher:
 
     def on_reply(self, reply: str) -> list[UICommand]:
         """Highlight the verified or visible products the reply names."""
+        if self.catalog is None:
+            return []
         candidates = list(dict.fromkeys([*self._found, *self._shown]))
         named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
         if not named or named == self._highlighted:
@@ -106,7 +113,12 @@ class InteractionDispatcher:
                 return [OpenCart()]
             case PolicyViewed():
                 return []
+            case DocsSectionShown(path=path, section=section):
+                if self.page and self.page.route == path:
+                    return [HighlightSection(section=section)] if section else []
+                return [GoToPage(path=path, section=section)]
             case CartLineProposed():
+                assert self.catalog is not None  # only catalog tools propose lines
                 product = self.catalog.get(event.product_id)
                 return [
                     ShowCartProposal(
@@ -123,6 +135,7 @@ class InteractionDispatcher:
         return []
 
     def _preview(self, product_id: str) -> ShowProductPreview:
+        assert self.catalog is not None  # only catalog tools view products
         product = self.catalog.get(product_id)
         return ShowProductPreview(
             product_id=product.id,

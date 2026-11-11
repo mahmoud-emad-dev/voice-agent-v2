@@ -43,6 +43,20 @@ class NormalizationProfile(BaseModel):
     latin_digits: bool = True
     light_stem: Literal["none", "prefix", "prefix_suffix"] = "prefix"
     fold_units: bool = True
+    # Drop common question words ("what", "is", "the", "كيف", "هل"): on prose units (help
+    # pages) they otherwise decide which section an unrelated question lands on. Off for
+    # catalogs, whose short texts were tuned with them.
+    stop_words: Literal["none", "common_v1"] = "none"
+
+
+# Function words of questions, English and Arabic (letters as `normalize` folds them).
+_STOP_WORDS = frozenset(
+    """a an the is are was were be been am do does did can could should would will i me my you
+    your we our it its this that these those of in on at to for from with by about as and
+    or but if so not no what which who whom whose when where why how there here في من على
+    الي عن ما ماذا هل كيف كم متي اين لماذا هو هي هم انا انت انتم نحن هذا هذه ذلك تلك التي
+    الذي ان او و ثم لا لم لن مع عند كان يكون ازاي ايه فين امتي ليه""".split()  # noqa: SIM905
+)
 
 
 def normalize(text: str, profile: NormalizationProfile | None = None) -> str:
@@ -83,6 +97,8 @@ def tokens(text: str, profile: NormalizationProfile | None = None) -> list[str]:
     profile = profile or NormalizationProfile()
     out: list[str] = []
     for raw in _TOKEN.findall(normalize(text, profile)):
+        if profile.stop_words == "common_v1" and raw in _STOP_WORDS:
+            continue
         if profile.fold_units and raw in UNITS:
             out.append(UNITS[raw])
             continue

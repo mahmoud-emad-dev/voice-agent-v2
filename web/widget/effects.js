@@ -4,8 +4,9 @@
 // sites whose styles we do not own, and it follows the element while the page scrolls.
 
 export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
-                              "show_cart_proposal"]);
+                              "show_cart_proposal", "go_to_page", "highlight_section"]);
 const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
+const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
 
 export class Effects {
   /** `layer`: a fixed, pointer-transparent element for rings; `showCard(card)`: puts a card in the
@@ -20,6 +21,7 @@ export class Effects {
     this.highlighted = [];
     this.timer = null;
     this.frame = null;
+    this.leaving = null; // a page go_to_page will open when the turn ends
   }
 
   /** Run one command (`where`: its turn and seq); resolves to an ack {status, detail}. Never throws. */
@@ -42,6 +44,10 @@ export class Effects {
           const result = await this.host.openCart();
           return result?.ok === false ? { status: "failed", detail: result.error } : { status: "done" };
         }
+        case "go_to_page":
+          return this.goToPage(command.path, command.section);
+        case "highlight_section":
+          return await this.highlightSection(command.section);
       }
     } catch (error) {
       return { status: "failed", detail: String(error?.message || error).slice(0, 120) };
@@ -58,12 +64,55 @@ export class Effects {
     return { status: "done", detail: `${matched}/${command.product_ids.length} shown` };
   }
 
+  /** Open another page of this site once the turn ends (leave), so the reply is not cut off;
+   * the section is framed when that page has loaded (resume). */
+  goToPage(path, section) {
+    // Same-site paths only: the server sends one of the site's own pages, and the widget
+    // never follows anything else ("//host" or a scheme would leave the site).
+    if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
+      return { status: "rejected", detail: "not a path on this site" };
+    }
+    if (!this.host?.openPage) return { status: "failed", detail: "host cannot open pages" };
+    if (section) sessionStorage.setItem(PENDING, JSON.stringify({ path, section }));
+    else sessionStorage.removeItem(PENDING);
+    this.leaving = path;
+    return { status: "done" };
+  }
+
+  /** After the turn: open the page go_to_page asked for, if any. */
+  leave() {
+    const path = this.leaving;
+    this.leaving = null;
+    if (path) this.host.openPage(path);
+  }
+
+  /** After a go_to_page load: frame the section it asked for. True when there was one. */
+  resume() {
+    let pending = null;
+    try { pending = JSON.parse(sessionStorage.getItem(PENDING) || "null"); } catch {}
+    sessionStorage.removeItem(PENDING);
+    if (!pending || pending.path !== location.pathname) return false;
+    this.highlightSection(pending.section);
+    return true;
+  }
+
+  async highlightSection(section) {
+    const element = (await this.host?.locateSection?.(section)) || null;
+    if (!element) return { status: "failed", detail: "section not on the page" };
+    return this.drawRings([{ id: section, element }], "referenced", 1);
+  }
+
   async highlight(ids, reason) {
     const targets = [];
     for (const id of ids) {
       const element = await this.host.locate(id, { reveal: true });
       if (element) targets.push({ id, element });
     }
+    return this.drawRings(targets, reason, ids.length);
+  }
+
+  /** Draw rings around located elements (scrolling the first into view). */
+  drawRings(targets, reason, asked) {
     this.clear();
     if (!targets.length) return { status: "failed", detail: "not on the page" };
     this.avoid(targets.map((t) => t.element));
@@ -88,7 +137,7 @@ export class Effects {
     this.highlighted = targets.map((t) => t.id);
     this.follow();
     this.timer = setTimeout(() => this.clear(), RING_MS);
-    return { status: targets.length === ids.length ? "done" : "failed", detail: `${targets.length}/${ids.length} located` };
+    return { status: targets.length === asked ? "done" : "failed", detail: `${targets.length}/${asked} located` };
   }
 
   /** Keep rings on their elements while the page scrolls or re-renders. */

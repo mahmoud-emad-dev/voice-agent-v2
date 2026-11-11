@@ -31,6 +31,8 @@ CatalogErrorCode = Literal[
     "not_enough_stock",
     "no_longer_sold",  # the shop does not sell it now (deleted, hidden, not purchasable)
     "shop_unavailable",  # the shop could not be asked; an action needs its live terms
+    "unknown_page",  # a help page the site does not have
+    "unknown_section",  # a section the help page does not have
     "order_not_found",  # no order matches that number, key and email (one answer for all)
     "too_many_attempts",  # too many failed order lookups in this conversation
 ]

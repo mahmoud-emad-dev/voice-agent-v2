@@ -53,6 +53,7 @@ from vagent.application.ports import (
 from vagent.application.prompts import PromptRegistry
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
+from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import site_vocab
@@ -175,6 +176,7 @@ class TurnService:
         retrieval: Mapping[str, SiteRetrieval] | None = None,
         memory: tuple[PreferenceStore, MemoryPolicy] | None = None,
         commerce: Mapping[str, CommercePort] | None = None,
+        docs: Mapping[str, DocsService] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -195,6 +197,7 @@ class TurnService:
         self._page_policy = page_policy
         # Commerce sites' backends: live terms for tools, the cart effect on confirm.
         self._commerce = commerce or {}
+        self._docs = docs or {}  # help sites' pages
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
         self._tools = tools if profile.tools else None
@@ -350,8 +353,8 @@ class TurnService:
             session_id=session.session_id,
             session_new=request.session_id is None,
             site_id=site.site_id,
-            prompt_version=self._prompts.core.version,
-            prompt_sha=self._prompts.prompt_sha(self._overlay),
+            prompt_version=self._prompts.core_for(site).version,
+            prompt_sha=self._prompts.prompt_sha(self._overlay, self._prompts.core_for(site)),
             overlay_version=self._overlay.version if self._overlay else None,
             context_policy=self._context.id,
             model_profile=self._profile.id,
@@ -459,6 +462,7 @@ class TurnService:
             memory=self._visitor_memory(session, request),
             commerce=self._commerce.get(site.site_id),
             shop_cart=request.shop_cart,
+            docs=self._docs.get(site.site_id),
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies))
         return tools if tools.declarations else None
@@ -480,9 +484,9 @@ class TurnService:
         self, site: Site, page: PageState | None, tools: TurnTools | None
     ) -> InteractionDispatcher | None:
         """The turn's InteractionDispatcher, fed by every tool call's verified events."""
-        catalog = self._catalogs.get(site.site_id)
-        if tools is None or catalog is None:
+        if tools is None:
             return None
+        catalog = self._catalogs.get(site.site_id)
         return InteractionDispatcher(catalog=catalog, currency=site.currency, page=page)
 
     def _tool_set_fields(self, site: Site, tools: TurnTools | None) -> dict[str, object]:
@@ -542,7 +546,8 @@ class TurnService:
         tools: bool,
     ) -> list[ContextSection]:
         prompts, overlay, summary = self._prompts, self._overlay, session.summary
-        sections = [ContextSection("system_policy", "core", prompts.core.source, prompts.core.text)]
+        core = prompts.core_for(site)
+        sections = [ContextSection("system_policy", "core", core.source, core.text)]
         if overlay:
             sections.append(
                 ContextSection("system_policy", "overlay", overlay.source, overlay.text)
@@ -587,7 +592,7 @@ class TurnService:
             session_id=session.session_id,
             reply=response.text,
             model=info,
-            prompt_version=self._prompts.core.version,
+            prompt_version=self._prompts.core_for(self._sites[session.site_id]).version,
             recent_messages=recent_messages,
             summary_used=summary_used,
             usage=response.usage,

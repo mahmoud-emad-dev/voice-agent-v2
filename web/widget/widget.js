@@ -76,6 +76,8 @@ class AgentWidget extends HTMLElement {
     this.api.visitorToken(); // ready before the first message
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
+    // Arrived through go_to_page: show the section asked for, with the conversation open.
+    if (this.effects.resume()) this.toggle(true);
   }
 
   render() {
@@ -123,7 +125,12 @@ class AgentWidget extends HTMLElement {
     return [...template.content.childNodes];
   }
 
-  get t() { return TEXT[this.lang]; }
+  // A host may name the assistant for its own site (title, ready, placeholder: plain strings).
+  get t() {
+    const own = this.host?.texts?.[this.lang] || {};
+    const pick = (key) => (typeof own[key] === "string" ? own[key].slice(0, 80) : TEXT[this.lang][key]);
+    return { ...TEXT[this.lang], title: pick("title"), ready: pick("ready"), placeholder: pick("placeholder") };
+  }
 
   applyLanguage() {
     const dir = this.lang === "ar" ? "rtl" : "ltr";
@@ -253,6 +260,7 @@ class AgentWidget extends HTMLElement {
     if (turn) this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
     this.busy = false;
     this.ui.send.disabled = false;
+    this.effects.leave(); // last: the reply is saved, so it is there on the next page
   }
 
   /** Move the panel to the other side of the screen when it would cover highlighted products.

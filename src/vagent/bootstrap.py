@@ -13,6 +13,7 @@ from pathlib import Path
 import structlog
 
 from vagent.adapters.outbound.commerce.woocommerce import WooClient, WooCommerce, WooConnection
+from vagent.adapters.outbound.docs.html_site import read_docs_site
 from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
@@ -37,11 +38,14 @@ from vagent.application.retrieval.profile import RetrievalProfile
 from vagent.application.retrieval.service import (
     DenseLeg,
     SiteRetrieval,
+    docs_retriever,
     policy_retriever,
     product_retriever,
 )
 from vagent.application.services.catalog import CatalogService
+from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.docs import DOCS_TOOLS
 from vagent.application.tools.memory import MEMORY_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
@@ -140,6 +144,27 @@ def load_policies(sites: dict[str, Site]) -> dict[str, PolicyBook]:
     return books
 
 
+def load_docs(sites: Mapping[str, Site], settings: Settings) -> dict[str, DocsService]:
+    """Each documentation site's help pages, read from the folder this deployment serves
+    them from, with their retriever. A site naming docs that cannot be read stops startup."""
+    found = {site_id: site.docs for site_id, site in sites.items() if site.docs}
+    if not found:
+        return {}
+    root = settings.http.docs_dir
+    if root is None or not root.is_dir():
+        raise ValueError(f"sites {', '.join(found)} have docs: set http.docs_dir to a folder")
+    profile = load_retrieval_profiles().get(settings.retrieval.docs_profile)
+    if profile is None:
+        raise ValueError(f"no retrieval profile {settings.retrieval.docs_profile!r}")
+    services = {}
+    for site_id, base in found.items():
+        library = read_docs_site(root, base)
+        services[site_id] = DocsService(library, docs_retriever(library, profile))
+        logger.info("docs loaded", site_id=site_id, pages=len(library.pages),
+                    version=library.version)  # fmt: skip
+    return services
+
+
 def build_model(model: ModelSettings) -> TextModelPort:
     match model.protocol:
         case "fake":
@@ -217,7 +242,9 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
 
 
 def _tools(settings: Settings) -> ToolRegistry:
-    tools = SHOP_TOOLS + MEMORY_TOOLS if settings.memory.enabled else SHOP_TOOLS
+    tools = SHOP_TOOLS + DOCS_TOOLS
+    if settings.memory.enabled:
+        tools += MEMORY_TOOLS
     return tools.only(settings.tools.only) if settings.tools.only else tools
 
 
@@ -354,6 +381,7 @@ def build_turn_service(
     policies: Mapping[str, PolicyBook] | None = None,
     retrieval: Retrieval | None = None,
     commerce: Mapping[str, CommercePort] | None = None,
+    docs: Mapping[str, DocsService] | None = None,
 ) -> TurnService:
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
     app passes the PostgreSQL store when a database is configured);
@@ -401,4 +429,5 @@ def build_turn_service(
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
         commerce=commerce,
         cart=CartService(sessions, settle=timedelta(seconds=settings.commerce.effect_settle_s)),
+        docs=docs if docs is not None else load_docs(sites, settings),
     )

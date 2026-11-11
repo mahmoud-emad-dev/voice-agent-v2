@@ -29,6 +29,14 @@ first message.
 | `openCart()` | show the cart; `{ok}` |
 | `addToCart(productId, {quantity, options})` | optional: add the line to the page's own cart after the visitor confirmed it in the widget; `{ok}` or `{ok: false, error}` |
 | `mount(element)` | optional: place the widget's element in a slot of your own |
+| `openPage(path)` | optional (sites with pages to send the visitor to, such as a help site): open this page of the site |
+| `locateSection(anchor)` | optional: the element of this section of the current page, or `null` |
+| `texts` | optional: `{en: {title, ready, placeholder}, ar: {...}}`, the assistant's name and prompts on this site (plain text, at most 80 characters each) |
+
+A site without products (a help site) answers `showSearch`, `locate`, `openProduct` and
+`openCart` with "not here" (`{ok: false}` or `null`); the agent never sends it product
+commands, since its tools are the help pages' own. Its page state is `view: "other"` with
+the page path as `route` (`web/docs-site/docs-host.js`).
 
 `PageState` is the server's page contract (`src/vagent/domain/page.py`): `view`
 (`home`, `listing`, `search`, `product`, `compare`, `cart`, `policy`, `faq`, `other`),
@@ -53,6 +61,9 @@ The agent's server sends only these semantic commands, derived from verified too
 | `show_product_preview` | a card in the conversation (photo, name, price, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart()` |
 | `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart` and fires the storefront's `wc-blocks_added_to_cart` event instead ([ADR 0009](adr/0009-shop-cart.md)) |
+
+| `go_to_page` | `{path, section?}`: once the reply is complete, `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
+| `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.

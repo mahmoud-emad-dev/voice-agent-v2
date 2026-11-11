@@ -63,7 +63,9 @@ class Overlay:
 
 class PromptRegistry:
     def __init__(self, prompt_dir: Path, *, core: str, site: str) -> None:
+        self._dir = prompt_dir
         self.core = Fragment.load(prompt_dir, core)
+        self._cores = {core: self.core}
         self.site = Fragment.load(prompt_dir, site)
         self._site_template = Template(self.site.text)
         self._overlays = _load_overlays(prompt_dir / "overlays.toml")
@@ -71,9 +73,19 @@ class PromptRegistry:
     def overlay_for(self, profile_id: str) -> Overlay | None:
         return next((o for o in self._overlays if profile_id in o.profiles), None)
 
-    def prompt_sha(self, overlay: Overlay | None) -> str:
+    def core_for(self, site: Site) -> Fragment:
+        """The site's core prompt: the deployment's, unless its profile names its own (a
+        site that is not a shop, such as a help centre: base prompts are written per kind of
+        website, never branched on in code)."""
+        if site.prompt is None:
+            return self.core
+        if site.prompt not in self._cores:
+            self._cores[site.prompt] = Fragment.load(self._dir, site.prompt)
+        return self._cores[site.prompt]
+
+    def prompt_sha(self, overlay: Overlay | None, core: Fragment | None = None) -> str:
         """One hash for the effective instruction prompt: core, site template, overlay."""
-        parts = [self.core.sha, self.site.sha, overlay.sha if overlay else ""]
+        parts = [(core or self.core).sha, self.site.sha, overlay.sha if overlay else ""]
         return _sha("|".join(parts))
 
     def render_site(self, site: Site, *, tools: bool = False) -> str:

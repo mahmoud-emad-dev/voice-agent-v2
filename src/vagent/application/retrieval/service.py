@@ -17,7 +17,12 @@ import structlog
 
 from vagent.application.ports import EmbeddingPort, Embeddings, ModelError
 from vagent.application.retrieval.dense import VectorIndex
-from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
+from vagent.application.retrieval.documents import (
+    SearchDoc,
+    docs_units,
+    policy_docs,
+    product_docs,
+)
 from vagent.application.retrieval.fusion import dbsf, rrf
 from vagent.application.retrieval.lexical import BM25Index, Scored
 from vagent.application.retrieval.profile import RetrievalProfile
@@ -30,6 +35,7 @@ from vagent.application.retrieval.query import (
 )
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook
+from vagent.domain.docs import DocsLibrary
 from vagent.domain.evidence import EvidenceItem, EvidencePack
 
 logger = structlog.stdlib.get_logger("vagent.retrieval")
@@ -416,3 +422,10 @@ def policy_retriever(
         dense=dense,
         embed_retry_budget_s=embed_retry_budget_s,
     )
+
+
+def docs_retriever(library: DocsLibrary, profile: RetrievalProfile) -> Retriever:
+    """Help-page sections (lexical: a docs profile with a dense leg is not built yet)."""
+    if profile.unit != "docs" or profile.dense.enabled:
+        raise ValueError(f"{profile.label} is not a lexical docs profile")
+    return Retriever(docs_units(library), profile, corpus_version=library.version)

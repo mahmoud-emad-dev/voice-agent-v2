@@ -65,7 +65,16 @@ class CartLineProposed(_Event):
     unit_price: float
 
 
+class DocsSectionShown(_Event):
+    """A section of the site's own help pages answers the visitor: this page, this
+    section, both checked against the imported pages."""
+
+    kind: Literal["docs_section_shown"] = "docs_section_shown"
+    path: str
+    section: str | None  # the section's anchor; None: the page as a whole
+
+
 DomainEvent = Annotated[
-    ProductsFound | ProductViewed | CartViewed | PolicyViewed | CartLineProposed,
+    ProductsFound | ProductViewed | CartViewed | PolicyViewed | CartLineProposed | DocsSectionShown,
     Field(discriminator="kind"),
 ]

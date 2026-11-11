@@ -194,6 +194,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
         app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
+    docs_dir = settings.http.docs_dir
+    if docs_dir and docs_dir.is_dir():
+        app.mount("/docs", StaticFiles(directory=docs_dir, html=True), name="docs")
     if site_dir := settings.http.site_dir:
         if not site_dir.is_dir():
             raise ValueError(f"http.site_dir {site_dir} is not a folder")

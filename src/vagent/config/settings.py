@@ -40,6 +40,9 @@ class HttpSettings(_Group):
     # A static host page (e.g. the demo store) served at / on the same origin as the API.
     # None: nothing is served at /. A configured folder that does not exist stops startup.
     site_dir: Path | None = None
+    # A documentation website's pages, served at /docs/ when the folder exists; a site
+    # whose profile names `docs` also reads its help pages from here at startup.
+    docs_dir: Path | None = Path("web/docs-site")
     # Peers whose client-IP header is believed (the tunnel or edge proxy in front, as
     # addresses or networks). Empty: the client IP is always the direct peer.
     trusted_proxies: list[IPvAnyNetwork] = []
@@ -168,6 +171,7 @@ class RetrievalSettings(_Group):
 
     products_profile: str | None = Field(default="products-lexical", min_length=1)
     policies_profile: str | None = Field(default="policies-lexical", min_length=1)
+    docs_profile: str = Field(default="docs-lexical", min_length=1)
     # The provider's endpoint; empty: the route's public default (route "local" needs one).
     embedding_base_url: str = ""
     embedding_api_key: SecretStr | None = None

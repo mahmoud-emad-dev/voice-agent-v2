@@ -1,0 +1,10 @@
+/* The demo help site: plain, readable, both directions. */
+body { font: 16px/1.6 system-ui, sans-serif; margin: 0; color: #1d232b; background: #fbfbfa; }
+header { display: flex; justify-content: space-between; padding: 0.8rem 1.5rem; background: #1f4e5f; }
+header a { color: #fff; text-decoration: none; font-weight: 600; }
+nav ul { display: flex; flex-wrap: wrap; gap: 1.2rem; list-style: none; margin: 0; padding: 0.6rem 1.5rem; border-bottom: 1px solid #ddd; }
+nav a { color: #1f4e5f; }
+nav a[aria-current="page"] { font-weight: 700; text-decoration: none; }
+main { max-width: 46rem; padding: 1rem 1.5rem 4rem; }
+section { padding: 0.4rem 0.8rem; margin: 0 -0.8rem 0.6rem; border-radius: 6px; scroll-margin-top: 1rem; }
+section.agent-highlight { background: #fff6d6; box-shadow: 0 0 0 2px #e0b440; transition: background 0.3s; }

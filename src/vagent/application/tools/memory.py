@@ -87,7 +87,7 @@ MEMORY_TOOLS = ToolRegistry(
             authority="memory",
             group="memory",
             handler=remember_preference,
-            requires=frozenset({"visitor_memory"}),
+            requires=frozenset({"visitor_memory", "catalog"}),  # shopping preferences
         ),
         ToolSpec(
             name="forget_preference",
@@ -96,7 +96,7 @@ MEMORY_TOOLS = ToolRegistry(
             authority="memory",
             group="memory",
             handler=forget_preference,
-            requires=frozenset({"visitor_memory"}),
+            requires=frozenset({"visitor_memory", "catalog"}),  # shopping preferences
         ),
     )
 )

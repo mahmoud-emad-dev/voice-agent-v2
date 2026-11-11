@@ -56,6 +56,12 @@ class Site(BaseModel):
     # A real commerce backend: its catalog is synchronized into the database, its live terms
     # and cart are the authority. Exclusive with a catalog fixture.
     commerce: CommerceConfig | None = None
+    # The core prompt for this site when it is not the deployment's (prompts/<name>.md): a
+    # website that is not a shop, such as a help centre.
+    prompt: str | None = Field(default=None, pattern=r"^[a-z0-9_]+$")
+    # A documentation site served by this deployment under this path (its pages are read
+    # from the deployment's docs folder at startup, http.docs_dir).
+    docs: str | None = Field(default=None, pattern=r"^/[a-z0-9/_-]*$")
     # Page origins allowed to start a widget visitor for this site (exact scheme://host[:port]).
     # Empty: any page may (demo sites only; a commerce site must name its storefront).
     allowed_origins: list[str] = Field(default=[], max_length=10)

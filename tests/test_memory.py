@@ -27,7 +27,7 @@ from vagent.application.tools.memory import MEMORY_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
-from vagent.bootstrap import load_sites
+from vagent.bootstrap import load_catalogs, load_sites
 from vagent.config import DatabaseSettings, Settings
 from vagent.domain.memory import Preference, PreferenceKey, PreferenceKind
 from vagent.domain.sessions import Scope
@@ -254,6 +254,9 @@ async def test_memory_tools_are_offered_only_with_a_visitor() -> None:
             site_id="demo-electronics",
             session=session,
             lang="en",
+            catalog=load_catalogs(load_sites())[
+                "demo-electronics"
+            ],  # preferences are shopping ones
             memory=memory(store, scope, "hi") if with_memory else None,
         )
         return {d.name for d in runner.for_turn(ctx, {}).declarations}
