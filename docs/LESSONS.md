@@ -167,6 +167,50 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** every settings model hides its input in errors; the deployment example states the lease bound next to the model timeout.
 **How we test against recurrence:** a settings test makes a cross-group rule and a secret field fail with keys set and checks that no value appears.
 
+## P7 a real shop and a help site
+
+### 2026-11-10 — A hidden product never came back
+**What we expected:** a product the shop unpublished and later published again to reappear at the next sync.
+**What happened:** review reproduced it staying hidden: deactivation kept the product's content hash, so the republished copy looked unchanged and the hash gate skipped it.
+**Root cause / mental model:** a hash gate compares content; "not sold" is state too, and it must be part of what the gate sees.
+**What changed:** deactivation clears the stored hash, so the next copy is always written.
+**How we test against recurrence:** a sync test that hides a product by reconcile and publishes it again.
+
+### 2026-11-10 — Webhook delivery ids are per webhook per second
+**What we expected:** a delivery id to name one delivery, so it alone could dedupe.
+**What happened:** WooCommerce builds it from the webhook id and the current second (and makes a new one per retry): two products saved in the same second share it, and the second was dropped.
+**Root cause / mental model:** an id that looks unique was never designed to be; read how it is made before keying on it.
+**What changed:** the inbox is unique per (delivery id, resource id); every delivery refetches the product from REST anyway.
+**How we test against recurrence:** a test with two products under one delivery id in the same second.
+
+### 2026-11-10 — The store re-issues the cart token every second
+**What we expected:** a cart token to stay the same for one cart, so comparing tokens tells carts apart.
+**What happened:** the hosted contract test failed: the add answered with a different token for the same cart (a signed token whose issue time changes each second). An earlier probe had passed only because both requests fell in one second.
+**Root cause / mental model:** a bearer token is a credential, not an identity; the identity is inside it.
+**What changed:** carts are compared by the session id in the token's claims; the fake store re-issues tokens on every answer.
+**How we test against recurrence:** the commerce contract checks the cart id across handles on the fixture, the fake store and the hosted store.
+
+### 2026-11-10 — One HTTP client kept one shopper's cookies for the next
+**What we expected:** the store client to be stateless between requests.
+**What happened:** debugging the token change showed the shared client holding `woocommerce_cart_hash` and `items_in_cart` cookies from an earlier shopper's cart.
+**Root cause / mental model:** HTTP clients keep cookies by default; a client shared by every visitor of a site must not.
+**What changed:** the store client uses a cookie jar that accepts nothing.
+**How we test against recurrence:** the hosted contract test reads two carts through one client.
+
+### 2026-11-10 — The store keeps running a request we gave up on
+**What we expected:** after a timeout and a read-back showing nothing, a second click could safely send again.
+**What happened:** review pointed out that PHP keeps running a request whose client disconnected (30 s of CPU, behind a 60 s server timeout): a quick second click could add the line twice.
+**Root cause / mental model:** a timeout is our limit, not the server's; "not seen yet" is not "not happening".
+**What changed:** an unanswered send is only read from the cart for 90 s after the send time; the send time is never moved by an outcome.
+**How we test against recurrence:** a fake store that applies a request late, after a quick second click; a 200-offer stress run with late applies.
+
+### 2026-11-11 — Question words decided which help section won
+**What we expected:** BM25 over help sections to find nothing for an unrelated question.
+**What happened:** "what is the capital of France" scored higher than "how long is the warranty", on "what", "is" and "the".
+**Root cause / mental model:** prose units share function words with every question; catalog texts are short and were tuned with them.
+**What changed:** a stop-word option in the normalization profile, on for the docs profile only, with an abstain floor.
+**How we test against recurrence:** no-answer questions in `tests/test_docs.py` and `docs_v1`.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
