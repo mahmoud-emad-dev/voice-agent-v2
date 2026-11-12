@@ -211,6 +211,20 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** a stop-word option in the normalization profile, on for the docs profile only, with an abstain floor.
 **How we test against recurrence:** no-answer questions in `tests/test_docs.py` and `docs_v1`.
 
+### 2026-11-12 — A library logs what our code never would
+**What we expected:** request logs without secrets, because our own `woo.request` line names only the path template.
+**What happened:** on staging the HTTP library's own logger wrote `HTTP Request: GET <full URL>` at INFO: the REST OAuth query (consumer key and signature) and an order lookup's key and billing email reached the journal.
+**Root cause / mental model:** a dependency's logger inherits the root level; our tests never ran the real logging setup at INFO with a shop request.
+**What changed:** `configure_logging` keeps the HTTP library's loggers at WARNING; the test store's read key was rotated.
+**How we test against recurrence:** `tests/test_logging.py` runs the real logging setup at INFO and DEBUG with an order lookup and searches the output for the key and email.
+
+### 2026-11-12 — A token the server gives is not a cart the browser holds
+**What we expected:** the cart token read by the widget to name the shopper's own cart, as it did in every development check.
+**What happened:** a first-time guest had no WooCommerce session cookie; the token named a new session the browser never held. The add and our read-back both succeeded, the shop's cart page stayed empty, and the widget said "added".
+**Root cause / mental model:** every check had a browser that already had a cart; a server-side read-back proves the line is in the cart the token names, not in the one the shopper sees.
+**What changed:** the storefront starts the guest session on page load (merchant-side snippet, ADR 0009 amendment); the widget reads the browser's own cart before saying "added".
+**How we test against recurrence:** a browser test where the storefront's cart lacks the line (the widget must not say "added"); deployment checks with a fresh browser.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

@@ -29,7 +29,9 @@ const TEXT = {
     offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
              expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added",
              refused: "The shop could not add it: ask again", cart_expired: "Your cart could not be found: reload the page",
-             unknown: "Not sure it was added: check your cart, or press Add again", in_progress: "Adding…" },
+             unknown: "Not sure it was added: check your cart, or press Add again", in_progress: "Adding…",
+             not_in_shop_cart: "The shop added it, but not to the cart of this browser: reload the page and ask again",
+             unchecked: "The shop added it: open your cart to check" },
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
@@ -48,7 +50,9 @@ const TEXT = {
     offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
              expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة",
              refused: "رفض المتجر الإضافة: اطلب مرة أخرى", cart_expired: "تعذر العثور على سلتك: أعد تحميل الصفحة",
-             unknown: "لسنا متأكدين أنه أضيف: راجع سلتك أو اضغط إضافة مرة أخرى", in_progress: "جارٍ الإضافة…" },
+             unknown: "لسنا متأكدين أنه أضيف: راجع سلتك أو اضغط إضافة مرة أخرى", in_progress: "جارٍ الإضافة…",
+             not_in_shop_cart: "أضافه المتجر لكن ليس إلى سلة هذا المتصفح: أعد تحميل الصفحة واطلب مرة أخرى",
+             unchecked: "أضافه المتجر: افتح سلتك للتأكد" },
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
@@ -376,15 +380,22 @@ class AgentWidget extends HTMLElement {
         note.textContent = this.t.offer[result.status] || this.t.offer.error;
         return;
       }
-      settle(this.t.offer[result.status] || this.t.offer.error);
-      if (result.status !== "added") return;
-      if (this.api.shop) {
-        // The line is already in the shop's own cart: ask the storefront to show it (block
-        // themes listen for this event), never add it a second time through the host.
-        document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
-        if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", status: "done", detail: "shop cart" }]);
+      if (result.status === "added" && this.api.shop) {
+        // "Added" is said only when this browser's own shop cart shows the line: a cart
+        // token the shop handed out can name a session the browser does not hold (a first
+        // visit without the storefront's session snippet, docs/HOST-CONTRACT.md).
+        const seen = await this.api.shopCartHas([result.line?.sku, card.product_id].filter(Boolean));
+        settle(seen === true ? this.t.offer.added : seen === false ? this.t.offer.not_in_shop_cart : this.t.offer.unchecked);
+        // Ask the storefront to show its cart (block themes listen for this event); the
+        // line is never added a second time through the host.
+        if (seen) document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
+        const mirror = seen === true ? { status: "done", detail: "shop cart" }
+          : { status: "failed", detail: seen === false ? "not in this browser's shop cart" : "shop cart unreadable" };
+        if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);
         return;
       }
+      settle(this.t.offer[result.status] || this.t.offer.error);
+      if (result.status !== "added") return;
       // Our cart changed; the page's own cart follows it (a mirror, reported as an ack).
       let mirror = { status: "done", detail: "no host cart" };
       try {

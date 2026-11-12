@@ -4,7 +4,8 @@
 - Date: 2026-11-10
 - Evidence: checks on a hosted WooCommerce 11.3.1 store (a cart started in the browser and
   then added to by the server with the token the browser read; an unknown token on a
-  write), `tests/test_shop_cart.py`, `tests/test_commerce.py`, `tests/test_origin.py`
+  write), `tests/test_shop_cart.py`, `tests/test_commerce.py`, `tests/test_origin.py`;
+  amended 2026-11-12 after the staging deployment (first-time shoppers, see Amendment)
 
 ## Context
 Until P7 the cart was a value in our session, and the page's own cart only mirrored it. A
@@ -64,3 +65,24 @@ Our client to the store keeps no cookies: it serves every shopper of the site.
   its confirms answer `cart_expired`. Such an embedding would need the companion plugin.
 - The copy of the cart in the session can lag the shop; the agent reads the shop when the
   visitor asks about their cart and says so when it cannot.
+
+## Amendment (2026-11-12): the storefront must hold a session before the widget reads its token
+The evidence above covered shoppers who already had a WooCommerce cookie session. On the
+staging deployment a first-time guest had none: WooCommerce starts the guest's session
+cookie only when something is put in the cart, so the widget's same-origin read of the cart
+returned a token naming a fresh session that the browser never holds. The add landed in that
+cart, the read-back confirmed it, and the shop's own cart page stayed empty while the widget
+said "added".
+
+Decision 2 therefore has a merchant-side requirement: **the storefront starts the guest's
+WooCommerce session on front-end page loads** (the storefront session snippet: a few lines
+in the same small file that embeds the widget, see [HOST-CONTRACT](../HOST-CONTRACT.md)).
+This is not the companion plugin rejected above: it adds no endpoint, no permissions and no
+bridge, only starts the session WooCommerce would start at the first add anyway. Rechecked
+on staging with a fresh browser (session cookie on the first load, double click, one line in
+the shop's cart page) and with a returning shopper.
+
+The widget also stops trusting the server's read-back alone: after an `added` it reads the
+storefront's cart in the browser (same origin) and says "added" only when the line is there;
+otherwise it says the shop added it to another cart and asks the visitor to reload, and
+reports the mismatch with the turn's acks.

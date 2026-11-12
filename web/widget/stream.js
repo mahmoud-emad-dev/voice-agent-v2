@@ -92,6 +92,20 @@ export class AgentApi {
     return this.cartToken;
   }
 
+  /** Whether the storefront's cart in this browser holds a line with one of these SKUs:
+   * true/false, or null when it cannot be read. The agent's read-back proves the line is in
+   * the cart its token names; only this read proves it is the cart the shopper sees. */
+  async shopCartHas(skus) {
+    try {
+      const response = await fetch("/wp-json/wc/store/v1/cart", { credentials: "same-origin" });
+      if (!response.ok) return null;
+      const cart = await response.json();
+      return (cart.items || []).some((item) => skus.includes(item.sku));
+    } catch {
+      return null;
+    }
+  }
+
   /** This deployment's widget settings; empty when they cannot be read. */
   async config() {
     try {

@@ -251,6 +251,44 @@ def test_a_cart_offer_adds_only_on_the_visitors_click_and_only_once(tmp_path: Pa
     assert [(a["type"], a["status"]) for a in acks(tmp_path)][-1] == ("cart_mirror", "done")
 
 
+@pytest.mark.parametrize(
+    ("in_browser_cart", "note"),
+    [(True, "Added to your cart"), (False, "not to the cart of this browser")],
+)
+def test_on_a_shop_added_is_said_only_when_this_browsers_cart_shows_the_line(
+    tmp_path: Path, in_browser_cart: bool, note: str
+) -> None:
+    # The page plays a WooCommerce storefront: bootstrap says the shop owns the cart, and
+    # the storefront's own cart (same origin) holds the line or not. A first-time shopper's
+    # token could name a cart the browser does not hold (P7 staging finding).
+    offer = [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "512"})]
+    with shop([[offer, "Confirm on the card to add it."]], tmp_path) as (page, _):
+
+        def bootstrap(route: Any) -> None:
+            answer = route.fetch()
+            route.fulfill(response=answer, json=answer.json() | {"shop": "woocommerce"})
+
+        def shop_cart(route: Any) -> None:
+            items = [{"sku": "NB-PH-001-LAVENDER-512", "quantity": 1}] if in_browser_cart else []
+            route.fulfill(json={"items": items}, headers={"Cart-Token": "browser-cart"})
+
+        page.route("**/api/v1/widget/bootstrap", bootstrap)
+        page.route("**/wp-json/wc/store/v1/cart", shop_cart)
+        page.evaluate("sessionStorage.clear(); localStorage.clear()")
+        page.reload()
+        page.locator("agent-widget .launcher").click()
+        ask(page, "add the S23 Ultra 512 to my cart")
+        page.locator("agent-widget .card.offer button.primary").click()
+        page.wait_for_function(
+            "() => document.querySelector('agent-widget').shadowRoot"
+            ".querySelector('.card.offer .note').textContent !== ''"
+        )
+        shown = page.locator("agent-widget .card.offer .note").inner_text()
+    assert note in shown
+    mirror = [a for a in acks(tmp_path) if a["type"] == "cart_mirror"]
+    assert [m["status"] for m in mirror] == (["done"] if in_browser_cart else ["failed"])
+
+
 def _records(tmp_path: Path) -> list[dict[str, Any]]:
     time.sleep(0.3)
     lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()

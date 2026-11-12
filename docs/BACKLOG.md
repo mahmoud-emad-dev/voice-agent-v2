@@ -13,4 +13,3 @@ Open items with their trigger; each comes from a measured limit or a review, not
 | Customer accounts for orders | Order lookup uses the shop's guest proof only | Logged-in shoppers |
 | pgvector | Not needed at 16–200 products (D-076) | A catalog that no longer fits the process, or several workers |
 | `commerce.effect_settle_s` and the 5-minute timer | Starting controls, kept as measured | Staging shows a different store or webhook behaviour |
-| Prune sync history and handled webhooks | `sync_runs` and `webhook_inbox` keep every row (about 12 MB a year of runs per site at the 5-minute timer) | Before a second commerce site, or when the 0004 tables pass a few MB |

@@ -12,6 +12,23 @@ things through that API, and draws its own highlight around elements the page lo
 The agent's origin must list the site's origin in `VAGENT_HTTP__CORS_ORIGINS`, because
 module scripts and the API calls are cross-origin.
 
+### On a WooCommerce storefront
+The storefront embeds two things, both in one small file of the store (no plugin, no
+secrets): the widget's script tag, and the **storefront session snippet**, which starts the
+guest's WooCommerce session on front-end page loads when there is none yet:
+
+```php
+add_action('wp_loaded', function () {
+    if (is_admin() || wp_doing_ajax() || wp_doing_cron()) { return; }
+    if (!function_exists('WC') || WC()->is_rest_api_request() || !WC()->session) { return; }
+    if (!WC()->session->has_session()) { WC()->session->set_customer_session_cookie(true); }
+});
+```
+
+Without it a first-time shopper's cart token names a cart the browser does not hold, and a
+confirmed line lands where the shopper never sees it ([ADR 0009](adr/0009-shop-cart.md),
+amendment). The widget checks the browser's own cart before it says "added".
+
 On load the widget reads `GET /api/v1/widget/config`. When the deployment keeps visitor
 text (`visitor_text_days` set), it shows a one-line notice with the period before the
 first message.
@@ -60,7 +77,7 @@ The agent's server sends only these semantic commands, derived from verified too
 | `highlight_products` | `locate(id, {reveal: true})` for each id, scroll the first into view, draw numbered rings; replaced by the next highlight, removed when the element leaves the page, at the next message, or after a few seconds |
 | `show_product_preview` | a card in the conversation (photo, name, price, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart()` |
-| `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart` and fires the storefront's `wc-blocks_added_to_cart` event instead ([ADR 0009](adr/0009-shop-cart.md)) |
+| `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart`, reads the storefront's cart (same origin) and says "added" only when the line is there (otherwise "added to another cart: reload", acked as a failed `cart_mirror`), and fires the storefront's `wc-blocks_added_to_cart` event ([ADR 0009](adr/0009-shop-cart.md)) |
 
 | `go_to_page` | `{path, section?}`: once the reply is complete, `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
 | `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
