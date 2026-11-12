@@ -6,10 +6,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
-from vagent.application.cart import CartService
-from vagent.application.services.catalog import CatalogError, CatalogService
+from vagent.application.cart import CartService, options_in
+from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.bootstrap import load_catalogs, load_sites
-from vagent.domain.catalog import Catalog
+from vagent.domain.catalog import Catalog, Category, Localized
 from vagent.domain.sessions import Scope, SessionKey
 
 SCOPE = Scope(tenant_id="demo", site_id="demo-electronics")
@@ -146,3 +146,61 @@ def _repriced(catalog: Catalog, sku: str, price: float) -> Catalog:
         ]
         products.append(p.model_copy(update={"variants": variants}))
     return catalog.model_copy(update={"products": products})
+
+
+def synced_style() -> CatalogService:
+    """The demo catalog, sizes spelled the way catalog sync spells them ("512-gb", "1-tb")."""
+    spell = {"256": "256-gb", "512": "512-gb", "1024": "1-tb"}
+    products = []
+    for p in CATALOG.catalog.products:
+        if "storage" in p.options:
+            p = p.model_copy(
+                update={
+                    "options": {
+                        **p.options,
+                        "storage": [spell.get(v, v) for v in p.options["storage"]],
+                    },
+                    "variants": [
+                        v.model_copy(
+                            update={
+                                "options": {
+                                    **v.options,
+                                    "storage": spell.get(
+                                        v.options["storage"], v.options["storage"]
+                                    ),
+                                }
+                            }
+                        )
+                        for v in p.variants
+                    ],
+                }
+            )
+        products.append(p)
+    return CatalogService(CATALOG.catalog.model_copy(update={"products": products}))
+
+
+def test_a_shops_size_options_are_named_by_their_plain_size() -> None:
+    synced = synced_style()
+    phone = synced.get("NB-PH-001")
+
+    assert options_in(phone, "512", synced) == {"storage": "512-gb"}
+    assert options_in(phone, "512 GB", synced) == {"storage": "512-gb"}
+    assert options_in(phone, "1 TB", synced) == {"storage": "1-tb"}
+    assert synced.storage_offers(phone, ProductQuery(storage_gb=1024))[0].options == {
+        "storage": "1-tb"
+    }
+    assert "NB-PH-001" in [p.id for p in synced.search(ProductQuery(storage_gb=512)).products]
+
+
+def test_only_categories_that_hold_products_are_offered() -> None:
+    empty = Category(
+        slug="uncategorized", parent=None, name=Localized(en="Uncategorized", ar="غير مصنف")
+    )
+    catalog = CatalogService(
+        CATALOG.catalog.model_copy(update={"categories": [*CATALOG.catalog.categories, empty]})
+    )
+
+    slugs = catalog.category_slugs()
+
+    assert "uncategorized" not in slugs
+    assert {"smartphones", "laptops"} <= set(slugs)

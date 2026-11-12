@@ -36,7 +36,7 @@ import structlog
 
 from vagent.application.live import ref_for, same_price
 from vagent.application.ports import CommercePort, SessionStore
-from vagent.application.services.catalog import CatalogError, CatalogService
+from vagent.application.services.catalog import CatalogError, CatalogService, size_gb
 from vagent.domain.cart import Cart, CartLine, CartProposal, ConfirmStatus
 from vagent.domain.catalog import Product, Variant
 from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown, ItemRef, ProviderCart
@@ -412,9 +412,14 @@ def options_in(product: Product, text: str, catalog: CatalogService) -> dict[str
     chosen: dict[str, str] = {}
     for axis, values in product.options.items():
         for value in sorted(values, key=len, reverse=True):
-            if f"-{value}-" in rest:
-                chosen[axis] = value
-                rest = rest.replace(f"-{value}-", "-", 1)
+            # A shop's size slug ("512-gb", "1-tb") is also named by its plain size ("512", "1024").
+            size = size_gb(value)
+            for spelling in (value, str(size)) if size is not None else (value,):
+                if f"-{spelling}-" in rest:
+                    chosen[axis] = value
+                    rest = rest.replace(f"-{spelling}-", "-", 1)
+                    break
+            if axis in chosen:
                 break
     leftover = [w for w in rest.split("-") if w and w not in _NOISE]
     for word in list(leftover):

@@ -129,7 +129,16 @@ class CatalogService:
         return self._by_id.get(product_id.strip().upper())
 
     def category_slugs(self) -> list[str]:
-        return list(self._categories)
+        """The categories that hold products, directly or through a sub-category: a shop's
+        empty ones (WooCommerce's default "uncategorized") are not offered to the model."""
+        held: set[str] = set()
+        for product in self._catalog.products:
+            slug: str | None = product.category
+            while slug and slug not in held:
+                held.add(slug)
+                category = self._categories.get(slug)
+                slug = category.parent if category else None
+        return [slug for slug in self._categories if slug in held]
 
     def brand_name(self, slug: str) -> str:
         return next((b.name for b in self._catalog.brands if b.slug == slug), slug)
@@ -226,7 +235,7 @@ class CatalogService:
         offers = [
             v
             for v in p.variants
-            if v.options.get("storage") == str(q.storage_gb)
+            if size_gb(v.options.get("storage", "")) == q.storage_gb
             and (q.min_price is None or v.price >= q.min_price)
             and (q.max_price is None or v.price <= q.max_price)
             and not (q.in_stock and v.stock_status == "outofstock")
@@ -292,3 +301,12 @@ class CatalogService:
             hits += 1
             total += score
         return total + hits * 10 if hits >= min_hits and hits else 0.0
+
+
+def size_gb(value: str) -> int | None:
+    """A storage option's size in GB, however the catalog spells it: the fixture's "512",
+    or a shop's option slug "512-gb" / "1-tb" (catalog sync). None: not a size."""
+    match = re.fullmatch(r"(\d+)(?:-?(gb|tb))?", value.strip().lower())
+    if not match:
+        return None
+    return int(match[1]) * (1024 if match[2] == "tb" else 1)
