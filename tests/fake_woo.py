@@ -4,7 +4,7 @@ It speaks the Store API shapes checked against a real WooCommerce 11.3 store (pr
 minor-unit strings, Cart-Token header, error codes, the guest order proof), built from a
 fixture catalog: product i gets id 1000 + i, its variations 5000 + a running number. Faults
 can be injected into the next add-to-cart: a timeout after the store applied it, a timeout
-before, or a server error.
+before, a server error, or an applied add whose reply cannot be read.
 
 Cart-Tokens are re-issued on every answer, as WooCommerce does (a signed token around the
 cart session, with a new issue time each second): callers must tell carts apart by the
@@ -23,7 +23,14 @@ from vagent.domain.catalog import Catalog, Product, Variant
 
 # late_apply: the client gives up, the store keeps the request and applies it when the test
 # says (apply_late), as PHP keeps running a request whose client disconnected.
-Fault = Literal["timeout_after_apply", "timeout_before_apply", "late_apply", "server_error"]
+# garbled_after_apply: a 201 whose body is not JSON, as when PHP prints a notice before it.
+Fault = Literal[
+    "timeout_after_apply",
+    "timeout_before_apply",
+    "late_apply",
+    "server_error",
+    "garbled_after_apply",
+]
 
 
 @dataclass
@@ -162,7 +169,12 @@ class FakeWooStore:
             raise httpx2.ReadTimeout("timed out", request=request)
         if fault == "server_error":
             return _error(500, "internal_server_error")
-        return self._cart(token, 201)
+        reply = self._cart(token, 201)
+        if fault == "garbled_after_apply":
+            garbled = b"<b>Notice</b>: deprecated call\n" + reply.content
+            token_header = {"Cart-Token": reply.headers["Cart-Token"]}
+            return httpx2.Response(201, content=garbled, headers=token_header)
+        return reply
 
     def apply_late(self) -> None:
         """The store finishes the requests its clients gave up on."""

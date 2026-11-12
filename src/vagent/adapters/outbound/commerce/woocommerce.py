@@ -16,9 +16,10 @@ as WordPress received it (WC_REST_Authentication::check_oauth_signature).
 
 Failures: reads retry (timeouts, connection failures, 5xx, a 429 with a short Retry-After)
 up to `retries` more times with a short backoff. The one effect, add-to-cart, never retries:
-if it was sent and no answer came, the outcome is unknown (EffectOutcomeUnknown) and the
-caller reads the cart back. Nothing secret is logged: no keys, Cart-Tokens, order keys,
-emails, query strings or bodies; a request is logged as its path template and status.
+if it was sent and no answer came, or the store applied it and its reply cannot be read, the
+outcome is unknown (EffectOutcomeUnknown) and the caller reads the cart back. Nothing secret
+is logged: no keys, Cart-Tokens, order keys, emails, query strings or bodies; a request is
+logged as its path template and status.
 """
 
 import asyncio
@@ -314,7 +315,13 @@ class WooCommerce:
             raise _store_error(response)
         if ref.variation:
             self._parents[ref.variation] = ref.product
-        return await self._cart(response, handle)
+        try:
+            return await self._cart(response, handle)
+        except CommerceError as error:
+            # Woo answered 2xx: the line is in the cart. A reply we cannot read (a body that is
+            # not JSON, a variation lookup that fails) must never pass for a refusal, or the
+            # offer is freed and the next click adds it again; the caller reads the cart back.
+            raise EffectOutcomeUnknown(f"added, reply unreadable: {error.detail}") from error
 
     async def order(self, proof: OrderProof) -> OrderView | None:
         response = await self._client.store(

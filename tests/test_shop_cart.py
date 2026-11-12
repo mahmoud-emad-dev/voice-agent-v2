@@ -163,6 +163,18 @@ async def test_a_timeout_after_the_shop_applied_it_is_reconciled_as_added() -> N
     assert w.adds() == 1 and await w.in_cart(PHONE) == 1  # read back, never sent again
 
 
+async def test_an_applied_add_with_an_unreadable_reply_is_read_back_never_sent_again() -> None:
+    w = await world()
+    offer = await w.offer(PHONE)
+    w.store.fault = "garbled_after_apply"  # 201, then a body that is not JSON
+
+    first = await w.click(offer)
+    again = await w.click(offer, key="click-0002")
+
+    assert (first, again) == ("added", "already_added")
+    assert w.adds() == 1 and await w.in_cart(PHONE) == 1
+
+
 async def test_a_timeout_before_the_shop_applied_it_is_unknown_until_the_cart_says_so() -> None:
     w = await world()
     offer = await w.offer(PHONE)

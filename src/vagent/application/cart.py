@@ -14,7 +14,8 @@ the storefront gave this browser. That effect is sent at most once per offer:
 1. the offer is claimed under the session lock (effect "pending", with the item's quantity
    in the cart just before, and a digest of which cart), so concurrent clicks send one;
 2. the add is sent once and never retried by us;
-3. no answer (EffectOutcomeUnknown): the cart is read back. The quantity grew by the line:
+3. no answer, or an applied add whose reply cannot be read (EffectOutcomeUnknown): the cart
+   is read back. The quantity grew by the line:
    applied. Otherwise the offer stays "unknown" and says so. The shop keeps running a
    request our client gave up on (its own limits allow about a minute), so a later click
    only reads the cart until SETTLE has passed since the send; after that, a cart still at

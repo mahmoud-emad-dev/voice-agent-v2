@@ -280,13 +280,14 @@ def store() -> FakeWooStore:
     return FakeWooStore(CATALOG)
 
 
-async def test_a_timeout_after_the_store_applied_the_add_is_an_unknown_outcome(
-    store: FakeWooStore,
+@pytest.mark.parametrize("fault", ["timeout_after_apply", "garbled_after_apply"])
+async def test_an_add_the_store_applied_without_a_readable_answer_is_an_unknown_outcome(
+    store: FakeWooStore, fault: str
 ) -> None:
     woo = fake_woo(store)
     ref = _fake_refs(store)["NB-PH-007"]
     handle = (await woo.read_cart(None)).handle
-    store.fault = "timeout_after_apply"
+    store.fault = fault  # type: ignore[assignment]
 
     with pytest.raises(EffectOutcomeUnknown):
         await woo.add_to_cart(handle, ref, 1)
@@ -308,6 +309,30 @@ async def test_an_effect_without_an_answer_is_unknown_and_never_retried(
         await woo.add_to_cart(handle, ref, 1)
 
     assert store.requests.count("POST /cart/add-item") == 1
+
+
+async def test_an_applied_add_whose_cart_cannot_be_read_is_never_a_refusal() -> None:
+    # Woo added the line (201), but the reply names a variation this process has not seen
+    # and the product read that resolves it fails: a refusal here would free the offer and
+    # the next click would add the line again.
+    adds = []
+
+    def store(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "POST":
+            adds.append(request)
+            item = {"id": 77, "key": "k", "type": "variation", "quantity": 1, "prices": {}}
+            return httpx2.Response(201, headers={"Cart-Token": "tok"}, json={"items": [item]})
+        return httpx2.Response(503)  # GET /products/77
+
+    connection = WooConnection(
+        base_url="http://10.0.0.9", home_url="https://shop.example", consumer_key="k",
+        consumer_secret="s", retries=0,
+    )  # fmt: skip
+    woo = WooCommerce(WooClient(connection, transport=httpx2.MockTransport(store)))
+
+    with pytest.raises(EffectOutcomeUnknown):
+        await woo.add_to_cart("tok", ItemRef(product="5"), 1)
+    assert len(adds) == 1
 
 
 async def test_an_effect_that_never_reached_the_store_is_a_plain_failure() -> None:

@@ -303,8 +303,9 @@ class CommercePort(Protocol):
 
     async def add_to_cart(self, handle: str, ref: ItemRef, quantity: int) -> ProviderCart:
         """Add `quantity` of the item to the cart and return the cart as the backend now
-        holds it. Raises CommerceError when the backend refused (nothing changed), and
-        EffectOutcomeUnknown when the request may have reached it without an answer."""
+        holds it. Raises CommerceError only when the backend refused (nothing changed), and
+        EffectOutcomeUnknown when the request may have reached it without an answer, or was
+        applied and its answer cannot be read."""
         ...
 
     async def order(self, proof: OrderProof) -> OrderView | None:
