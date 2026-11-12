@@ -23,11 +23,19 @@ from sqlalchemy import URL, create_engine, make_url, text
 
 ROOT = Path(__file__).parents[1]
 ADMIN_URL = os.environ.get("VAGENT_TEST_DATABASE_URL")
-TABLES = ("preferences", "messages", "sessions", "visitors", "sites", "tenants")
+TABLES = (
+    "webhook_inbox", "sync_runs", "catalog_state", "catalog_variants", "catalog_products",
+    "catalog_categories", "preferences", "messages", "sessions", "visitors", "sites", "tenants",
+)  # fmt: skip
 # Roles belong to the whole server, not to one database: one password per role for the whole
 # test run, so creating another database never invalidates the URLs of an open one. Random,
 # for servers reached over TCP (CI); a socket with trust ignores them.
 PASSWORDS = {role: secrets.token_urlsafe(16) for role in ("vagent_migrate", "vagent")}
+
+# The hosted WooCommerce test store, when the run may reach it: base URL, home URL and a
+# folder of key files. Empty when any is missing (those tests skip).
+_WOO = {k: os.environ.get(f"VAGENT_TEST_WOO_{k}") for k in ("BASE_URL", "HOME_URL", "SECRETS")}
+LIVE_WOO: dict[str, str] = {k: v for k, v in _WOO.items() if v} if all(_WOO.values()) else {}
 
 needs_postgres = pytest.mark.skipif(
     not ADMIN_URL, reason="VAGENT_TEST_DATABASE_URL not set: no PostgreSQL to test against"

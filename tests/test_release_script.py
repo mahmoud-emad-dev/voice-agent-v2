@@ -13,6 +13,8 @@ UNITS = (
     "vagent-prune.timer",
     "vagent-db-backup.service",
     "vagent-db-backup.timer",
+    "vagent-catalog.service",
+    "vagent-catalog.timer",
 )
 
 

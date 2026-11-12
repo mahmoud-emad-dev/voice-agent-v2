@@ -3,7 +3,8 @@
 Products and policies are different units. A product (variants inside it) is one unit: its
 text is short, so it is never chunked. A policy is split along its own structure: one unit
 per section and one per FAQ entry, each keeping the policy id, title, heading, language and
-effective date.
+effective date. A help page (DocsLibrary) is split the same way: one unit per section,
+keeping its page, anchor and language (a help site writes each language as its own pages).
 
 How a product becomes searchable text is a versioned template, itself a retrieval knob:
 more fields can help vague queries or pollute exact ones, and only the dev set says which.
@@ -17,8 +18,9 @@ from typing import Literal
 
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import PolicyBook, Product
+from vagent.domain.docs import DocsLibrary
 
-UnitKind = Literal["product", "policy_section", "faq"]
+UnitKind = Literal["product", "policy_section", "faq", "docs_section"]
 ProductTemplate = Literal["names_v1", "short_v1", "full_v1"]
 PRODUCT_TEMPLATES: tuple[ProductTemplate, ...] = ("names_v1", "short_v1", "full_v1")
 
@@ -27,13 +29,13 @@ PRODUCT_TEMPLATES: tuple[ProductTemplate, ...] = ("names_v1", "short_v1", "full_
 class SearchDoc:
     """One retrieval unit: its id, the text indexed for it, and what to cite."""
 
-    id: str  # product id, "policy:<id>#<heading-slug>" or "faq:<id>"
+    id: str  # product id, "policy:<id>#<heading-slug>", "faq:<id>" or "<page path>#<anchor>"
     kind: UnitKind
     text: str  # what lexical and dense retrieval see (both languages)
     title: str  # short English label for traces and evidence
     source: str  # provenance: where the unit's facts come from
     source_url: str | None
-    version: str  # catalog version or policy effective date
+    version: str  # catalog version, policy effective date or docs library version
 
 
 def product_text(product: Product, catalog: CatalogService, template: ProductTemplate) -> str:
@@ -115,3 +117,25 @@ def policy_docs(book: PolicyBook) -> list[SearchDoc]:
             )
         )
     return docs
+
+
+def docs_unit_id(path: str, anchor: str) -> str:
+    return f"{path}#{anchor}"
+
+
+def docs_units(library: DocsLibrary) -> list[SearchDoc]:
+    """One unit per section of every help page; the page title and heading lead its text,
+    since visitors often ask in the heading's words ("factory reset")."""
+    return [
+        SearchDoc(
+            id=docs_unit_id(page.path, section.anchor),
+            kind="docs_section",
+            text="\n".join((f"{page.title} > {section.heading}", section.text)),
+            title=f"{page.title} > {section.heading}",
+            source=library.source,
+            source_url=page.path,
+            version=library.version,
+        )
+        for page in library.pages
+        for section in page.sections
+    ]

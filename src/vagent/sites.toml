@@ -43,3 +43,25 @@ tool_constraints = [
   "cannot place orders or take payment",
   "cannot add to the cart itself: only the visitor's click on the offer card does",
 ]
+
+# A product's help website, not a shop: no catalog, no cart. Its answers come from its own
+# pages (served at /docs/, read at startup), and the agent takes the visitor to the section.
+[demo-docs]
+tenant_id = "demo-docs"
+name = "Sakan Hub help"
+kind = "help website for the Sakan Hub, a smart-home hub"
+country = "EG"
+currency = "EGP"
+primary_language = "ar"
+tone = "calm and practical, like a patient support technician"
+capabilities = ["general advice on smart-home setup"]
+constraints = ["cannot see the help pages yet"]
+prompt = "docs_v1"
+docs = "/docs"
+tool_capabilities = [
+  "answer from the site's help pages and show the section that answers",
+]
+tool_constraints = [
+  "cannot see the visitor's account, devices or orders",
+  "cannot contact support for the visitor",
+]

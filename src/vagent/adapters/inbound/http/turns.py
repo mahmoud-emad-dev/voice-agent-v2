@@ -52,6 +52,7 @@ class TurnBody(BaseModel):
     session_id: str | None = Field(default=None, pattern=_SESSION_ID)
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     page: PageState | None = None
+    shop_cart: str | None = Field(default=None, max_length=1024, repr=False)
 
     def request(self, scope: VisitorScope) -> TurnRequest:
         return TurnRequest(
@@ -60,6 +61,7 @@ class TurnBody(BaseModel):
             session_id=self.session_id,
             message=self.message,
             page=self.page,
+            shop_cart=self.shop_cart,
         )
 
 
@@ -75,6 +77,8 @@ class CartConfirmBody(BaseModel):
 
     session_id: str = Field(pattern=_SESSION_ID)
     idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    # Commerce sites: the storefront's cart token in this browser (never logged).
+    shop_cart: str | None = Field(default=None, max_length=1024, repr=False)
 
 
 # Provider failures are ours, not the caller's: they map to 5xx with a stable code.
@@ -160,6 +164,7 @@ async def confirm_cart(
         visitor_id=scope.visitor_id,
         session_id=body.session_id,
         idempotency_key=body.idempotency_key,
+        shop_cart=body.shop_cart,
     )
     try:
         done = await service.confirm_cart(proposal_id, click)

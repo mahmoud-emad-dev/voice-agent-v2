@@ -37,6 +37,7 @@ def shop(
     tmp_path: Path,
     limits: dict[str, int] | None = None,
     visitor_text: bool = False,
+    start: str = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}",
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open."""
     model = FakeTextModel(scripts=scripts)
@@ -47,7 +48,7 @@ def shop(
             "trace_visitor_content": visitor_text,
         },
         model={"tools": True},
-        http={"widget_dir": ROOT / "web" / "widget"},
+        http={"widget_dir": ROOT / "web" / "widget", "docs_dir": ROOT / "web" / "docs-site"},
         limits=limits or {},
     )
     app = create_app(settings, model)
@@ -64,7 +65,7 @@ def shop(
         with playwright.sync_playwright() as p:
             browser = p.chromium.launch(channel="chrome", headless=True)
             page = browser.new_page(viewport={"width": 1280, "height": 860})
-            page.goto(f"{base}/test-host/index.html?catalog=/fixture/catalog.json&api={base}")
+            page.goto(base + start.format(base=base))
             page.locator("agent-widget .launcher").click()
             yield page, model
             browser.close()
@@ -250,7 +251,67 @@ def test_a_cart_offer_adds_only_on_the_visitors_click_and_only_once(tmp_path: Pa
     assert [(a["type"], a["status"]) for a in acks(tmp_path)][-1] == ("cart_mirror", "done")
 
 
+@pytest.mark.parametrize(
+    ("in_browser_cart", "note"),
+    [(True, "Added to your cart"), (False, "not to the cart of this browser")],
+)
+def test_on_a_shop_added_is_said_only_when_this_browsers_cart_shows_the_line(
+    tmp_path: Path, in_browser_cart: bool, note: str
+) -> None:
+    # The page plays a WooCommerce storefront: bootstrap says the shop owns the cart, and
+    # the storefront's own cart (same origin) holds the line or not. A first-time shopper's
+    # token could name a cart the browser does not hold (P7 staging finding).
+    offer = [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "512"})]
+    with shop([[offer, "Confirm on the card to add it."]], tmp_path) as (page, _):
+
+        def bootstrap(route: Any) -> None:
+            answer = route.fetch()
+            route.fulfill(response=answer, json=answer.json() | {"shop": "woocommerce"})
+
+        def shop_cart(route: Any) -> None:
+            items = [{"sku": "NB-PH-001-LAVENDER-512", "quantity": 1}] if in_browser_cart else []
+            route.fulfill(json={"items": items}, headers={"Cart-Token": "browser-cart"})
+
+        page.route("**/api/v1/widget/bootstrap", bootstrap)
+        page.route("**/wp-json/wc/store/v1/cart", shop_cart)
+        page.evaluate("sessionStorage.clear(); localStorage.clear()")
+        page.reload()
+        page.locator("agent-widget .launcher").click()
+        ask(page, "add the S23 Ultra 512 to my cart")
+        page.locator("agent-widget .card.offer button.primary").click()
+        page.wait_for_function(
+            "() => document.querySelector('agent-widget').shadowRoot"
+            ".querySelector('.card.offer .note').textContent !== ''"
+        )
+        shown = page.locator("agent-widget .card.offer .note").inner_text()
+    assert note in shown
+    mirror = [a for a in acks(tmp_path) if a["type"] == "cart_mirror"]
+    assert [m["status"] for m in mirror] == (["done"] if in_browser_cart else ["failed"])
+
+
 def _records(tmp_path: Path) -> list[dict[str, Any]]:
     time.sleep(0.3)
     lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines]
+
+
+def test_a_help_answer_opens_its_page_and_frames_the_section(tmp_path: Path) -> None:
+    reset = "/docs/en/troubleshooting.html"
+    script: list[Step] = [
+        [ToolCall("c1", "search_docs", {"query": "factory reset"})],
+        [ToolCall("c2", "show_docs_section", {"page": reset, "section": "factory-reset"})],
+        "Hold the back button for 20 seconds (Troubleshooting, Factory reset).",
+    ]
+    with shop([script], tmp_path, start="/docs/en/setup.html") as (page, _):
+        page.locator("agent-widget textarea").fill("how do I factory reset the hub?")
+        page.keyboard.press("Enter")
+        page.wait_for_url(f"**{reset}")  # the page moves once the reply is complete
+        page.locator("agent-widget .fx .ring").wait_for()
+        shot(page, "docs-section")
+
+        framed = rings(page)  # each ring names what it frames
+        replies = page.locator("agent-widget .msg.assistant").all_inner_texts()
+
+    assert replies and "20 seconds" in replies[-1]  # the conversation came along, open
+    assert framed == ["factory-reset"]  # that section of the new page, nothing else
+    assert [a["type"] for a in acks(tmp_path)] == ["go_to_page"]

@@ -4,6 +4,7 @@ Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-lev
 `app`) lets every test and process build an isolated app from its own Settings.
 """
 
+import asyncio
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -18,24 +19,31 @@ from vagent import __version__
 from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
+from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.otlp import TraceExporter
+from vagent.adapters.outbound.postgres.catalog_store import PostgresCatalogStore
 from vagent.adapters.outbound.postgres.database import check_schema, create_engine
 from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenceStore
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
 from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
+from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
 from vagent.application.identity import VisitorTokens
 from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.bootstrap import (
+    build_commerce,
     build_model,
     build_retrieval,
     build_turn_service,
     load_catalogs,
     load_policies,
     load_sites,
+    webhook_secret,
+    woo_client,
 )
 from vagent.config import Settings
+from vagent.domain.sessions import Scope
 from vagent.observability.logging import configure_logging
 from vagent.observability.measurement import TurnRecord, append_record
 
@@ -65,7 +73,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         if settings.summary_model and model is None:
             summary_model = build_model(settings.summary_model)
         loaded.append("model")
-        sites = app.state.sites = load_sites()
+        sites = app.state.sites = load_sites(extra=settings.sites.extra_file)
+        if engine is None and any(site.commerce for site in sites.values()):
+            raise ValueError("a site with a commerce backend needs database.url (its catalog)")
         sessions, preferences = None, None
         app.state.visitors = InMemoryVisitorStore()
         if engine is not None:
@@ -81,6 +91,36 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         catalogs, policies = load_catalogs(sites), load_policies(sites)
         loaded.append("catalogs")
         retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
+        refresher: asyncio.Task[None] | None = None
+        sources: list[WooCatalog] = []
+        inbox = InboxProcessor({}, lambda: None)
+        if engine is not None:
+            # Commerce sites: the synchronized catalog from the database, swapped in with its
+            # retrievers whenever the sync moves its version; webhook deliveries processed
+            # here as they arrive (the timer's sync is the safety net).
+            store = app.state.catalog_store = PostgresCatalogStore(engine)
+            site_catalogs = SiteCatalogs(
+                store,
+                sites,
+                catalogs,
+                retrieval.sites,
+                lambda site_id, catalog: retrieval.build_site(catalog, policies.get(site_id)),
+            )
+            await site_catalogs.refresh_all()
+            syncs: dict[str, CatalogSync] = {}
+            for site_id in site_catalogs.site_ids:
+                site = sites[site_id]
+                sources.append(WooCatalog(woo_client(site, settings.commerce)))
+                syncs[site_id] = CatalogSync(
+                    store, sources[-1], Scope(tenant_id=site.tenant_id, site_id=site_id)
+                )
+                if (secret := webhook_secret(site, settings.commerce)) is not None:
+                    app.state.webhook_secrets[site_id] = secret
+            inbox = InboxProcessor(syncs, site_catalogs.wake.set)
+            if syncs:
+                refresher = asyncio.create_task(site_catalogs.run(settings.commerce.refresh_s))
+        app.state.inbox = inbox
+        commerce = build_commerce(sites, settings.commerce)
         loaded.append("retrieval")
         exporter = app.state.trace_exporter = _trace_exporter(settings)
         app.state.turn_service = build_turn_service(
@@ -94,6 +134,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             catalogs=catalogs,
             policies=policies,
             retrieval=retrieval,
+            commerce=commerce,
         )
         loaded.append("turns")
         logger.info("startup complete", version=__version__, **text_model.info.model_dump())
@@ -102,6 +143,13 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         finally:
             # Stop advertising readiness before anything is released.
             loaded.clear()
+            if refresher is not None:
+                refresher.cancel()
+            await inbox.aclose()
+            for source in sources:
+                await source.aclose()
+            for backend in commerce.values():
+                await backend.aclose()
             await app.state.turn_service.aclose()
             await retrieval.aclose()
             if exporter:
@@ -121,12 +169,20 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.loaded = []
     app.state.database = None
     app.state.sites = {}
+    app.state.webhook_secrets = {}
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
-    if settings.http.cors_origins:
+    # A merchant site's storefront calls the API from its own origin. CORS only lets its
+    # browser read the answers; the boundary is the bootstrap's origin check (widget.py).
+    merchants = [
+        origin
+        for site in load_sites(extra=settings.sites.extra_file).values()
+        for origin in site.allowed_origins
+    ]
+    if origins := list(dict.fromkeys([*settings.http.cors_origins, *merchants])):
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=settings.http.cors_origins,
+            allow_origins=origins,
             allow_methods=["GET", "POST", "DELETE"],
             allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
             expose_headers=["X-Request-ID"],
@@ -138,6 +194,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
         app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
+    docs_dir = settings.http.docs_dir
+    if docs_dir and docs_dir.is_dir():
+        app.mount("/docs", StaticFiles(directory=docs_dir, html=True), name="docs")
     if site_dir := settings.http.site_dir:
         if not site_dir.is_dir():
             raise ValueError(f"http.site_dir {site_dir} is not a folder")

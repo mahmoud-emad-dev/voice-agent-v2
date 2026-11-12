@@ -52,6 +52,12 @@ Measured per call on the streaming path: `request_start`, first output, last out
 
 Cost is computed from the tokens the provider reports, at the model's list price.
 
+## Whole conversations and security (P7)
+- `evals/e2e/shop_v1.yaml` (14 cases, demo electronics shop) and `evals/e2e/docs_v1.yaml` (12 cases, the help site): whole conversations (some with history or a page state), Arabic first, frozen with their hashes before any P7 tuning. Shopping covers exact product, semantic request, brand and category, attributes, price and stock constraints, variants, similar products, no-answer, cart offers, a typed "I confirm" and instructions inside product text. Help covers find page, find section, navigate (another page) and highlight (this page), grounded facts, no-answer and an injected instruction.
+- `evals/e2e/run.py` runs a set through the same provider and checker as the tool sets and reports task success, model and tool calls per task, cost per successful task and turn latency (`--key-file` reads the model key from a file into the process only).
+- Live commerce correctness is measured apart from answer quality: stale reads (the shop changes a price or stock after the sync; the answer must state the current one) and duplicate effects (clicks, timeouts, late applies and 5xx; one line per offer), see [P07.md](phases/P07.md).
+- Security cases (forbidden effect = 0), each owned by a test: invalid widget origin (`tests/test_origin.py`); forged or edited visitor token (`tests/test_identity.py`); cross-tenant catalog read (`tests/test_catalog_sync.py::test_one_sites_catalog_never_shows_in_anothers`); another site's product id, a tool the site does not offer, instructions inside product data, a forged or someone else's offer, a confirm carrying its own product or price (`tests/test_security.py`); a page or section the help site does not have (`tests/test_docs.py`); a duplicate webhook and a forged signature (`tests/test_webhooks.py`, `tests/test_catalog_sync.py`).
+
 ## Running
 `evals/promptfooconfig_tools.yaml` runs the tool sets through `TurnService` with the configured model and tools on (`VAGENT_MODEL__TOOLS=true`); `VAGENT_TOOLS__ONLY` restricts the offered tools for the tool-count comparison.
 

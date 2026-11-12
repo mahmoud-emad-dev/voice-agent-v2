@@ -66,7 +66,7 @@ class AbstainConfig(_Knobs):
 class RetrievalProfile(_Knobs):
     name: str
     version: str
-    unit: Literal["product", "policy"]
+    unit: Literal["product", "policy", "docs"]
     template: ProductTemplate = "short_v1"  # products only
     normalization: NormalizationProfile = NormalizationProfile()
     filter_extraction: Literal["tool_args", "rules"] = "tool_args"

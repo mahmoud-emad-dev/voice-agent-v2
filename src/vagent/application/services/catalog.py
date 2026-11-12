@@ -29,6 +29,12 @@ CatalogErrorCode = Literal[
     "choose_option",  # the product has variants and the visitor has not chosen one
     "out_of_stock",
     "not_enough_stock",
+    "no_longer_sold",  # the shop does not sell it now (deleted, hidden, not purchasable)
+    "shop_unavailable",  # the shop could not be asked; an action needs its live terms
+    "unknown_page",  # a help page the site does not have
+    "unknown_section",  # a section the help page does not have
+    "order_not_found",  # no order matches that number, key and email (one answer for all)
+    "too_many_attempts",  # too many failed order lookups in this conversation
 ]
 
 
@@ -123,7 +129,16 @@ class CatalogService:
         return self._by_id.get(product_id.strip().upper())
 
     def category_slugs(self) -> list[str]:
-        return list(self._categories)
+        """The categories that hold products, directly or through a sub-category: a shop's
+        empty ones (WooCommerce's default "uncategorized") are not offered to the model."""
+        held: set[str] = set()
+        for product in self._catalog.products:
+            slug: str | None = product.category
+            while slug and slug not in held:
+                held.add(slug)
+                category = self._categories.get(slug)
+                slug = category.parent if category else None
+        return [slug for slug in self._categories if slug in held]
 
     def brand_name(self, slug: str) -> str:
         return next((b.name for b in self._catalog.brands if b.slug == slug), slug)
@@ -220,12 +235,17 @@ class CatalogService:
         offers = [
             v
             for v in p.variants
-            if v.options.get("storage") == str(q.storage_gb)
+            if size_gb(v.options.get("storage", "")) == q.storage_gb
             and (q.min_price is None or v.price >= q.min_price)
             and (q.max_price is None or v.price <= q.max_price)
             and not (q.in_stock and v.stock_status == "outofstock")
         ]
         return sorted(offers, key=lambda v: v.price)
+
+    def matches(self, p: Product, q: ProductQuery) -> bool:
+        """Whether a product (possibly on newer terms than the catalog's) meets the query's
+        hard constraints; `q` as resolved by `search`."""
+        return self._matches(p, q)
 
     def _matches(self, p: Product, q: ProductQuery) -> bool:
         if q.category and not self.in_category(p, q.category):
@@ -281,3 +301,12 @@ class CatalogService:
             hits += 1
             total += score
         return total + hits * 10 if hits >= min_hits and hits else 0.0
+
+
+def size_gb(value: str) -> int | None:
+    """A storage option's size in GB, however the catalog spells it: the fixture's "512",
+    or a shop's option slug "512-gb" / "1-tb" (catalog sync). None: not a size."""
+    match = re.fullmatch(r"(\d+)(?:-?(gb|tb))?", value.strip().lower())
+    if not match:
+        return None
+    return int(match[1]) * (1024 if match[2] == "tb" else 1)

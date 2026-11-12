@@ -13,6 +13,11 @@ that set, and every price and stock level in the result is read from the catalog
 again, never from the index. The evidence pack and the retrieval trace go to the turn
 record, not to the model.
 
+On a commerce site the catalog is a synchronized copy: every product a tool returns is
+re-priced from the shop's live offers first (application/live.py); what the shop no longer
+sells is dropped, and the hard constraints are applied again to the live terms. When the
+shop cannot be asked the result says the terms are unverified.
+
 Hard constraints (category, brand, storage, price bounds) are filters over every product
 returned and over the page listing, never a ranking signal. One the model left out of its
 arguments is still applied when the visitor's own words state it unambiguously (the rule
@@ -26,13 +31,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.application.cart import MAX_QUANTITY
+from vagent.application import live
+from vagent.application.cart import MAX_QUANTITY, mirror_cart
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import ProductFilters, extract_filters
 from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
+from vagent.domain.commerce import CommerceError, OrderProof
 from vagent.domain.events import (
     CartLineProposed,
     CartViewed,
@@ -113,6 +120,8 @@ class SearchProductsResult(BaseModel):
     total: int
     products: list[ProductBrief]  # the first `limit`, in this order
     note: str | None = None
+    # Commerce sites: false when the shop could not confirm prices and stock just now.
+    terms_verified: bool | None = None
 
 
 async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
@@ -137,6 +146,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         return await _retrieve_products(request, ctx)
     outcome = catalog.search(request)
     q = outcome.query
+    products, total, verified = await _live(ctx, outcome.products, outcome.total, q)
     applied = {
         k: v
         for k, v in {
@@ -156,19 +166,20 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
     note = None
     if outcome.relaxed:
         note = "no product matched every word of the query; these match all but one"
-    elif not outcome.total:
+    elif not total:
         note = "nothing matches: say so; do not suggest products that were not returned"
     found = ProductsFound(
         search=SearchFilters.model_validate(applied),
-        product_ids=[p.id for p in outcome.products],
-        total=outcome.total,
+        product_ids=[p.id for p in products],
+        total=total,
     )
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
-            total=outcome.total,
-            products=[_brief(p, catalog, q) for p in outcome.products],
-            note=note,
+            total=total,
+            products=[_brief(p, catalog, q) for p in products],
+            note=_with_unverified(note, verified),
+            terms_verified=verified,
         ),
         (found,),
     )
@@ -193,7 +204,8 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     result = await ctx.retrieval.products.retrieve(
         request.query, filters, within=[p.id for p in valid.products], limit=request.limit
     )
-    products = [catalog.get(h.id) for h in result.hits]  # live price and stock
+    products = [catalog.get(h.id) for h in result.hits]  # the catalog's price and stock
+    products, _, verified = await _live(ctx, products, len(products), q)
     applied: dict[str, str | float | bool] = {"query": request.query}
     for key, value in (
         ("category", q.category),
@@ -222,17 +234,38 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied=applied,
             total=len(products),
             products=[_brief(p, catalog, q) for p in products],
-            note=note,
+            note=_with_unverified(note, verified),
+            terms_verified=verified,
         ),
         (found,),
-        trace=_retrieval_trace(result),
+        trace=retrieval_trace(result),
     )
 
 
 _ALL = 10_000  # "every allowed product" for the filter stage
 
 
-def _retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
+async def _live(
+    ctx: ToolContext, products: list[Product], total: int, q: ProductQuery
+) -> tuple[list[Product], int, bool | None]:
+    """The products on the shop's live terms, still meeting the query's hard constraints;
+    the total less those that no longer do. Unchanged on a site without a shop backend."""
+    if ctx.commerce is None:
+        return products, total, None
+    checked = await live.check(ctx.commerce, products)
+    if not checked.verified:
+        return products, total, False
+    kept = [p for p in checked.products if _catalog(ctx).matches(p, q)]
+    return kept, max(total - (len(products) - len(kept)), len(kept)), True
+
+
+def _with_unverified(note: str | None, verified: bool | None) -> str | None:
+    if verified is not False:
+        return note
+    return f"{note}; {live.UNVERIFIED_NOTE}" if note else live.UNVERIFIED_NOTE
+
+
+def retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
     t = result.trace
     return {
         "evidence": evidence(result).model_dump(mode="json", exclude_none=True),
@@ -366,11 +399,19 @@ class ProductDetails(BaseModel):
     warranty_months: int
     rating: float
     rating_count: int
+    terms_verified: bool | None = None  # commerce sites: see SearchProductsResult
+    note: str | None = None
 
 
 async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
     catalog = _catalog(ctx)
     p = catalog.get(args.product_id)
+    verified = None
+    if ctx.commerce is not None:
+        checked = await live.check(ctx.commerce, [p])
+        if checked.gone:
+            raise CatalogError("no_longer_sold", "the shop no longer sells this product")
+        p, verified = checked.products[0], checked.verified
     return ToolOutput(
         ProductDetails(
             id=p.id,
@@ -394,6 +435,8 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             warranty_months=p.warranty_months,
             rating=p.rating,
             rating_count=p.rating_count,
+            terms_verified=verified,
+            note=_with_unverified(None, verified),
         ),
         (ProductViewed(product_id=p.id),),
     )
@@ -437,7 +480,7 @@ async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
     if args.question and ctx.retrieval and ctx.retrieval.policies:
         result = await ctx.retrieval.policies.retrieve(args.question, limit=3)
         passages = [_passage(ctx.policies, h.id, lang) for h in result.hits]
-        trace = _retrieval_trace(result)
+        trace = retrieval_trace(result)
     return ToolOutput(
         PolicyResult(
             topic=policy.id,
@@ -482,10 +525,20 @@ class CartResult(BaseModel):
     items: list[CartLineBrief]
     count: int
     subtotal: float
+    note: str | None = None
 
 
 async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
-    cart = ctx.session.cart
+    cart, note = ctx.session.cart, None
+    if ctx.commerce is not None:
+        # The shop owns the cart: read the one this browser has (the shopper may have changed
+        # it on the storefront); the session's copy only when the shop cannot be asked.
+        try:
+            if ctx.shop_cart is None:
+                raise CommerceError("rejected", "no shop cart was sent")
+            cart = mirror_cart(await ctx.commerce.read_cart(ctx.shop_cart), _catalog(ctx))
+        except CommerceError:
+            note = "the shop cart could not be read just now: this is the last copy we saw"
     return ToolOutput(
         CartResult(
             items=[
@@ -500,6 +553,7 @@ async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
             ],
             count=cart.count,
             subtotal=cart.subtotal,
+            note=note,
         ),
         (CartViewed(count=cart.count),),
     )
@@ -540,7 +594,7 @@ class ProposalResult(BaseModel):
 async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
     assert ctx.cart is not None  # the runner checks `requires`
     proposal = await ctx.cart.propose(
-        _catalog(ctx), ctx.session.key, args.product_id, args.quantity, args.variant
+        _catalog(ctx), ctx.session.key, args.product_id, args.quantity, args.variant, ctx.commerce
     )
     line = proposal.line
     return ToolOutput(
@@ -561,6 +615,69 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
                 unit_price=line.unit_price,
             ),
         ),
+    )
+
+
+# ---- lookup_order -----------------------------------------------------------------------
+
+# Failed lookups a conversation may make: the proof is not guessable, but a model talked
+# into trying many keys or emails should stop early (per process; bounded).
+MAX_FAILED_LOOKUPS = 5
+_failed_lookups: dict[str, int] = {}
+
+
+class LookupOrderArgs(_Args):
+    order_id: int = Field(ge=1, le=10**12, description="The order number the visitor gave.")
+    order_key: str = Field(
+        pattern=r"^wc_order_[A-Za-z0-9]{6,40}$",
+        description=(
+            "The order key from the visitor's confirmation email or order-received link "
+            '(starts with "wc_order_"), exactly as they gave it.'
+        ),
+    )
+    email: str = Field(
+        min_length=3, max_length=200, description="The billing email of the order, as given."
+    )
+
+
+class OrderLine(BaseModel):
+    name: str
+    quantity: int
+
+
+class OrderResult(BaseModel):
+    order_id: int
+    status: str  # the shop's status: pending, processing, on-hold, completed, cancelled...
+    items: list[OrderLine]
+    total: float
+    currency: str | None = None
+
+
+async def lookup_order(args: LookupOrderArgs, ctx: ToolContext) -> ToolOutput:
+    assert ctx.commerce is not None  # the runner checks `requires`
+    session = ctx.session.session_id
+    if _failed_lookups.get(session, 0) >= MAX_FAILED_LOOKUPS:
+        raise CatalogError("too_many_attempts", "ask the visitor to contact the shop instead")
+    proof = OrderProof(order_id=args.order_id, order_key=args.order_key, email=args.email)
+    try:
+        view = await ctx.commerce.order(proof)
+    except CommerceError as error:
+        raise CatalogError("shop_unavailable", "the shop could not be asked just now") from error
+    if view is None:
+        if len(_failed_lookups) > 10_000:
+            _failed_lookups.clear()
+        _failed_lookups[session] = _failed_lookups.get(session, 0) + 1
+        # One answer for a wrong number, key or email: nothing to tell them apart by.
+        raise CatalogError("order_not_found", "no order matches that number, key and email")
+    return ToolOutput(
+        OrderResult(
+            order_id=view.order_id,
+            status=view.status,
+            items=[OrderLine(name=i.name, quantity=i.quantity) for i in view.items],
+            total=view.total,
+            currency=view.currency,
+        ),
+        (),
     )
 
 
@@ -644,6 +761,22 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=propose_add_to_cart,
             requires=frozenset({"catalog", "cart"}),
+        ),
+        ToolSpec(
+            name="lookup_order",
+            description=(
+                "The status and items of one of the visitor's own orders, read from the shop. "
+                "Needs all three from the visitor: the order number, the order key from their "
+                "confirmation email or order-received page, and the billing email. Never guess "
+                "or reuse them from another order; if one is missing, ask for it. It only reads: "
+                "it cannot change, cancel or pay for an order."
+            ),
+            args=LookupOrderArgs,
+            authority="read",
+            group="cart",
+            handler=lookup_order,
+            requires=frozenset({"shop"}),
+            timeout_s=4.0,
         ),
     )
 )

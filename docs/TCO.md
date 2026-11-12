@@ -40,3 +40,16 @@ designed. The next step up is a paid model key (cost above), not a bigger machin
 
 Sources (read 2026-10-31): Gemini API pricing (ai.google.dev/gemini-api/docs/pricing), Hetzner Cloud
 (hetzner.com/cloud/regular-performance). Measurements: the P5 phase contract and its build report.
+
+## P7: a synchronized shop and a help site (2026-11-11)
+| Item | Measured | Note |
+|---|---|---|
+| Catalog sync | full 1.5–1.7 s, poll 1.3–1.4 s for 16 products (6–7 requests) | timer every 5 min, oneshot unit, pool 1+1; reconcile hourly |
+| Store calls on the turn path | live offers p50 332 / p95 658 ms (5 items); revalidation p50 507 / p95 804 ms | one Store API request per tool result |
+| Cart effect | add-item p50 185 / p95 324 ms; cart read p50 130 ms | per confirm: one read, one add |
+| Storage | 13.8 kB of rows per 16-product tenant; 0004 tables 280 kB with indexes | grows with products; sync runs (288 a day, ~110 bytes each) and finished webhook deliveries are pruned after the log retention (30 days) |
+| Indexes | products 3 ms to rebuild, help pages 18 ms to import and index | in process; no vector database (D-076) |
+| Memory | measuring process 136 MiB max RSS (sync, latency loops, stress) | the API adds one catalog and index per commerce site |
+| Model cost | per task ~2.3 model calls and 1.3 tool calls; per successful task $0.0118 (shop) and $0.0064 (help) at list price | free tier in the measurements |
+
+No new machine or service: the sync and the help site fit in the existing deployment.

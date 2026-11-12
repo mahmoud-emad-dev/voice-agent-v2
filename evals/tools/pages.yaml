@@ -41,3 +41,10 @@ speakers_after_headphones:
    visible: [{position: 1, id: NB-SP-001}, {position: 2, id: NB-SP-004}, {position: 3, id: NB-SP-003},
              {position: 4, id: NB-SP-005}],
    recent: [agent searched headphones, category speakers]}
+# Help site (demo-docs): a page of the help pages, as web/docs-site/docs-host.js reports it.
+docs_setup_en:
+  {view: other, route: /docs/en/setup.html, lang: en}
+docs_troubleshooting_ar:
+  {view: other, route: /docs/ar/troubleshooting.html, lang: ar}
+docs_wifi_en:
+  {view: other, route: /docs/en/wifi.html, lang: en}

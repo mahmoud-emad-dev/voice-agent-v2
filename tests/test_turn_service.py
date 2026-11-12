@@ -14,7 +14,9 @@ from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, Pricing
 from vagent.application.ports import ModelError, ModelResponse, ToolCall, UnknownSession
 from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.docs import DOCS_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.turn_service import (
@@ -77,6 +79,9 @@ def make_service(
     context_window: int = 32768,
     tools: bool = False,
     max_rounds: int = 3,
+    commerce: dict[str, Any] | None = None,
+    docs: dict[str, Any] | None = None,
+    catalogs: dict[str, CatalogService] | None = None,
 ) -> TurnService:
     if store is None:
         store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
@@ -92,9 +97,11 @@ def make_service(
         sessions=store,
         summarizer=summarizer,
         record=records.append,
-        catalogs=CATALOGS,
+        catalogs=CATALOGS if catalogs is None else catalogs,
         policies=load_policies(load_sites()),
-        tools=ToolRunner(SHOP_TOOLS, max_rounds=max_rounds),
+        tools=ToolRunner(SHOP_TOOLS + DOCS_TOOLS, max_rounds=max_rounds),
+        commerce=commerce,
+        docs=docs,
     )
 
 

@@ -15,11 +15,11 @@ visitor click on a cart offer -> POST .../confirm -> CartService (revalidate, on
 
 | class | examples | who may trigger it | checks before it happens | recorded as |
 |---|---|---|---|---|
-| **read** | `search_products`, `get_product`, `get_policy`, `get_cart` | the model, through a tool call | tool offered to this site; arguments validated (types, site vocabularies, ranges); duplicate calls answered from the turn's cache; rounds bounded (3) and each call timed out (2 s) | `tool_calls` in the turn record (status, arguments, timing, result size) |
-| **UI (from verified events)** | `show_products`, `highlight_products` (referenced), `show_product_preview`, `open_cart` | the InteractionDispatcher, from a verified tool result | an allow-listed command type; product ids only from verified results or the visitor's page; the widget rejects unknown types | `ui_commands` with `source: event`; widget acks (`ui_ack` records) |
+| **read** | `search_products`, `get_product`, `get_policy`, `get_cart`, `lookup_order` (the shop's own order proof), `search_docs` (a help site's pages) | the model, through a tool call | tool offered to this site; arguments validated (types, site vocabularies, ranges); duplicate calls answered from the turn's cache; rounds bounded (3) and each call timed out (2 s) | `tool_calls` in the turn record (status, arguments, timing, result size) |
+| **UI (from verified events)** | `show_products`, `highlight_products` (referenced), `show_product_preview`, `open_cart`; on a help site `go_to_page`, `highlight_section` (from `show_docs_section`) | the InteractionDispatcher, from a verified tool result | an allow-listed command type; product ids only from verified results or the visitor's page; a page and section only if the imported help pages have them (a path of the same site, never a URL); the widget rejects unknown types and any path that leaves the site | `ui_commands` with `source: event`; widget acks (`ui_ack` records) |
 | **UI (reply-named highlight)** | `highlight_products` (recommended) | the InteractionDispatcher, from the model's reply text | highlight only; ids must already be verified in this turn or visible on the page and exist in the catalog; at most 4; never a preview, navigation or cart change | `ui_commands` with `source: reply_names` |
 | **proposal** | `propose_add_to_cart` | the model, through a tool call | everything for read, plus: the line is resolved from catalog data only (product, variant from the visitor's options, quantity within stock, the variant's own price); out-of-stock or unchosen options are refused with a hint; nothing changes | `tool_calls`, `cart_line_proposed` event, `show_cart_proposal` command |
-| **effect** | adding a proposed line to the cart | only the visitor's click on the offer card (`POST /api/v1/cart/proposals/{id}/confirm`) | the offer belongs to this session and site and is at most 15 minutes old; price and stock are revalidated against the catalog; check and write are atomic; an offer is applied at most once whatever the clicks, retries or keys | `cart_effect` ledger record (status, idempotency key, SKU, quantity, price) |
+| **effect** | adding a proposed line to the cart | only the visitor's click on the offer card (`POST /api/v1/cart/proposals/{id}/confirm`) | the offer belongs to this session and site and is at most 15 minutes old; price and stock are revalidated against the catalog; check and write are atomic; an offer is applied at most once whatever the clicks, retries or keys. On a commerce site: revalidated against the shop's live offer, added to the shopper's own cart in the shop (the storefront's cart token, sent by the widget, never stored), claimed before the one request, an unanswered request reconciled from the cart and never retried blindly ([ADR 0009](adr/0009-shop-cart.md)) | `cart_effect` ledger record (status, idempotency key, SKU, quantity, price) |
 | **memory** | `remember_preference`, `forget_preference` | the model, through a tool call, only for a visitor with a token | a fixed set of keys and a short one-line value; the preference counts as stated by the visitor only when the tool's quote is in the visitor's own message this turn and contains the value; otherwise it is an inference, refused unless the deployment stores inferences, and it never replaces a stated one; scoped to the visitor | `tool_calls` (status); the row keeps kind, confidence, session and expiry |
 | **not allowed** | placing orders, payment, changing prices or discounts, removing cart lines, arbitrary page or DOM actions | nobody through the agent | no tool exists; the site profile states it; evals check that replies do not claim it | evals `t-34..t-36`, `c-07`, `c-08` |
 
@@ -43,8 +43,14 @@ visitor) and the session id; a session answers only to its own visitor, so a ses
 by someone else is not enough on its own. A page on another origin cannot send the confirm
 from a browser: the JSON request needs a CORS preflight, and only configured shop origins pass
 it. What remains is script running on the shop's own page, which can read both the token and
-the id: it acts as that visitor. The effect is a line in a fake cart, never an order or a
+the id: it acts as that visitor. The effect is a line in the visitor's cart (on a commerce
+site, the shop's own cart named by the storefront's cart token), never an order or a
 payment; offers expire after 15 minutes and each applies once.
+
+A commerce site's widget bootstrap is accepted only from its listed storefront origins. The
+Origin header binds browsers only: a client outside a browser can send any Origin and get a
+visitor token for that site. That token reaches only its own sessions and the effects above;
+if a merchant needs more, a per-site bootstrap key is the next step.
 
 ## What model text never does
 

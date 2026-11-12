@@ -47,13 +47,20 @@ class RenderedPage:
 
 
 def render_page(
-    page: PageState, catalog: CatalogService | None, fmt: PageFormat, max_items: int
+    page: PageState,
+    catalog: CatalogService | None,
+    fmt: PageFormat,
+    max_items: int,
+    *,
+    prices: bool = True,
 ) -> RenderedPage:
+    """`prices=False` (a commerce site, whose catalog is a synchronized copy): visible items
+    are listed without price or stock, which only the shop's live terms may state."""
     visible = sorted(page.visible, key=lambda item: item.position)[:max_items]
     if fmt == "json_v1":
         text = page.model_copy(update={"visible": visible}).model_dump_json(exclude_defaults=True)
     else:
-        text = "\n".join(_lines(page, visible, catalog, rich=fmt == "lines_v1"))
+        text = "\n".join(_lines(page, visible, catalog, rich=fmt == "lines_v1", prices=prices))
     return RenderedPage(
         text=text,
         format=fmt,
@@ -64,7 +71,12 @@ def render_page(
 
 
 def _lines(
-    page: PageState, visible: list[VisibleItem], catalog: CatalogService | None, *, rich: bool
+    page: PageState,
+    visible: list[VisibleItem],
+    catalog: CatalogService | None,
+    *,
+    rich: bool,
+    prices: bool,
 ) -> list[str]:
     lines = [f"view: {page.view} {page.route}"]
     listing = []
@@ -85,7 +97,9 @@ def _lines(
         more = len(page.visible) - len(visible)
         suffix = f" (+{more} more below)" if more > 0 else ""
         lines.append(f"visible products, screen order{suffix}:")
-        lines += [_item_line(item, catalog, rich) for item in visible]
+        lines += [_item_line(item, catalog, rich, prices) for item in visible]
+        if rich and not prices:
+            lines.append("prices and stock: not shown here; ask get_product or search_products")
     if page.product:
         lines.append("product page open: " + _product_line(page, catalog))
     if page.highlighted:
@@ -113,7 +127,7 @@ def _filters(page: PageState) -> list[str]:
     return out
 
 
-def _item_line(item: VisibleItem, catalog: CatalogService | None, rich: bool) -> str:
+def _item_line(item: VisibleItem, catalog: CatalogService | None, rich: bool, prices: bool) -> str:
     product = catalog.find(item.id) if catalog else None
     if product is None or catalog is None:
         shown = (item.name or "?")[:NAME_CHARS]
@@ -121,13 +135,17 @@ def _item_line(item: VisibleItem, catalog: CatalogService | None, rich: bool) ->
     line = f"{item.position}. {item.id} {product.name.en[:NAME_CHARS]}"
     if not rich:
         return line
-    parts = [f"{product.price:g} SAR"]
-    if product.on_sale:
-        parts[0] += f" (was {product.regular_price:g})"
+    parts = []
+    if prices:
+        parts.append(f"{product.price:g} {catalog.catalog.currency}")
+        if product.on_sale:
+            parts[0] += f" (was {product.regular_price:g})"
     if product.colors:
         parts.append("/".join(catalog.color_name(c) for c in product.colors[:4]))
-    if not product.in_stock:
+    if prices and not product.in_stock:
         parts.append("out of stock")
+    if not parts:
+        return line
     return line + " | " + " | ".join(parts)
 
 

@@ -41,3 +41,14 @@ lexical = { k1 = 1.2, b = 0.75, depth = 10 }
 dense = { enabled = true, model = "gemini/gemini-embedding-2", dims = 768, depth = 10 }
 fusion = { method = "rrf", rrf_k = 2 }
 top_k = 3
+
+# Help-page sections (a documentation site), lexical. Sections are short and visitors use the
+# pages' own words, so BM25 is the baseline; the abstain floor keeps an unrelated question
+# from landing on the nearest section (docs dev questions, tests/test_docs.py).
+[docs-lexical]
+version = "v1"
+unit = "docs"
+normalization = { name = "ar_v1_stop", stop_words = "common_v1" }
+lexical = { k1 = 1.2, b = 0.75, depth = 10 }
+abstain = { min_lexical_score = 2.0 }
+top_k = 3

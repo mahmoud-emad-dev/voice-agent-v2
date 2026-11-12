@@ -1,4 +1,5 @@
 from vagent.config.settings import (
+    CommerceSettings,
     ContextSettings,
     DatabaseSettings,
     IdentitySettings,
@@ -13,6 +14,7 @@ from vagent.config.settings import (
 )
 
 __all__ = [
+    "CommerceSettings",
     "ContextSettings",
     "DatabaseSettings",
     "IdentitySettings",

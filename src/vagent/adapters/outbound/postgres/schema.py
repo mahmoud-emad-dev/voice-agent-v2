@@ -15,21 +15,25 @@ later).
 """
 
 from sqlalchemy import (
+    BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
     Float,
     ForeignKeyConstraint,
+    Identity,
     Index,
     Integer,
     MetaData,
+    Numeric,
     Table,
     Text,
     UniqueConstraint,
     Uuid,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 
 # Deterministic constraint names, so migrations can name what they change.
 metadata = MetaData(
@@ -198,4 +202,179 @@ preferences = Table(
     ),
     # Retention: expired preferences are deleted.
     Index(None, "expires_at"),
+)
+
+
+# ---- the synchronized catalog (migration 0004) ------------------------------------------------
+# A local read model of a site's commerce backend: what retrieval indexes and filters read.
+# Price and stock here are snapshots; answers and effects revalidate against the backend.
+# Option names stay as the shop writes them (JSONB: per-product axes, nothing queries into
+# them); everything that is queried, owned or constrained is a column.
+
+_STOCK = "'instock', 'outofstock', 'onbackorder'"
+
+
+def _site_owned() -> list[Column[object]]:
+    return [Column("tenant_id", Text, nullable=False), Column("site_id", Text, nullable=False)]
+
+
+def _site_fk() -> ForeignKeyConstraint:
+    return ForeignKeyConstraint(
+        ["tenant_id", "site_id"], ["sites.tenant_id", "sites.id"], ondelete="RESTRICT"
+    )
+
+
+catalog_products = Table(
+    "catalog_products",
+    metadata,
+    Column("tenant_id", Text, primary_key=True),
+    Column("site_id", Text, primary_key=True),
+    Column("external_id", Text, primary_key=True),
+    Column("sku", Text),
+    Column("slug", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("kind", Text, nullable=False),
+    # Published and visible: eligible for search and offers. Inactive rows stay, so a product
+    # that comes back keeps its identity.
+    Column("active", Boolean, nullable=False),
+    Column("categories", ARRAY(Text), nullable=False),
+    Column("brands", ARRAY(Text), nullable=False),
+    Column("tags", ARRAY(Text), nullable=False),
+    Column("options", JSONB, nullable=False),
+    Column("description", Text, nullable=False),
+    Column("short_description", Text, nullable=False),
+    Column("permalink", Text),
+    Column("image", Text),
+    Column("price", Numeric(12, 2), nullable=False),
+    Column("regular_price", Numeric(12, 2), nullable=False),
+    Column("stock_status", Text, nullable=False),
+    Column("stock_quantity", Integer),
+    Column("featured", Boolean, nullable=False),
+    Column("rating", Float, nullable=False),
+    Column("rating_count", Integer, nullable=False),
+    Column("created", Text, nullable=False),
+    # The backend's last modification: a sync never replaces a row with an older copy.
+    Column("source_modified", DateTime(timezone=True), nullable=False),
+    # Of everything synced for the product (variants included): unchanged rows are not written.
+    Column("content_hash", Text, nullable=False),
+    Column("synced_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
+    CheckConstraint(f"stock_status IN ({_STOCK})", name="stock"),
+    CheckConstraint("price >= 0 AND regular_price >= 0", name="price"),
+    _site_fk(),
+    Index(
+        "ix_catalog_products_sku",
+        "tenant_id",
+        "site_id",
+        "sku",
+        unique=True,
+        postgresql_where=text("sku IS NOT NULL"),
+    ),
+)
+
+catalog_variants = Table(
+    "catalog_variants",
+    metadata,
+    Column("tenant_id", Text, primary_key=True),
+    Column("site_id", Text, primary_key=True),
+    Column("external_id", Text, primary_key=True),
+    Column("product_external_id", Text, nullable=False),
+    Column("sku", Text),
+    Column("options", JSONB, nullable=False),
+    Column("price", Numeric(12, 2), nullable=False),
+    Column("regular_price", Numeric(12, 2), nullable=False),
+    Column("stock_status", Text, nullable=False),
+    Column("stock_quantity", Integer),
+    Column("active", Boolean, nullable=False),
+    CheckConstraint(f"stock_status IN ({_STOCK})", name="stock"),
+    ForeignKeyConstraint(
+        ["tenant_id", "site_id", "product_external_id"],
+        ["catalog_products.tenant_id", "catalog_products.site_id", "catalog_products.external_id"],
+        ondelete="CASCADE",
+    ),
+    Index("ix_catalog_variants_product", "tenant_id", "site_id", "product_external_id"),
+)
+
+catalog_categories = Table(
+    "catalog_categories",
+    metadata,
+    Column("tenant_id", Text, primary_key=True),
+    Column("site_id", Text, primary_key=True),
+    Column("external_id", Text, primary_key=True),
+    Column("slug", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("parent", Text),
+    _site_fk(),
+)
+
+# One row per site. `version` names the catalog the rows make up; `cursor` is how far polling
+# has read. Both change in the transaction that changes the rows, so a reader never sees a
+# cursor ahead of the catalog it describes.
+catalog_state = Table(
+    "catalog_state",
+    metadata,
+    Column("tenant_id", Text, primary_key=True),
+    Column("site_id", Text, primary_key=True),
+    Column("version", BigInteger, nullable=False),
+    Column("cursor", DateTime(timezone=True)),
+    Column("full_sync_at", DateTime(timezone=True)),
+    Column("poll_at", DateTime(timezone=True)),
+    Column("reconcile_at", DateTime(timezone=True)),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
+    CheckConstraint("version >= 0", name="version"),
+    _site_fk(),
+)
+
+# One row per sync run: what it read, changed and cost (requests), and how it ended.
+sync_runs = Table(
+    "sync_runs",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    *_site_owned(),
+    Column("kind", Text, nullable=False),
+    Column("started_at", DateTime(timezone=True), nullable=False),
+    Column("finished_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
+    Column("status", Text, nullable=False),
+    Column("fetched", Integer, nullable=False),
+    Column("changed", Integer, nullable=False),
+    Column("removed", Integer, nullable=False),
+    Column("requests", Integer, nullable=False),
+    Column("version", BigInteger),
+    Column("error", Text),
+    CheckConstraint("kind IN ('full', 'poll', 'reconcile', 'webhook')", name="kind"),
+    CheckConstraint("status IN ('ok', 'failed')", name="status"),
+    _site_fk(),
+    # Retention: old runs are deleted.
+    Index("ix_sync_runs_finished_at", "finished_at"),
+)
+
+# Verified webhook deliveries waiting for (or done with) processing. The body is not kept: the
+# delivery only says which product to read again from the backend.
+webhook_inbox = Table(
+    "webhook_inbox",
+    metadata,
+    Column("id", BigInteger, Identity(), primary_key=True),
+    *_site_owned(),
+    Column("delivery_id", Text, nullable=False),
+    Column("topic", Text, nullable=False),
+    Column("resource_id", Text, nullable=False),
+    Column("received_at", DateTime(timezone=True), nullable=False, server_default=_NOW),
+    Column("status", Text, nullable=False),
+    Column("attempts", Integer, nullable=False),
+    Column("claimed_at", DateTime(timezone=True)),
+    Column("processed_at", DateTime(timezone=True)),
+    Column("error", Text),
+    CheckConstraint("status IN ('pending', 'processing', 'done', 'failed')", name="status"),
+    CheckConstraint("length(delivery_id) BETWEEN 1 AND 64", name="delivery_id"),
+    _site_fk(),
+    # Per (delivery id, product): see migration 0004.
+    UniqueConstraint("tenant_id", "site_id", "delivery_id", "resource_id"),
+    Index(
+        "ix_webhook_inbox_pending",
+        "tenant_id",
+        "site_id",
+        "id",
+        postgresql_where=text("status IN ('pending', 'processing')"),
+    ),
+    # Retention: old deliveries are deleted.
+    Index("ix_webhook_inbox_received_at", "received_at"),
 )

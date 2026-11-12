@@ -41,6 +41,9 @@ class TurnRequest(BaseModel):
     # What the visitor sees, when it changed since the last turn; otherwise the session's
     # last page state is used. Untrusted description (see domain/page.py).
     page: PageState | None = None
+    # Commerce sites: the shopper's cart token in the shop (see CartConfirmRequest); lets
+    # get_cart read the cart the shopper really has. Never logged, traced or stored.
+    shop_cart: str | None = Field(default=None, max_length=1024, repr=False)
 
 
 class Usage(BaseModel):
@@ -200,3 +203,7 @@ class CartConfirmRequest(BaseModel):
     visitor_id: str | None = None
     session_id: str = Field(pattern=r"^[A-Za-z0-9_-]{16,64}$")
     idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    # Commerce sites: the shopper's cart in the shop, as the storefront in this browser names
+    # it (WooCommerce: the Store API Cart-Token). A bearer credential for that one cart:
+    # never logged, traced or stored.
+    shop_cart: str | None = Field(default=None, max_length=1024, repr=False)

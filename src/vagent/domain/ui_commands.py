@@ -73,8 +73,30 @@ class ShowCartProposal(_Command):
     image: str | None
 
 
+class GoToPage(_Command):
+    """Open another page of this website, then frame `section` on it if given. The path is
+    one the site serves (checked against its pages), never a URL to another site."""
+
+    type: Literal["go_to_page"] = "go_to_page"
+    path: str = Field(pattern=r"^/[A-Za-z0-9/._-]*$", max_length=200)
+    section: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
+
+
+class HighlightSection(_Command):
+    """Frame this section of the page the visitor is on (scroll to it if needed)."""
+
+    type: Literal["highlight_section"] = "highlight_section"
+    section: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+
+
 UICommand = Annotated[
-    ShowProducts | HighlightProducts | ShowProductPreview | OpenCart | ShowCartProposal,
+    ShowProducts
+    | HighlightProducts
+    | ShowProductPreview
+    | OpenCart
+    | ShowCartProposal
+    | GoToPage
+    | HighlightSection,
     Field(discriminator="type"),
 ]
 UI_COMMAND_TYPES = frozenset(
@@ -84,5 +106,7 @@ UI_COMMAND_TYPES = frozenset(
         "show_product_preview",
         "open_cart",
         "show_cart_proposal",
+        "go_to_page",
+        "highlight_section",
     }
 )

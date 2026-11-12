@@ -5,22 +5,32 @@ Switching the model is a settings change; nothing in the application layer chang
 
 import time
 import tomllib
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 
 import structlog
 
+from vagent.adapters.outbound.commerce.woocommerce import WooClient, WooCommerce, WooConnection
+from vagent.adapters.outbound.docs.html_site import read_docs_site
 from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
+from vagent.application.cart import CartService
 from vagent.application.context import ContextBudget
 from vagent.application.memory import MemoryPolicy
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
 from vagent.application.page_context import PagePolicy
-from vagent.application.ports import EmbeddingPort, PreferenceStore, SessionStore, TextModelPort
+from vagent.application.ports import (
+    CommercePort,
+    EmbeddingPort,
+    PreferenceStore,
+    SessionStore,
+    TextModelPort,
+)
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.retrieval.dense import BuildPacing, build_index
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
@@ -28,17 +38,26 @@ from vagent.application.retrieval.profile import RetrievalProfile
 from vagent.application.retrieval.service import (
     DenseLeg,
     SiteRetrieval,
+    docs_retriever,
     policy_retriever,
     product_retriever,
 )
 from vagent.application.services.catalog import CatalogService
+from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.docs import DOCS_TOOLS
 from vagent.application.tools.memory import MEMORY_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolRegistry
 from vagent.application.turn_service import ContextPolicy, TurnService
-from vagent.config import ContextSettings, ModelSettings, RetrievalSettings, Settings
+from vagent.config import (
+    CommerceSettings,
+    ContextSettings,
+    ModelSettings,
+    RetrievalSettings,
+    Settings,
+)
 from vagent.domain.catalog import Catalog, PolicyBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
@@ -54,9 +73,52 @@ EMBEDDING_ROUTES = {"gemini": "https://generativelanguage.googleapis.com/v1beta"
 logger = structlog.stdlib.get_logger("vagent")
 
 
-def load_sites(path: Path = SITES_FILE) -> dict[str, Site]:
+def load_sites(path: Path = SITES_FILE, extra: Path | None = None) -> dict[str, Site]:
+    """The packaged site profiles, plus a server-local file's (a real store's address stays
+    out of the repository). A site id in both is a configuration error."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
+    if extra is not None:
+        more = tomllib.loads(extra.read_text(encoding="utf-8"))
+        if twice := set(data) & set(more):
+            raise ValueError(f"sites defined twice: {', '.join(sorted(twice))}")
+        data |= more
     return {site_id: Site(site_id=site_id, **fields) for site_id, fields in data.items()}
+
+
+def woo_client(site: Site, settings: CommerceSettings) -> WooClient:
+    """A client for the site's store, its key read from the site's secret reference."""
+    assert site.commerce is not None
+    if settings.secrets_dir is None:
+        raise ValueError(f"site {site.site_id} has a commerce backend: set commerce.secrets_dir")
+    folder = settings.secrets_dir / site.commerce.credentials
+    connection = WooConnection(
+        base_url=site.commerce.base_url or site.commerce.home_url,
+        home_url=site.commerce.home_url,
+        consumer_key=(folder / "rest-read-consumer-key").read_text(encoding="utf-8").strip(),
+        consumer_secret=(folder / "rest-read-consumer-secret").read_text(encoding="utf-8").strip(),
+        timeout_s=settings.timeout_s,
+        retries=settings.retries,
+    )
+    return WooClient(connection)
+
+
+def webhook_secret(site: Site, settings: CommerceSettings) -> bytes | None:
+    """The site's webhook signing secret; None when it has none (polling alone then)."""
+    if site.commerce is None or settings.secrets_dir is None:
+        return None
+    path = settings.secrets_dir / site.commerce.credentials / "webhook-secret"
+    return path.read_bytes().strip() if path.exists() else None
+
+
+def build_commerce(
+    sites: Mapping[str, Site], settings: CommerceSettings
+) -> dict[str, CommercePort]:
+    """Each commerce site's backend, for live offers, the cart and orders."""
+    return {
+        site_id: WooCommerce(woo_client(site, settings), live_retries=settings.live_retries)
+        for site_id, site in sites.items()
+        if site.commerce is not None
+    }
 
 
 def load_catalogs(sites: dict[str, Site]) -> dict[str, CatalogService]:
@@ -80,6 +142,27 @@ def load_policies(sites: dict[str, Site]) -> dict[str, PolicyBook]:
         if site.catalog and path.exists():
             books[site_id] = PolicyBook.model_validate_json(path.read_text(encoding="utf-8"))
     return books
+
+
+def load_docs(sites: Mapping[str, Site], settings: Settings) -> dict[str, DocsService]:
+    """Each documentation site's help pages, read from the folder this deployment serves
+    them from, with their retriever. A site naming docs that cannot be read stops startup."""
+    found = {site_id: site.docs for site_id, site in sites.items() if site.docs}
+    if not found:
+        return {}
+    root = settings.http.docs_dir
+    if root is None or not root.is_dir():
+        raise ValueError(f"sites {', '.join(found)} have docs: set http.docs_dir to a folder")
+    profile = load_retrieval_profiles().get(settings.retrieval.docs_profile)
+    if profile is None:
+        raise ValueError(f"no retrieval profile {settings.retrieval.docs_profile!r}")
+    services = {}
+    for site_id, base in found.items():
+        library = read_docs_site(root, base)
+        services[site_id] = DocsService(library, docs_retriever(library, profile))
+        logger.info("docs loaded", site_id=site_id, pages=len(library.pages),
+                    version=library.version)  # fmt: skip
+    return services
 
 
 def build_model(model: ModelSettings) -> TextModelPort:
@@ -159,7 +242,9 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
 
 
 def _tools(settings: Settings) -> ToolRegistry:
-    tools = SHOP_TOOLS + MEMORY_TOOLS if settings.memory.enabled else SHOP_TOOLS
+    tools = SHOP_TOOLS + DOCS_TOOLS
+    if settings.memory.enabled:
+        tools += MEMORY_TOOLS
     return tools.only(settings.tools.only) if settings.tools.only else tools
 
 
@@ -184,15 +269,25 @@ def load_retrieval_profiles(path: Path = RETRIEVAL_FILE) -> dict[str, RetrievalP
     return {name: RetrievalProfile(name=name, **values) for name, values in raw.items()}
 
 
-class Retrieval:
-    """Every site's retrievers, and the embedding clients to close at shutdown."""
+SiteBuilder = Callable[[CatalogService, PolicyBook | None], Awaitable[SiteRetrieval | None]]
 
-    def __init__(self, sites: dict[str, SiteRetrieval], embedders: list[EmbeddingPort]) -> None:
+
+class Retrieval:
+    """Every site's retrievers, how to build one for a catalog that changes (a synchronized
+    commerce catalog), and the embedding clients to close at shutdown."""
+
+    def __init__(
+        self,
+        sites: dict[str, SiteRetrieval],
+        embedders: dict[str, EmbeddingPort],
+        build_site: SiteBuilder,
+    ) -> None:
         self.sites = sites
+        self.build_site = build_site
         self._embedders = embedders
 
     async def aclose(self) -> None:
-        for embedder in self._embedders:
+        for embedder in self._embedders.values():
             await embedder.aclose()
 
 
@@ -252,20 +347,25 @@ async def build_retrieval(
 
     products = profile(settings.products_profile, "product")
     policy = profile(settings.policies_profile, "policy")
-    sites: dict[str, SiteRetrieval] = {}
-    for site_id, catalog in catalogs.items():
+    budget = settings.embedding_retry_budget_s
+
+    async def build_site(catalog: CatalogService, book: PolicyBook | None) -> SiteRetrieval | None:
         if products is None:
-            continue
+            return None
         leg = await dense(products, product_docs(catalog, products.template))
-        budget = settings.embedding_retry_budget_s
         product_side = product_retriever(catalog, products, leg, embed_retry_budget_s=budget)
         policy_side = None
-        book = policies.get(site_id)
         if book is not None and policy is not None:
             policy_leg = await dense(policy, policy_docs(book))
             policy_side = policy_retriever(book, policy, policy_leg, embed_retry_budget_s=budget)
-        sites[site_id] = SiteRetrieval(product_side, policy_side)
-    return Retrieval(sites, list(embedders.values()))
+        return SiteRetrieval(product_side, policy_side)
+
+    sites: dict[str, SiteRetrieval] = {}
+    for site_id, catalog in catalogs.items():
+        built = await build_site(catalog, policies.get(site_id))
+        if built is not None:
+            sites[site_id] = built
+    return Retrieval(sites, embedders, build_site)
 
 
 def build_turn_service(
@@ -280,6 +380,8 @@ def build_turn_service(
     catalogs: Mapping[str, CatalogService] | None = None,
     policies: Mapping[str, PolicyBook] | None = None,
     retrieval: Retrieval | None = None,
+    commerce: Mapping[str, CommercePort] | None = None,
+    docs: Mapping[str, DocsService] | None = None,
 ) -> TurnService:
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
     app passes the PostgreSQL store when a database is configured);
@@ -325,4 +427,7 @@ def build_turn_service(
         tools=ToolRunner(_tools(settings), max_rounds=settings.tools.max_rounds),
         memory=_memory(settings, preferences),
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
+        commerce=commerce,
+        cart=CartService(sessions, settle=timedelta(seconds=settings.commerce.effect_settle_s)),
+        docs=docs if docs is not None else load_docs(sites, settings),
     )

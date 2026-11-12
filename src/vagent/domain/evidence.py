@@ -17,14 +17,14 @@ class _Frozen(BaseModel):
 
 
 class EvidenceItem(_Frozen):
-    id: str  # product id, "policy:<id>#<section>" or "faq:<id>"
-    kind: Literal["product", "policy_section", "faq"]
+    id: str  # product id, "policy:<id>#<section>", "faq:<id>" or "<page path>#<anchor>"
+    kind: Literal["product", "policy_section", "faq", "docs_section"]
     rank: int  # from 1
     score: float  # the ranking stage's score (fused, lexical or cosine): order only
     title: str
     source: str  # provenance: the export or document the unit was built from
     source_url: str | None = None
-    version: str  # catalog version or policy effective date
+    version: str  # catalog version, policy effective date or docs library version
 
 
 class EvidencePack(_Frozen):

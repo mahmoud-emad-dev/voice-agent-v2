@@ -237,7 +237,7 @@ class CartEffectRecord(BaseModel):
     site_id: str
     proposal_id: str
     idempotency_key: str
-    status: str  # added | already_added | changed | expired
+    status: str  # a ConfirmStatus (domain/cart.py)
     sku: str | None = None
     quantity: int | None = None
     unit_price: float | None = None

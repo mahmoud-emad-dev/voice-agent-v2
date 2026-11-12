@@ -62,4 +62,9 @@ def configure_logging(settings: Settings) -> str:
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
     logging.getLogger("uvicorn.access").disabled = True
+    # The HTTP library logs every request at INFO with its full URL, query included: the
+    # shop's OAuth parameters and an order's key and billing email ride in queries. Our own
+    # request logs name the path template only, so the library's are kept to warnings.
+    for name in ("httpx2", "httpcore2"):
+        logging.getLogger(name).setLevel(logging.WARNING)
     return run_id
