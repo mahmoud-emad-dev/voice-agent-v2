@@ -44,6 +44,13 @@ tool_constraints = [
   "cannot add to the cart itself: only the visitor's click on the offer card does",
 ]
 
+# Native voice (used when the deployment enables voice): model, voice and its accent.
+[demo-electronics.voice]
+model = "gemini-4-live"
+voice = "Kore"
+language_code = "ar-SA"
+style = "friendly and brisk, like a shop assistant at the counter"
+
 # A product's help website, not a shop: no catalog, no cart. Its answers come from its own
 # pages (served at /docs/, read at startup), and the agent takes the visitor to the section.
 [demo-docs]
@@ -65,3 +72,9 @@ tool_constraints = [
   "cannot see the visitor's account, devices or orders",
   "cannot contact support for the visitor",
 ]
+
+[demo-docs.voice]
+model = "gemini-4-live"
+voice = "Kore"
+language_code = "ar-EG"
+style = "calm and patient, one step at a time"
