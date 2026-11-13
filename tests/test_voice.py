@@ -1,0 +1,380 @@
+"""Native voice: the coordinator over a fake provider, the protocol parser, the setup.
+
+The fake provider (tests/fake_voice.py) stands in for Gemini Live: these tests prove what the
+application does with provider events (store, tools, page commands, interruptions,
+reconnects, the cap), not the provider. Real-provider behaviour is measured by the P8 smoke
+and evals/voice.
+"""
+
+import asyncio
+import json
+from typing import Any
+
+import pytest
+
+from tests.fake_voice import FakeConnection, FakeVoice
+from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice, parse
+from vagent.application.ports import ModelError, ToolCall, ToolDeclaration
+from vagent.application.realtime import (
+    AudioOut,
+    GenerationDone,
+    GoAway,
+    InputText,
+    Interrupted,
+    OutputText,
+    Resumable,
+    ToolCalls,
+    ToolsCancelled,
+    TurnDone,
+    VoiceSetup,
+    VoiceUsage,
+)
+from vagent.application.turn_service import SessionBusy, TurnService
+from vagent.application.voice import VoiceClient, VoicePricing, VoiceSession
+from vagent.bootstrap import build_turn_service, load_sites
+from vagent.config import Settings
+from vagent.domain.sessions import Scope
+from vagent.domain.sites import VoiceProfile
+from vagent.domain.turns import Message, TurnRequest
+
+pytestmark = pytest.mark.anyio
+
+SITES = load_sites()
+PROFILE = VoiceProfile()
+PRICING = VoicePricing(text_in=0.75, audio_in=3.0, text_out=4.5, audio_out=12.0)
+
+
+class Browser(VoiceClient):
+    """What the browser received."""
+
+    def __init__(self) -> None:
+        self.sound: list[bytes] = []
+        self.messages: list[dict[str, Any]] = []
+        self._new = asyncio.Event()
+
+    async def audio(self, pcm: bytes) -> None:
+        self.sound.append(pcm)
+
+    async def message(self, kind: str, **fields: Any) -> None:
+        self.messages.append({"type": kind, **fields})
+        self._new.set()
+
+    async def wait(self, kind: str, count: int = 1, within: float = 5) -> dict[str, Any]:
+        async with asyncio.timeout(within):
+            while len(found := [m for m in self.messages if m["type"] == kind]) < count:
+                self._new.clear()
+                await self._new.wait()
+        return found[count - 1]
+
+    def of(self, kind: str) -> list[dict[str, Any]]:
+        return [m for m in self.messages if m["type"] == kind]
+
+
+class World:
+    def __init__(self, site: str = "demo-electronics", profile: VoiceProfile = PROFILE) -> None:
+        self.store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
+        self.records: list[Any] = []
+        self.service: TurnService = build_turn_service(
+            Settings(_env_file=None, model={"tools": True}),
+            FakeTextModel(),
+            sessions=self.store,
+            record=self.records.append,
+            sites=SITES,
+        )
+        self.port = FakeVoice()
+        self.browser = Browser()
+        self.site = site
+        self.profile = profile
+
+    def voice(self, session_id: str | None = None) -> VoiceSession:
+        return VoiceSession(
+            port=self.port,
+            service=self.service,
+            request=TurnRequest(site_id=self.site, session_id=session_id, message="voice"),
+            profile=self.profile,
+            client=self.browser,
+            record=self.records.append,
+            pricing=PRICING,
+        )
+
+    async def start(self, session_id: str | None = None) -> tuple[VoiceSession, FakeConnection]:
+        self.session = self.voice(session_id)
+        self.task = asyncio.create_task(self.session.run())
+        conn = await self.port.connection()
+        await self.browser.wait("ready")
+        return self.session, conn
+
+    async def stop(self) -> str:
+        self.session.stop()
+        return await asyncio.wait_for(self.task, 5)
+
+    async def stored(self) -> list[tuple[str, str, str]]:
+        scope = Scope(tenant_id=SITES[self.site].tenant_id, site_id=self.site)
+        session = await self.store.get(scope, self.session.session_id or "")
+        assert session is not None
+        return [(m.role, m.channel, m.content) for m in session.messages]
+
+
+def spoken(heard: list[str], said: list[str]) -> list[Any]:
+    return [
+        *(InputText(t) for t in heard),
+        AudioOut(b"\x01\x00" * 240),
+        *(OutputText(t) for t in said),
+        GenerationDone(),
+        TurnDone(),
+        VoiceUsage(
+            input_tokens=600, output_tokens=150, input_audio_tokens=50, output_audio_tokens=140
+        ),
+    ]
+
+
+async def test_a_spoken_turn_is_stored_once_as_its_final_transcripts() -> None:
+    w = World()
+    _, conn = await w.start()
+    conn.emit(*spoken(["بكام ", "بكسل 8 برو؟"], ["بـ ", "3999 ريال."]))
+    await w.browser.wait("turn_done")
+    assert await w.stop() == "visitor"
+
+    # Pieces went to the browser for display; the store has one pair, on channel voice.
+    assert [m["text"] for m in w.browser.of("heard")] == ["بكام ", "بكسل 8 برو؟"]
+    assert await w.stored() == [
+        ("user", "voice", "بكام بكسل 8 برو؟"),
+        ("assistant", "voice", "بـ 3999 ريال."),
+    ]
+    assert w.browser.sound == [b"\x01\x00" * 240]
+    turn = next(r for r in w.records if r.kind == "voice_turn")
+    assert turn.stored and not turn.interrupted and turn.heard_chars == len("بكام بكسل 8 برو؟")
+    session = next(r for r in w.records if r.kind == "voice_session")
+    assert (session.turns, session.stored, session.end) == (1, 1, "visitor")
+
+
+async def test_the_voice_context_is_the_text_context_plus_the_voice_rules() -> None:
+    w = World()
+    # An earlier typed turn: the voice connection starts with it as history.
+    typed = await w.service.handle(TurnRequest(site_id="demo-electronics", message="hello"))
+    _, conn = await w.start(typed.session_id)
+    setup = conn.setup
+    assert "# Voice channel" in setup.system and "# Shop tools" in setup.system
+    assert [m.role for m in setup.history] == ["user", "assistant", "user"]
+    assert setup.history[0].content == "hello"
+    assert "speaking" in setup.history[-1].content  # the voice input note, no message
+    assert {t.name for t in setup.tools} >= {"search_products", "propose_add_to_cart"}
+    await w.stop()
+
+
+async def test_voice_tool_calls_run_through_the_shared_tool_runner_and_page_commands() -> None:
+    w = World()
+    _, conn = await w.start()
+    call = ToolCall("c1", "search_products", {"brand": "samsung", "category": "smartwatches"})
+    conn.emit(InputText("وريني ساعات سامسونج"), ToolCalls((call,)))
+    await asyncio.wait_for(conn.replied.wait(), 5)
+    conn.emit(*spoken([], ["عندنا ساعة سامسونج."]))
+    await w.browser.wait("turn_done")
+    await w.stop()
+
+    # The same call through a typed turn's ToolRunner gives the model the same result.
+    text_model = FakeTextModel(scripts=[[[call], "ok"]])
+    text = build_turn_service(
+        Settings(_env_file=None, model={"tools": True}), text_model, sites=SITES
+    )
+    await text.handle(TurnRequest(site_id="demo-electronics", message="وريني ساعات سامسونج"))
+    assert conn.replies[0].content == text_model.tool_replies[0][0].content
+
+    shown = [c for m in w.browser.of("ui") for c in m["commands"]]
+    assert shown[0]["type"] == "show_products" and shown[0]["product_ids"] == ["NB-SW-001"]
+    assert [(m["name"], m["status"]) for m in w.browser.of("tool")] == [
+        ("search_products", "started"),
+        ("search_products", "ok"),
+    ]
+    turn = next(r for r in w.records if r.kind == "voice_turn")
+    assert [(c.name, c.status) for c in turn.tool_calls] == [("search_products", "ok")]
+    assert [e.kind for e in turn.events] == ["products_found"]
+
+
+async def test_spoken_agreement_never_adds_to_the_cart() -> None:
+    w = World()
+    _, conn = await w.start()
+    offer = ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-007"})
+    conn.emit(InputText("تمام ضيفه للسلة"), ToolCalls((offer,)))
+    await asyncio.wait_for(conn.replied.wait(), 5)
+    conn.emit(*spoken([], ["اضغط إضافة على البطاقة."]))
+    await w.browser.wait("turn_done")
+    await w.stop()
+
+    assert conn.replies[0].content.get("status") == "awaiting_visitor_confirmation"
+    cards = [c for m in w.browser.of("ui") for c in m["commands"]]
+    assert [c["type"] for c in cards] == ["show_cart_proposal"]
+    scope = Scope(tenant_id="demo", site_id="demo-electronics")
+    session = await w.store.get(scope, w.session.session_id or "")
+    assert session is not None and session.cart.count == 0  # offered, not added
+
+
+async def test_a_barge_in_tells_the_browser_and_stores_the_cut_reply_once() -> None:
+    w = World()
+    _, conn = await w.start()
+    conn.emit(InputText("I need headphones"), AudioOut(b"\0\0"), OutputText("We have the Sony"))
+    conn.emit(Interrupted(), InputText("cheaper please"), TurnDone())
+    await w.browser.wait("interrupted")
+    conn.emit(*spoken([], ["The cheapest is 700 SAR."]))
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+
+    assert await w.stored() == [
+        ("user", "voice", "I need headphones"),
+        ("assistant", "voice", "We have the Sony …"),
+        ("user", "voice", "cheaper please"),  # the words that interrupted start the next turn
+        ("assistant", "voice", "The cheapest is 700 SAR."),
+    ]
+    assert [r.interrupted for r in w.records if r.kind == "voice_turn"] == [True, False]
+
+
+async def test_a_cancelled_tool_result_is_not_sent_but_its_effect_stays() -> None:
+    w = World()
+    _, conn = await w.start()
+    conn.emit(InputText("add the Pixel 8"), ToolsCancelled(("c1",)))
+    conn.emit(ToolCalls((ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-007"}),)))
+    await w.browser.wait("ui")  # the offer card is shown: the proposal exists
+    conn.emit(TurnDone())
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert conn.replies == []  # the provider no longer wanted it
+    turn = next(r for r in w.records if r.kind == "voice_turn")
+    assert turn.cancelled_calls == ["c1"] and turn.tool_calls[0].status == "ok"
+
+
+async def test_a_dropped_provider_connection_resumes_with_its_handle() -> None:
+    w = World()
+    _, first = await w.start()
+    first.emit(Resumable("handle-1"), *spoken(["hello"], ["Hi!"]))
+    await w.browser.wait("turn_done")
+    first.fail(ModelError("unavailable", "network"))
+    second = await w.port.connection()
+    await w.browser.wait("ready", 2)
+    assert second.setup.resume == "handle-1"
+    second.emit(*spoken(["and you?"], ["Fine."]))
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    assert [c for _, _, c in await w.stored()] == ["hello", "Hi!", "and you?", "Fine."]
+    assert w.browser.of("state")[-1]["state"] != "reconnecting"
+    session = next(r for r in w.records if r.kind == "voice_session")
+    assert (session.provider_connections, session.resumed, session.rebuilt) == (2, 1, 0)
+
+
+async def test_without_a_usable_handle_the_provider_session_is_rebuilt_from_the_store() -> None:
+    w = World()
+    _, first = await w.start()
+    first.emit(Resumable("expired"), *spoken(["my name is Sara"], ["Nice to meet you, Sara."]))
+    await w.browser.wait("turn_done")
+    await asyncio.sleep(0.05)  # the turn is stored
+    w.port.refuse(ModelError("rejected", "invalid handle"))
+    first.fail(ModelError("unavailable", "network"))
+    rebuilt = await w.port.connection()
+    assert rebuilt.setup.resume is None
+    # The canonical conversation, as stored, is the new provider session's history.
+    assert [m.content for m in rebuilt.setup.history[:2]] == [
+        "my name is Sara",
+        "Nice to meet you, Sara.",
+    ]
+    await w.stop()
+
+
+async def test_go_away_reconnects_between_turns() -> None:
+    w = World()
+    _, first = await w.start()
+    first.emit(Resumable("h2"), GoAway(5.0), *spoken(["one"], ["two"]))
+    second = await w.port.connection()
+    assert second.setup.resume == "h2" and first.closed
+    await w.stop()
+
+
+async def test_the_session_cap_ends_voice_and_text_continues() -> None:
+    w = World(profile=PROFILE.model_copy(update={"max_session_s": 0.3}))
+    session, conn = await w.start()
+    assert session.session_id in w.service.voice_active
+    # While voice is open, a typed turn on the same conversation waits its turn.
+    typed = TurnRequest(site_id="demo-electronics", session_id=session.session_id, message="hi")
+    with pytest.raises(SessionBusy):
+        await w.service.handle(typed)
+    assert await asyncio.wait_for(w.task, 5) == "session_cap"
+    assert w.browser.of("closed")[-1]["reason"] == "session_cap" and conn.closed
+    result = await w.service.handle(typed)  # text goes on with the same conversation
+    assert result.session_id == session.session_id
+
+
+async def test_a_provider_that_refuses_ends_voice_with_a_clear_reason() -> None:
+    w = World()
+    w.port.refuse(ModelError("rejected", "bad key"))
+    session = w.voice()
+    assert await asyncio.wait_for(session.run(), 5) == "provider_error"
+    assert w.browser.of("closed") == [{"type": "closed", "reason": "provider_error"}]
+    assert session.session_id not in w.service.voice_active
+
+
+async def test_audio_goes_to_the_provider_and_a_paused_mic_ends_the_stream() -> None:
+    w = World()
+    session, conn = await w.start()
+    await session.audio(b"\x00\x01" * 1600)
+    await session.mic_paused()
+    await w.stop()
+    assert conn.audio == [b"\x00\x01" * 1600] and conn.audio_ends == 1
+
+
+def test_provider_messages_become_application_events() -> None:
+    audio = "AAEAAQ=="  # base64 of 4 bytes
+    assert parse(
+        {"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": audio}}]}}}
+    ) == [AudioOut(b"\x00\x01\x00\x01")]
+    assert parse({"serverContent": {"interrupted": True}}) == [Interrupted()]
+    assert parse({"serverContent": {"inputTranscription": {"text": "hi"}}}) == [InputText("hi")]
+    assert parse({"serverContent": {"outputTranscription": {"text": "yo"}}}) == [OutputText("yo")]
+    assert parse({"serverContent": {"generationComplete": True, "turnComplete": True}}) == [
+        GenerationDone(),
+        TurnDone(),
+    ]
+    call = {"toolCall": {"functionCalls": [{"id": "x", "name": "get_cart", "args": {}}]}}
+    assert parse(call) == [ToolCalls((ToolCall("x", "get_cart", {}),))]
+    assert parse({"toolCallCancellation": {"ids": ["x"]}}) == [ToolsCancelled(("x",))]
+    usage = {
+        "promptTokenCount": 700,
+        "responseTokenCount": 160,
+        "thoughtsTokenCount": 40,
+        "promptTokensDetails": [
+            {"modality": "TEXT", "tokenCount": 650},
+            {"modality": "AUDIO", "tokenCount": 50},
+        ],
+        "responseTokensDetails": [{"modality": "AUDIO", "tokenCount": 150}],
+    }
+    assert parse({"usageMetadata": usage}) == [
+        VoiceUsage(
+            input_tokens=700, output_tokens=200, input_audio_tokens=50, output_audio_tokens=150
+        )
+    ]
+    assert parse({"sessionResumptionUpdate": {"newHandle": "h", "resumable": True}}) == [
+        Resumable("h")
+    ]
+    assert parse({"sessionResumptionUpdate": {"resumable": False}}) == []
+    assert parse({"goAway": {"timeLeft": "12.5s"}}) == [GoAway(12.5)]
+
+
+def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> None:
+    port = GeminiLiveVoice(url="wss://x", api_key="k")
+    profile = VoiceProfile(language_code="ar-EG", end_silence_ms=600, start_sensitivity="low")
+    tool = ToolDeclaration("get_cart", "the cart", {"type": "object", "properties": {}})
+    setup = VoiceSetup(
+        system="S", history=[Message(role="user", content="hi")], tools=[tool], profile=profile
+    )
+    body = port._setup(setup)
+    assert body["generationConfig"]["speechConfig"]["languageCode"] == "ar-EG"
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
+    assert body["realtimeInputConfig"]["automaticActivityDetection"] == {
+        "silenceDurationMs": 600,
+        "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+    }
+    declared = body["tools"][0]["functionDeclarations"][0]
+    assert declared["behavior"] == "BLOCKING" and declared["parameters"]["type"] == "OBJECT"
+    assert body["sessionResumption"] == {}
+    assert "x-goog-api-key" not in json.dumps(body)  # the key is a header, never the body
+    resumed = port._setup(VoiceSetup(system="S", history=[], tools=[], profile=profile, resume="h"))
+    assert resumed["sessionResumption"] == {"handle": "h"} and "tools" not in resumed

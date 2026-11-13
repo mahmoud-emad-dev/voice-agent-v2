@@ -5,8 +5,10 @@ the scope) -> the session's turn lease -> summary of older messages if due
 -> context sections (policy, site profile, summary, recent turns, page, user input)
 -> assembled context -> model (with the site's tools: model -> ToolRunner -> model, bounded)
 -> session append -> result, ledger record, log.
-Cascade voice will call this service directly; realtime voice gets its own coordinator but
-shares the same domain contracts, context rules and measurement records.
+Cascade voice will call this service directly. Native realtime voice has its own coordinator
+(application/voice.py) for the connection's lifecycle; it gets everything else from here:
+the session, the context (`voice_start`), the tools and dispatcher of each spoken turn
+(`voice_tools`) and the fenced append of its finished turns (`voice_append`).
 """
 
 import asyncio
@@ -48,6 +50,7 @@ from vagent.application.ports import (
     PreferenceStore,
     SessionStore,
     TextModelPort,
+    ToolDeclaration,
     UnknownSession,
 )
 from vagent.application.prompts import PromptRegistry
@@ -65,7 +68,9 @@ from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
+    MAX_MESSAGE_CHARS,
     CartConfirmRequest,
+    Message,
     TextDelta,
     ToolFinished,
     ToolStarted,
@@ -107,7 +112,7 @@ logger = structlog.stdlib.get_logger("vagent.turns")
 _NOT_RECORDED = frozenset({"quote", "order_key", "email"})
 
 
-def _recorded(args: dict[str, object] | None) -> dict[str, object] | None:
+def recorded_args(args: dict[str, object] | None) -> dict[str, object] | None:
     return None if args is None else {k: v for k, v in args.items() if k not in _NOT_RECORDED}
 
 
@@ -153,6 +158,24 @@ class PageContext:
 
     text: str
     source: str
+
+
+# The user input section of a voice context: the visitor's words arrive as audio.
+VOICE_INPUT = "(The visitor is speaking now; their words follow as audio.)"
+
+
+@dataclass(frozen=True)
+class VoiceStart:
+    """What a voice connection starts from: built by the same rules as a text turn."""
+
+    site: Site
+    session: Session
+    system: str
+    history: list[Message]
+    tools: list[ToolDeclaration]
+    prompt_version: str
+    estimated_tokens: int
+    sections: list[SectionRecord]
 
 
 class TurnService:
@@ -205,6 +228,9 @@ class TurnService:
         self._memory = memory
         # Records waiting for usage that arrives after the reply (see _record_late).
         self._pending: set[asyncio.Future[None]] = set()
+        # Sessions with an open voice connection in this process (one worker per deployment):
+        # a typed turn there would interleave with spoken ones, so it waits (SessionBusy).
+        self.voice_active: set[str] = set()
 
     async def aclose(self) -> None:
         """Let records still waiting for late usage finish (each wait is bounded)."""
@@ -229,6 +255,8 @@ class TurnService:
             key = session.key
         else:
             key = SessionKey(scope=scope, session_id=request.session_id)
+            if request.session_id in self.voice_active:
+                raise SessionBusy(request.session_id)
         # One turn at a time per session, across processes: two turns would interleave their
         # appends. The lease is claimed before the session is read, so the turn starts from
         # everything the previous turn stored, and is held to the end of the turn.
@@ -257,6 +285,89 @@ class TurnService:
                 return result
         finally:
             await self._release(key, lease)
+
+    async def voice_start(self, request: TurnRequest) -> VoiceStart:
+        """The session (created or loaded in the request's scope) and the context a voice
+        connection starts with: the same sections, budgets and fencing as a text turn, with
+        the voice channel's rules added. `request.message` is ignored. Raises UnknownSite,
+        UnknownSession, SessionBusy."""
+        site = self._sites.get(request.site_id)
+        if site is None:
+            raise UnknownSite(request.site_id)
+        scope = _scope(site, request.visitor_id)
+        if request.session_id is None:
+            session = await self._sessions.create(scope)
+        else:
+            loaded = await self._sessions.get(scope, request.session_id)
+            if loaded is None:
+                raise UnknownSession(request.session_id)
+            session = loaded
+        lease = await self._sessions.claim_turn(session.key)
+        if lease is None:
+            raise SessionBusy(session.session_id)
+        try:
+            if request.page is not None:
+                await self._sessions.set_page(session.key, request.page)
+            session, _ = await self._summarizer.compress(session, lease=lease)
+        finally:
+            await self._release(session.key, lease)
+        request = request.model_copy(update={"message": VOICE_INPUT})
+        page, _, _ = await self._page(site, session, request.model_copy(update={"page": None}))
+        remembered = await self._remembered(session)
+        tools = self._turn_tools(site, session, request)
+        sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
+        context = assemble(sections, self._context.budget)
+        voice_rules = self._prompts.voice.text
+        if site.voice and site.voice.style:
+            voice_rules += f"\n- Speaking style for this site: {site.voice.style}"
+        return VoiceStart(
+            site=site,
+            session=session,
+            system=f"{context.system}\n\n{voice_rules}",
+            history=list(context.messages),
+            tools=list(tools.declarations) if tools else [],
+            prompt_version=f"{self._prompts.core_for(site).version}+{self._prompts.voice.version}",
+            estimated_tokens=context.estimated_tokens,
+            sections=[SectionRecord(**asdict(section)) for section in context.sections],
+        )
+
+    async def voice_tools(
+        self, start: VoiceStart, message: str, shop_cart: str | None
+    ) -> tuple[TurnTools | None, InteractionDispatcher | None]:
+        """The tools and dispatcher of one spoken turn, exactly as a text turn gets them:
+        the session as stored now, the visitor's words so far (language, memory quotes)."""
+        session = await self._sessions.get(start.session.key.scope, start.session.session_id)
+        if session is None:
+            raise UnknownSession(start.session.session_id)
+        request = TurnRequest(
+            site_id=start.site.site_id,
+            visitor_id=session.visitor_id,
+            session_id=session.session_id,
+            message=message[:MAX_MESSAGE_CHARS] or VOICE_INPUT,
+            shop_cart=shop_cart,
+        )
+        tools = self._turn_tools(start.site, session, request)
+        return tools, self._dispatcher(start.site, session.page, tools)
+
+    async def voice_append(
+        self, key: SessionKey, messages: list[SessionMessage], *, wait_s: float = 30.0
+    ) -> bool:
+        """Store a finished spoken turn under the session's turn lease, like a text turn.
+
+        A typed turn may hold the lease for a few seconds: wait for it (bounded) rather than
+        write beside it. False if the lease never came (the turn is then not stored).
+        """
+        deadline = time.monotonic() + wait_s
+        while (lease := await self._sessions.claim_turn(key)) is None:
+            if time.monotonic() > deadline:
+                logger.warning("voice turn not stored: session busy", session_id=key.session_id)
+                return False
+            await asyncio.sleep(0.25)
+        try:
+            await self._sessions.append(key, messages, lease=lease)
+        finally:
+            await self._release(key, lease)
+        return True
 
     async def _release(self, key: SessionKey, lease: str) -> None:
         # Shielded: a turn cancelled by a departed client still frees its session. If the
@@ -641,7 +752,7 @@ def _tool_fields(
                 call_id=e.call_id,
                 name=e.name,
                 status=e.status,
-                args=_recorded(e.args),
+                args=recorded_args(e.args),
                 error=e.error,
                 ms=e.ms,
                 result_tokens=e.result_tokens,

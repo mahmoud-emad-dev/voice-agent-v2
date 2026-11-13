@@ -62,11 +62,13 @@ class Overlay:
 
 
 class PromptRegistry:
-    def __init__(self, prompt_dir: Path, *, core: str, site: str) -> None:
+    def __init__(self, prompt_dir: Path, *, core: str, site: str, voice: str = "voice_v1") -> None:
         self._dir = prompt_dir
         self.core = Fragment.load(prompt_dir, core)
         self._cores = {core: self.core}
         self.site = Fragment.load(prompt_dir, site)
+        # The voice channel's rules, added after the core and site sections.
+        self.voice = Fragment.load(prompt_dir, voice)
         self._site_template = Template(self.site.text)
         self._overlays = _load_overlays(prompt_dir / "overlays.toml")
 

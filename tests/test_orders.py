@@ -13,7 +13,7 @@ from vagent.application.tools.shop import (
     lookup_order,
 )
 from vagent.application.tools.spec import ToolContext
-from vagent.application.turn_service import _recorded
+from vagent.application.turn_service import recorded_args as _recorded
 from vagent.bootstrap import load_catalogs, load_sites
 from vagent.domain.commerce import OrderItem, OrderProof, OrderView
 from vagent.domain.sessions import Session
