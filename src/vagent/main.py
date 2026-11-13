@@ -19,6 +19,7 @@ from vagent import __version__
 from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
+from vagent.adapters.inbound.http.voice import VoiceTickets
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.adapters.outbound.postgres.catalog_store import PostgresCatalogStore
@@ -28,9 +29,12 @@ from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
 from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
+from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
 from vagent.application.identity import VisitorTokens
 from vagent.application.ports import StateUnavailable, TextModelPort
+from vagent.application.realtime import RealtimeVoicePort
+from vagent.application.voice import VoicePricing
 from vagent.bootstrap import (
     build_commerce,
     build_model,
@@ -136,6 +140,10 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             retrieval=retrieval,
             commerce=commerce,
         )
+        app.state.voice_port = _voice_port(settings)
+        app.state.voice_recorder = lambda record: append_record(
+            settings.observability.turn_ledger_path, record
+        )
         loaded.append("turns")
         logger.info("startup complete", version=__version__, **text_model.info.model_dump())
         try:
@@ -143,6 +151,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         finally:
             # Stop advertising readiness before anything is released.
             loaded.clear()
+            for session in list(app.state.voice_sessions.values()):
+                session.stop("shutdown")
             if refresher is not None:
                 refresher.cancel()
             await inbox.aclose()
@@ -172,6 +182,15 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.webhook_secrets = {}
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
+    app.state.voice_port = None
+    app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
+    app.state.voice_sessions = {}
+    app.state.voice_pricing = VoicePricing(
+        text_in=settings.voice.price_text_in_per_m,
+        audio_in=settings.voice.price_audio_in_per_m,
+        text_out=settings.voice.price_text_out_per_m,
+        audio_out=settings.voice.price_audio_out_per_m,
+    )
     # A merchant site's storefront calls the API from its own origin. CORS only lets its
     # browser read the answers; the boundary is the bootstrap's origin check (widget.py).
     merchants = [
@@ -203,6 +222,17 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         # Last: a mount at / matches every path, so the API and widget routes come first.
         app.mount("/", StaticFiles(directory=site_dir, html=True), name="site")
     return app
+
+
+def _voice_port(settings: Settings) -> RealtimeVoicePort | None:
+    voice = settings.voice
+    if not voice.enabled or voice.api_key is None:
+        return None
+    return GeminiLiveVoice(
+        url=voice.url,
+        api_key=voice.api_key.get_secret_value(),
+        connect_timeout_s=voice.connect_timeout_s,
+    )
 
 
 def _visitor_tokens(settings: Settings) -> VisitorTokens:

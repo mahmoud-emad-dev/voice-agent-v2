@@ -1,0 +1,175 @@
+"""The voice WebSocket: who may open it, and what crosses it.
+
+A ticket comes from an authenticated HTTP call and is bound to that visitor's tenant, site
+and session; the socket accepts it once, and only from the site's own origins when the site
+lists them. The provider is the fake one (tests/fake_voice.py).
+"""
+
+import json
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from tests.conftest import Visitor
+from tests.fake_voice import FakeVoice
+from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.application.realtime import AudioOut, InputText, OutputText, TurnDone
+from vagent.config import Settings
+from vagent.main import create_app
+
+KEY = "voice-key-0123456789-abcdef"
+SHOP = "https://shop.example"
+SITES = f"""
+[shop-x]
+tenant_id = "shop-x"
+name = "Shop X"
+kind = "online shop"
+country = "EG"
+currency = "EGP"
+primary_language = "ar"
+tone = "brief"
+capabilities = ["help"]
+allowed_origins = ["{SHOP}"]
+
+[shop-x.voice]
+voice = "Kore"
+"""
+
+
+@pytest.fixture
+def app_client(tmp_path: Path) -> Iterator[tuple[TestClient, FakeVoice]]:
+    extra = tmp_path / "sites.toml"
+    extra.write_text(SITES, encoding="utf-8")
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
+        voice={"enabled": True, "api_key": KEY},
+        sites={"extra_file": extra},
+    )
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        port = client.app.state.voice_port = FakeVoice()  # type: ignore[attr-defined]
+        yield client, port
+
+
+def ticket(visitor: Visitor, session_id: str | None = None) -> str:
+    body = {"session_id": session_id} if session_id else {}
+    answer = visitor.post("/api/v1/voice/tickets", json=body)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["path"] == "/api/v1/voice/ws"
+    return str(answer.json()["ticket"])
+
+
+def first(ws: Any) -> dict[str, Any]:
+    return dict(json.loads(ws.receive_text()))
+
+
+def wait(port: FakeVoice, timeout: float = 5) -> Any:
+    deadline = time.monotonic() + timeout
+    while not port.connections:
+        assert time.monotonic() < deadline, "no provider connection"
+        time.sleep(0.02)
+    return port.connections[-1]
+
+
+def test_a_spoken_exchange_crosses_the_socket(app_client: tuple[TestClient, FakeVoice]) -> None:
+    client, port = app_client
+    visitor = Visitor(client, "demo-electronics")
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor)}))
+        ready = first(ws)
+        assert ready["type"] == "ready" and ready["input_rate"] == 16000
+        ws.send_bytes(b"\x01\x00" * 1600)  # 100 ms of microphone audio
+        conn = wait(port)
+        portal = client.portal
+        assert portal is not None  # inside the client context
+        portal.call(
+            conn.emit,
+            InputText("hello"),
+            AudioOut(b"\x02\x00" * 10),
+            OutputText("Hi!"),
+            TurnDone(),
+        )
+        frames: list[Any] = []
+        while not any(isinstance(f, dict) and f.get("type") == "turn_done" for f in frames):
+            frame = ws.receive()
+            frames.append(frame.get("bytes") or json.loads(frame["text"]))
+        ws.send_text(json.dumps({"type": "stop"}))
+        closed = first(ws)
+    assert conn.audio == [b"\x01\x00" * 1600]
+    assert b"\x02\x00" * 10 in frames
+    assert closed == {"type": "closed", "reason": "visitor"}
+    # The provider key never reaches the browser.
+    assert KEY not in json.dumps([f for f in frames if isinstance(f, dict)] + [ready])
+
+
+def test_tickets_need_a_visitor_and_a_voice_site(app_client: tuple[TestClient, FakeVoice]) -> None:
+    client, _ = app_client
+    assert client.post("/api/v1/voice/tickets", json={}).status_code == 401
+    perfume = Visitor(client, "demo-perfume")  # a site without a voice profile
+    answer = perfume.post("/api/v1/voice/tickets", json={})
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (404, "voice_unavailable")
+
+
+@pytest.mark.parametrize("forged", ["not-a-real-ticket-0000", None])
+def test_a_forged_or_reused_ticket_opens_nothing(
+    app_client: tuple[TestClient, FakeVoice], forged: str | None
+) -> None:
+    client, port = app_client
+    visitor = Visitor(client, "demo-electronics")
+    good = ticket(visitor)
+    if forged is None:  # used once already
+        with client.websocket_connect("/api/v1/voice/ws") as ws:
+            ws.send_text(json.dumps({"type": "start", "ticket": good}))
+            assert first(ws)["type"] == "ready"
+            ws.send_text(json.dumps({"type": "stop"}))
+        port.connections.clear()
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": forged or good}))
+        assert first(ws) == {"type": "error", "code": "invalid_ticket", "retryable": False}
+        with pytest.raises(WebSocketDisconnect):
+            ws.receive_text()
+    assert port.connections == []
+
+
+def test_another_visitors_conversation_cannot_be_opened(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    client, port = app_client
+    owner, other = Visitor(client, "demo-electronics"), Visitor(client, "demo-electronics")
+    turn = owner.post("/api/v1/turns", json={"message": "hi"})
+    session_id = turn.json()["session_id"]
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(other, session_id)}))
+        assert first(ws)["code"] == "unknown_session"
+    assert port.connections == []
+
+
+def test_a_shop_site_takes_voice_only_from_its_own_pages(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    client, port = app_client
+    shop = client.post(
+        "/api/v1/widget/bootstrap", json={"site_id": "shop-x"}, headers={"Origin": SHOP}
+    )
+    headers = {"Authorization": f"Bearer {shop.json()['token']}"}
+    for origin, expected in (("https://evil.example", "error"), (SHOP, "ready")):
+        issued = client.post("/api/v1/voice/tickets", json={}, headers=headers).json()["ticket"]
+        with client.websocket_connect("/api/v1/voice/ws", headers={"Origin": origin}) as ws:
+            ws.send_text(json.dumps({"type": "start", "ticket": issued}))
+            answer = first(ws)
+            assert answer["type"] == expected, answer
+            if expected == "ready":
+                ws.send_text(json.dumps({"type": "stop"}))
+    assert len(port.connections) == 1
+
+
+def test_a_start_that_is_not_a_start_is_refused(app_client: tuple[TestClient, FakeVoice]) -> None:
+    client, _ = app_client
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": "x" * 20, "site_id": "other"}))
+        assert first(ws)["code"] == "bad_start"
