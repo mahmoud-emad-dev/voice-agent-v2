@@ -225,6 +225,34 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the storefront starts the guest session on page load (merchant-side snippet, ADR 0009 amendment); the widget reads the browser's own cart before saying "added".
 **How we test against recurrence:** a browser test where the storefront's cart lacks the line (the widget must not say "added"); deployment checks with a fresh browser.
 
+### 2026-11-14 — A spoken turn started without the page the visitor was on
+**What we expected:** a voice conversation sees the same page context as a typed one.
+**What happened:** the first clip run asked "how much is this one?" on a product page; the agent searched instead of answering, because the voice entry point loaded the session but never resolved the page the widget sent.
+**Root cause / mental model:** the voice path called the session and tool steps of the text path but not the page step; unit tests built their context by hand, so nothing noticed.
+**What changed:** the voice start runs the text path's own page resolution under the same short lease.
+**How we test against recurrence:** a test that the page sent with the ticket reaches the voice context; the clip runner plays page-dependent clips.
+
+### 2026-11-14 — Voice turn records lacked the products found and shown
+**What we expected:** a voice turn's record lists the same product ids as a typed one, so the same checks score it.
+**What happened:** the constraint checks failed on voice turns that were right: the record had tool names but no ids.
+**Root cause / mental model:** the voice coordinator wrote its own small record instead of reusing the text path's event record.
+**What changed:** both channels use one public `event_record`/`command_ids`.
+**How we test against recurrence:** the voice tool test asserts the ids.
+
+### 2026-11-14 — A provider waits for audio, not for silence you never send
+**What we expected:** sending one clip and stopping would end the visitor's turn.
+**What happened:** the provider's activity detection never saw the end of speech; the next turn got no reaction.
+**Root cause / mental model:** a real microphone sends silence continuously; end of speech is detected from it.
+**What changed:** the clip runner and smoke play a continuous microphone (100 ms frames, silence between turns).
+**How we test against recurrence:** every voice eval uses the continuous microphone.
+
+### 2026-11-14 — Short backchannels interrupt the native provider
+**What we expected:** "آه", "تمام" or "uh-huh" while the agent talks would be ignored with the right sensitivity.
+**What happened:** they interrupted 17–18 of 21 trials under every documented setting; real barge-ins also worked.
+**Root cause / mental model:** the provider starts a new turn on any speech over its own; turn-taking beyond that is not configurable on the native lane.
+**What changed:** reported as a failed gate (D-081); P9 measures an application-owned barge-in and the cascade's endpointing on the same clips.
+**How we test against recurrence:** `evals/voice/run.py` turn-taking clips, with per-setting runs.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
