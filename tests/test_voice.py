@@ -94,12 +94,18 @@ class World:
         self.site = site
         self.profile = profile
 
-    def voice(self, session_id: str | None = None, shop_cart: str | None = None) -> VoiceSession:
+    def voice(
+        self, session_id: str | None = None, shop_cart: str | None = None, page: Any = None
+    ) -> VoiceSession:
         return VoiceSession(
             port=self.port,
             service=self.service,
             request=TurnRequest(
-                site_id=self.site, session_id=session_id, message="voice", shop_cart=shop_cart
+                site_id=self.site,
+                session_id=session_id,
+                message="voice",
+                shop_cart=shop_cart,
+                page=page,
             ),
             profile=self.profile,
             client=self.browser,
@@ -108,9 +114,9 @@ class World:
         )
 
     async def start(
-        self, session_id: str | None = None, shop_cart: str | None = None
+        self, session_id: str | None = None, shop_cart: str | None = None, page: Any = None
     ) -> tuple[VoiceSession, FakeConnection]:
-        self.session = self.voice(session_id, shop_cart)
+        self.session = self.voice(session_id, shop_cart, page)
         self.task = asyncio.create_task(self.session.run())
         conn = await self.port.connection()
         await self.browser.wait("ready")
@@ -481,3 +487,16 @@ async def test_a_failing_turn_record_does_not_stop_later_turns_or_a_rebuild() ->
     await w.browser.wait("turn_done", 2)
     await w.stop()
     assert calls == [True, True]
+
+
+async def test_the_page_the_visitor_is_on_reaches_the_voice_context() -> None:
+    from tests.test_page_context import LISTING
+
+    w = World()
+    _, first = await w.start(page=LISTING)
+    shown = first.setup.history[-1].content
+    assert "NB-PH-002" in shown  # a product on the visitor's page, as a typed turn sees it
+    first.fail(ModelError("unavailable", "drop"))  # no handle: rebuilt from the store
+    rebuilt = await w.port.connection()
+    assert "NB-PH-002" in rebuilt.setup.history[-1].content  # the stored page
+    await w.stop()

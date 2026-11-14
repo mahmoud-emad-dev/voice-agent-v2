@@ -310,13 +310,12 @@ class TurnService:
         if lease is None:
             raise SessionBusy(session.session_id)
         try:
-            if request.page is not None:
-                await self._sessions.set_page(session.key, request.page)
             session, _ = await self._summarizer.compress(session, lease=lease)
+            # The page sent with the connection (kept for later turns), else the stored one.
+            page, _, _ = await self._page(site, session, request)
         finally:
             await self._release(session.key, lease)
         request = request.model_copy(update={"message": VOICE_INPUT})
-        page, _, _ = await self._page(site, session, request.model_copy(update={"page": None}))
         remembered = await self._remembered(session)
         tools = self._turn_tools(site, session, request)
         sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
