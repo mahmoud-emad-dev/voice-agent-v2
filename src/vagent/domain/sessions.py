@@ -18,9 +18,9 @@ from vagent.domain.cart import Cart, CartProposal
 from vagent.domain.page import PageState
 from vagent.domain.turns import Message
 
-# Every turn becomes the same record, whatever channel it came from; voice transcripts get
-# their own channel values when the voice channels arrive. No audio is stored.
-Channel = Literal["text"]
+# Every turn becomes the same record, whatever channel it came from: one conversation. A
+# spoken turn is stored as its finished transcripts; no audio is stored.
+Channel = Literal["text", "voice"]
 
 
 class SessionMessage(Message):

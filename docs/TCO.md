@@ -53,3 +53,13 @@ Sources (read 2026-10-31): Gemini API pricing (ai.google.dev/gemini-api/docs/pri
 | Model cost | per task ~2.3 model calls and 1.3 tool calls; per successful task $0.0118 (shop) and $0.0064 (help) at list price | free tier in the measurements |
 
 No new machine or service: the sync and the help site fit in the existing deployment.
+
+## P8: native voice (2026-11-14)
+| Item | Measured | Note |
+|---|---|---|
+| Model cost | $0.028 per session minute at list price (audio in/out tokens from the provider's usage metadata) | free tier in the measurements; a 3-minute conversation ≈ $0.08 |
+| Bandwidth | browser ↔ server ~470 kbit/s, server ↔ provider ~620 kbit/s per open conversation | PCM both ways, no compression |
+| CPU | ~4 s per session minute (measuring process, including its own resampling) | one core holds well over ten conversations |
+| Memory | 80 MiB peak RSS for the measuring process | a conversation adds buffers of a few hundred kB |
+
+No new machine or service: voice runs in the same API process (one worker), capped at 4 connections by default.

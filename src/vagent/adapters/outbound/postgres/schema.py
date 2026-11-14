@@ -162,7 +162,7 @@ messages = Table(
     _created_at(),
     CheckConstraint("seq >= 0", name="seq_positive"),
     CheckConstraint("role IN ('user', 'assistant')", name="role_known"),
-    CheckConstraint("channel IN ('text')", name="channel_known"),
+    CheckConstraint("channel IN ('text', 'voice')", name="channel_known"),
     CheckConstraint("length(content) > 0", name="content_present"),
     ForeignKeyConstraint(
         ["tenant_id", "site_id", "session_id"],

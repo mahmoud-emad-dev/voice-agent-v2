@@ -10,7 +10,7 @@ import os
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -242,6 +242,119 @@ class CartEffectRecord(BaseModel):
     quantity: int | None = None
     unit_price: float | None = None
     detail: str | None = None
+
+
+class VoiceTurnRecord(BaseModel):
+    """One spoken exchange of a voice connection. Counts, ids and timings: no words, no audio.
+
+    `last_heard_to_first_audio_ms` is the server's view: from the last transcript piece of
+    the visitor's words to the model's first audio. The visitor's view (end of speech to
+    first sound) is measured in the browser and by the evaluation runner.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["voice_turn"] = "voice_turn"
+    at: datetime
+    turn_id: str
+    connection_id: str
+    session_id: str
+    site_id: str
+    model_id: str
+    voice: str
+    prompt_version: str
+    interrupted: bool
+    stored: bool
+    heard_chars: int
+    said_chars: int
+    last_heard_to_first_audio_ms: float | None
+    turn_ms: float
+    audio_out_ms: float
+    # Spoken wait: silence the visitor heard from the model's first tool call to the next
+    # audio, and whether the model had already said something (a short "one moment") first.
+    tool_silence_ms: float | None = None
+    spoke_before_tool: bool | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    tool_calls: list[ToolCallRecord] = []
+    cancelled_calls: list[str] = []
+    events: list[EventRecord] = []
+    ui_commands: list[UICommandRecord] = []
+
+
+class VoiceSessionRecord(BaseModel):
+    """One voice connection from the browser, from open to close."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    COUNTERS: ClassVar[tuple[str, ...]] = (
+        "turns",
+        "stored",
+        "interruptions",
+        "cancelled_calls",
+        "provider_connections",
+        "resumed",
+        "rebuilt",
+        "go_away",
+        "audio_in_bytes",
+        "audio_out_bytes",
+        "input_tokens",
+        "output_tokens",
+        "input_audio_tokens",
+        "output_audio_tokens",
+        "cost_usd",
+    )
+
+    schema_version: Literal[1] = 1
+    kind: Literal["voice_session"] = "voice_session"
+    at: datetime
+    connection_id: str
+    session_id: str
+    site_id: str
+    model_id: str
+    voice: str
+    end: str
+    seconds: float
+    turns: int
+    stored: int
+    interruptions: int
+    cancelled_calls: int
+    provider_connections: int
+    resumed: int
+    rebuilt: int
+    go_away: int
+    audio_in_bytes: int
+    audio_out_bytes: int
+    input_tokens: int
+    output_tokens: int
+    input_audio_tokens: int
+    output_audio_tokens: int
+    cost_usd: float
+    errors: list[str] = []
+
+
+class VoiceClientMetric(BaseModel):
+    """Timings the browser measured for a turn: what the visitor actually heard."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["voice_client"] = "voice_client"
+    at: datetime
+    connection_id: str
+    session_id: str
+    turn_id: str | None = Field(default=None, max_length=32)
+    # End of the visitor's speech (the browser's own level detector) to the first sound
+    # played back.
+    speech_end_to_playback_ms: float | None = Field(default=None, ge=0, le=60000)
+    # The provider's interruption signal to silence in the speakers.
+    interrupt_to_silence_ms: float | None = Field(default=None, ge=0, le=10000)
+    # Visitor speech start (browser detector) to silence, when it interrupted the agent.
+    speech_to_silence_ms: float | None = Field(default=None, ge=0, le=10000)
+    underruns: int | None = Field(default=None, ge=0, le=100000)
+    echo_cancellation: bool | None = None
+    output: str | None = Field(default=None, max_length=40)  # e.g. speaker, headphones
 
 
 def append_record(path: Path, record: BaseModel) -> None:

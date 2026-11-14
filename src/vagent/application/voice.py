@@ -1,0 +1,640 @@
+"""VoiceSession: the one owner of a native voice connection's lifecycle.
+
+browser audio -> VoiceSession -> RealtimeVoicePort connection -> provider
+provider events -> VoiceSession -> browser (audio, transcripts, state, page commands)
+
+It owns the channel: the provider connection and its reconnects, turn boundaries, barge-in,
+the session cap, the tool bridge and the order in which finished turns are stored. It owns
+no business behaviour. The session, the context, the tools of each turn (ToolRunner with
+the site's services and ports), the InteractionDispatcher and the fenced append all come
+from TurnService, exactly as a typed turn gets them.
+
+Turns. The provider decides when the visitor's turn ends and the model's begins. A turn
+here is one exchange: the visitor's words (input transcript pieces) and the model's reply
+(audio and its transcript), ending at the provider's turn-complete. Only the finished
+transcripts are stored, as two session messages on channel "voice"; partial pieces go to the
+browser for display and are never stored. No audio is stored.
+
+Interruptions. When the provider says the visitor spoke over the model, the browser drops
+its queued audio at once and the reply is stored as far as it was transcribed, marked
+interrupted. A tool call the provider then cancels is only no longer wanted: an effect the
+application already committed stays committed (tools never undo, and cart effects need the
+visitor's click anyway).
+
+Reconnects. Provider connections end: after ~10 minutes (GoAway first), on network errors,
+on provider errors. The session resumes the provider session with its last handle when it
+has one; otherwise, or if that fails, it opens a fresh provider session from the
+application session as stored (the canonical conversation), so nothing the visitor said
+and was stored is lost. At most `max_reconnects` in a row without a finished turn.
+"""
+
+import asyncio
+import contextlib
+import time
+import uuid
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+import structlog
+
+from vagent.application.interaction import InteractionDispatcher
+from vagent.application.ports import ModelError, StateUnavailable, ToolCall, UnknownSession
+from vagent.application.realtime import (
+    AudioOut,
+    GenerationDone,
+    GoAway,
+    InputText,
+    Interrupted,
+    OutputText,
+    RealtimeConnection,
+    RealtimeVoicePort,
+    Resumable,
+    ToolCalls,
+    ToolsCancelled,
+    TurnDone,
+    VoiceSetup,
+    VoiceUsage,
+)
+from vagent.application.tools.runner import ToolExecution, TurnTools
+from vagent.application.turn_service import (
+    SessionBusy,
+    TurnService,
+    VoiceStart,
+    command_ids,
+    event_record,
+    recorded_args,
+)
+from vagent.domain.sessions import SessionMessage
+from vagent.domain.sites import VoiceProfile
+from vagent.domain.turns import MAX_CONTENT_CHARS, TurnRequest
+from vagent.domain.ui_commands import UICommand
+from vagent.observability.measurement import (
+    ToolCallRecord,
+    UICommandRecord,
+    VoiceSessionRecord,
+    VoiceTurnRecord,
+)
+
+logger = structlog.stdlib.get_logger("vagent.voice")
+
+# Spoken-wait policy. While a blocking tool runs the model cannot speak, so the browser
+# owns the wait: when a tool has been running this long without its result, it shows
+# "checking" and plays a quiet cue (never words: words would be ours, not the shop's).
+# Shorter waits stay silent, as a person would. The model may say a brief "one moment"
+# before it calls a tool (voice prompt); facts only come after the result. The silence
+# each visitor heard is recorded per turn (tool_silence_ms) to tune this number.
+WAIT_CUE_MS = 900
+
+EndReason = Literal[
+    "visitor",
+    "session_cap",
+    "provider_error",
+    "state_error",
+    "superseded",
+    "shutdown",
+    "audio_flood",
+]
+
+# Microphone audio may arrive faster than real time only in bursts (a network stall
+# releasing queued frames). Past this budget the connection is closed: a client pushing
+# audio faster than anyone can speak would spend provider time outside every turn limit.
+REBUILD_LEASE_WAIT_S = 10.0
+AUDIO_BURST_S = 4.0  # seconds of audio the bucket holds
+AUDIO_PACE = 1.5  # refill, in seconds of audio per second
+
+
+@dataclass(frozen=True)
+class VoicePricing:
+    """List prices per million tokens, by modality (the provider reports both)."""
+
+    text_in: float = 0.0
+    audio_in: float = 0.0
+    text_out: float = 0.0
+    audio_out: float = 0.0
+
+    def cost_usd(self, usage: VoiceUsage) -> float:
+        text_in = max(0, usage.input_tokens - usage.input_audio_tokens)
+        text_out = max(0, usage.output_tokens - usage.output_audio_tokens)
+        total = (
+            text_in * self.text_in
+            + usage.input_audio_tokens * self.audio_in
+            + text_out * self.text_out
+            + usage.output_audio_tokens * self.audio_out
+        )
+        return round(total / 1_000_000, 6)
+
+
+class VoiceClient:
+    """What the coordinator sends to the browser. The channel adapter implements it."""
+
+    async def audio(self, pcm: bytes) -> None:
+        raise NotImplementedError
+
+    async def message(self, kind: str, **fields: Any) -> None:
+        raise NotImplementedError
+
+
+@dataclass
+class _Turn:
+    turn_id: str
+    started: float
+    heard: list[str] = field(default_factory=list)
+    said: list[str] = field(default_factory=list)
+    first_audio: float | None = None
+    tool_called: float | None = None  # the turn's first tool call
+    audio_after_tool: float | None = None
+    last_heard: float | None = None
+    audio_out_bytes: int = 0
+    interrupted: bool = False
+    generation_done: float | None = None
+    tools: TurnTools | None = None
+    dispatcher: InteractionDispatcher | None = None
+    commands: list[UICommand] = field(default_factory=list)
+    cancelled: set[str] = field(default_factory=set)
+    tool_tasks: list[asyncio.Task[None]] = field(default_factory=list)
+    usage: list[VoiceUsage] = field(default_factory=list)
+
+    @property
+    def user_text(self) -> str:
+        return "".join(self.heard).strip()[:MAX_CONTENT_CHARS]
+
+    @property
+    def reply_text(self) -> str:
+        return "".join(self.said).strip()[:MAX_CONTENT_CHARS]
+
+
+class VoiceSession:
+    def __init__(
+        self,
+        *,
+        port: RealtimeVoicePort,
+        service: TurnService,
+        request: TurnRequest,
+        profile: VoiceProfile,
+        client: VoiceClient,
+        record: Callable[[Any], None],
+        pricing: VoicePricing,
+        max_reconnects: int = 2,
+    ) -> None:
+        self._port = port
+        self._service = service
+        self._request = request
+        self._profile = profile
+        self._client = client
+        self._record = record
+        self._pricing = pricing
+        self._max_reconnects = max_reconnects
+        self.connection_id = uuid.uuid4().hex[:16]
+        self.shop_cart = request.shop_cart
+        self._start: VoiceStart | None = None
+        self._conn: RealtimeConnection | None = None
+        self._handle: str | None = None
+        self._turn: _Turn | None = None
+        self._next_heard: list[str] = []
+        self._stopped = asyncio.Event()
+        self._end: EndReason = "visitor"
+        self._store: asyncio.Queue[_Turn | None] = asyncio.Queue()
+        self._audio_budget = AUDIO_BURST_S * 32000  # bytes; refilled in audio()
+        self._audio_at = time.monotonic()
+        self._opened = time.monotonic()
+        self._go_away_pending = False  # the provider will close soon: reconnect between turns
+        self._turn_finished_since_open = False
+        self.stats: dict[str, Any] = {
+            "turns": 0,
+            "stored": 0,
+            "interruptions": 0,
+            "cancelled_calls": 0,
+            "provider_connections": 0,
+            "resumed": 0,
+            "rebuilt": 0,
+            "go_away": 0,
+            "audio_in_bytes": 0,
+            "audio_out_bytes": 0,
+            "errors": [],
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "input_audio_tokens": 0,
+            "output_audio_tokens": 0,
+            "cost_usd": 0.0,
+        }
+
+    @property
+    def session_id(self) -> str | None:
+        return self._start.session.session_id if self._start else None
+
+    async def begin(self) -> VoiceStart:
+        """Resolve the session and its context (TurnService). Raises like voice_start."""
+        self._start = await self._service.voice_start(self._request)
+        return self._start
+
+    async def run(self) -> EndReason:
+        """Serve the connection until the visitor stops, the cap, or a provider failure."""
+        start = self._start or await self.begin()
+        session_id = start.session.session_id
+        active = self._service.voice_active
+        active[session_id] = self.connection_id
+        storer = asyncio.create_task(self._store_turns())
+        try:
+            async with asyncio.timeout(self._profile.max_session_s):
+                await self._serve()
+        except TimeoutError:
+            self._end = "session_cap"
+        except Exception:
+            # Never leave the browser without "closed"; the cause is in the log.
+            logger.exception("voice connection failed")
+            self._end = "state_error"
+        finally:
+            if active.get(session_id) == self.connection_id:
+                del active[session_id]
+            await self._close_connection()
+            await self._finish_turn(final=True)
+            self._store.put_nowait(None)
+            await storer
+            self._record_session()
+        await self._client.message("closed", reason=self._end)
+        return self._end
+
+    def stop(self, reason: EndReason = "visitor") -> None:
+        """End the connection; the first reason given is the one recorded."""
+        if not self._stopped.is_set():
+            self._end = reason
+        self._stopped.set()
+
+    async def audio(self, pcm: bytes) -> None:
+        """Visitor audio from the browser, at the connection's input rate. Dropped while
+        no provider connection is open (the browser shows "reconnecting")."""
+        self.stats["audio_in_bytes"] += len(pcm)
+        now = time.monotonic()
+        rate = 2 * (self._conn.input_rate if self._conn else 16000)  # bytes per second
+        self._audio_budget = min(
+            AUDIO_BURST_S * rate, self._audio_budget + (now - self._audio_at) * AUDIO_PACE * rate
+        )
+        self._audio_at = now
+        self._audio_budget -= len(pcm)
+        if self._audio_budget < 0:
+            logger.warning("voice audio faster than speech: closing", connection=self.connection_id)
+            self.stop("audio_flood")
+            return
+        if self._conn is not None:
+            with contextlib.suppress(ModelError):
+                await self._conn.send_audio(pcm)
+
+    async def mic_paused(self) -> None:
+        if self._conn is not None:
+            with contextlib.suppress(ModelError):
+                await self._conn.end_audio()
+
+    # --- provider connection ------------------------------------------------------------
+
+    async def _serve(self) -> None:
+        failures = 0
+        while not self._stopped.is_set():
+            try:
+                self._conn = await self._open()
+            except ModelError as error:
+                failures += 1
+                self._note_error(error)
+                if failures > self._max_reconnects or error.kind == "rejected":
+                    self._end = "provider_error"
+                    return
+                await self._client.message("state", state="reconnecting")
+                await asyncio.sleep(min(2.0, 0.5 * failures))
+                continue
+            await self._client.message(
+                "ready",
+                session_id=self.session_id,
+                connection_id=self.connection_id,
+                input_rate=self._conn.input_rate,
+                output_rate=self._conn.output_rate,
+                max_session_s=self._profile.max_session_s,
+                wait_cue_ms=WAIT_CUE_MS,
+                resumed=self.stats["provider_connections"] > 1,
+            )
+            stopped = asyncio.create_task(self._stopped.wait())
+            reader = asyncio.create_task(self._read(self._conn))
+            done, _ = await asyncio.wait({stopped, reader}, return_when=asyncio.FIRST_COMPLETED)
+            stopped.cancel()
+            if reader not in done:  # the visitor stopped
+                reader.cancel()
+                with contextlib.suppress(asyncio.CancelledError, ModelError):
+                    await reader
+                return
+            failure = reader.exception()
+            await self._close_connection()
+            if failure is None and not self._go_away_pending:
+                # The provider closed normally without warning: treat as a drop.
+                failure = ModelError("unavailable", "the provider closed the connection")
+            if isinstance(failure, ModelError):
+                self._note_error(failure)
+                if failure.kind == "rejected" and self._handle is None:
+                    self._end = "provider_error"
+                    return
+            elif failure is not None:
+                raise failure
+            failures = 0 if self._turn_finished_since_open else failures + 1
+            if failures > self._max_reconnects:
+                self._end = "provider_error"
+                return
+            # The turn in flight is cut short: store what was said of it.
+            await self._finish_turn(final=True)
+            await self._client.message("state", state="reconnecting")
+
+    async def _open(self) -> RealtimeConnection:
+        start = self._start
+        assert start is not None
+        self._go_away_pending = False
+        self._turn_finished_since_open = False
+        if self._handle:
+            try:
+                conn = await self._port.open(self._setup(start, self._handle))
+                self.stats["provider_connections"] += 1
+                self.stats["resumed"] += 1
+                return conn
+            except ModelError as error:
+                # A handle can expire or be refused: rebuild from the application session.
+                self._note_error(error)
+                self._handle = None
+        if self.stats["provider_connections"]:
+            # Everything stored since this connection began is in the new context: first let
+            # the storer finish the turns it holds (it takes the session's lease for each).
+            await self._store.join()
+            try:
+                start = self._start = await self._service.voice_start(
+                    self._request.model_copy(update={"session_id": start.session.session_id}),
+                    wait_s=REBUILD_LEASE_WAIT_S,
+                )
+            except (SessionBusy, StateUnavailable, UnknownSession) as error:
+                # Counted as a failed reconnect by _serve, like a provider that will not open.
+                detail = f"session not ready: {type(error).__name__}"
+                raise ModelError("unavailable", detail) from error
+            self.stats["rebuilt"] += 1
+        conn = await self._port.open(self._setup(start, None))
+        self.stats["provider_connections"] += 1
+        return conn
+
+    def _setup(self, start: VoiceStart, resume: str | None) -> VoiceSetup:
+        return VoiceSetup(
+            system=start.system,
+            history=start.history,
+            tools=start.tools,
+            profile=self._profile,
+            resume=resume,
+        )
+
+    async def _close_connection(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                await conn.close()
+
+    async def _read(self, conn: RealtimeConnection) -> None:
+        async for event in conn.events():
+            match event:
+                case AudioOut(pcm=pcm):
+                    turn = self._current()
+                    if turn.tool_called is not None and turn.audio_after_tool is None:
+                        turn.audio_after_tool = time.monotonic()
+                    if turn.first_audio is None:
+                        turn.first_audio = time.monotonic()
+                        await self._client.message("state", state="speaking", turn_id=turn.turn_id)
+                    turn.audio_out_bytes += len(pcm)
+                    self.stats["audio_out_bytes"] += len(pcm)
+                    await self._client.audio(pcm)
+                case InputText(text=text):
+                    if self._turn is not None and self._turn.interrupted:
+                        self._next_heard.append(text)  # the words that interrupted
+                    else:
+                        turn = self._current()
+                        turn.heard.append(text)
+                        turn.last_heard = time.monotonic()
+                    await self._client.message("heard", text=text)
+                case OutputText(text=text):
+                    self._current().said.append(text)
+                    await self._client.message("said", text=text)
+                case ToolCalls(calls=calls):
+                    turn = self._current()
+                    turn.tool_called = turn.tool_called or time.monotonic()
+                    turn.tool_tasks.append(asyncio.create_task(self._run_tools(conn, turn, calls)))
+                case ToolsCancelled(call_ids=ids):
+                    if self._turn is not None:
+                        self._turn.cancelled.update(ids)
+                    self.stats["cancelled_calls"] += len(ids)
+                case Interrupted():
+                    turn = self._current()
+                    turn.interrupted = True
+                    self.stats["interruptions"] += 1
+                    await self._client.message("interrupted", turn_id=turn.turn_id)
+                case GenerationDone():
+                    self._current().generation_done = time.monotonic()
+                case TurnDone():
+                    await self._finish_turn()
+                    self._turn_finished_since_open = True
+                    if self._go_away_pending:
+                        return  # reconnect now, between turns, with the handle
+                case VoiceUsage():
+                    self._add_usage(event)
+                case Resumable(handle=handle):
+                    self._handle = handle
+                case GoAway():
+                    self._go_away_pending = True
+                    self.stats["go_away"] += 1
+
+    # --- turns ------------------------------------------------------------------------
+
+    def _current(self) -> _Turn:
+        if self._turn is None:
+            self._turn = _Turn(turn_id=uuid.uuid4().hex[:16], started=time.monotonic())
+            self._turn.heard, self._next_heard = self._next_heard, []
+        return self._turn
+
+    async def _run_tools(
+        self, conn: RealtimeConnection, turn: _Turn, calls: tuple[ToolCall, ...]
+    ) -> None:
+        """The provider's calls through the turn's ToolRunner; results back to the model."""
+        start = self._start
+        assert start is not None
+        if turn.tools is None:
+            turn.tools, turn.dispatcher = await self._service.voice_tools(
+                start, turn.user_text, self.shop_cart
+            )
+            if turn.tools is not None:
+                self._observe(turn)
+        if turn.tools is None:  # a site without tools: never offered, so never called
+            return
+        replies = await turn.tools(calls)
+        wanted = [r for r in replies if r.call_id not in turn.cancelled]
+        if wanted and self._conn is conn:
+            with contextlib.suppress(ModelError):
+                await conn.send_tool_replies(wanted)
+
+    def _observe(self, turn: _Turn) -> None:
+        tools, dispatcher = turn.tools, turn.dispatcher
+        assert tools is not None
+
+        def started(call: ToolCall) -> None:
+            self._spawn(self._client.message("tool", name=call.name, status="started"))
+
+        def finished(execution: ToolExecution) -> None:
+            self._spawn(self._client.message("tool", name=execution.name, status=execution.status))
+            if dispatcher:
+                self._send_ui(turn, dispatcher.on_events(execution.events))
+
+        tools.on_started.append(started)
+        tools.on_finished.append(finished)
+
+    def _send_ui(self, turn: _Turn, commands: list[UICommand]) -> None:
+        if not commands:
+            return
+        seq = len(turn.commands)
+        turn.commands.extend(commands)
+        payload = [c.model_dump(mode="json") for c in commands]
+        self._spawn(self._client.message("ui", turn_id=turn.turn_id, seq=seq, commands=payload))
+
+    def _spawn(self, work: Awaitable[None]) -> None:
+        task = asyncio.ensure_future(work)
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+
+    async def _finish_turn(self, *, final: bool = False) -> None:
+        turn, self._turn = self._turn, None
+        if turn is None:
+            return
+        for task in turn.tool_tasks:
+            if final and not task.done():
+                task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, ModelError):
+                await task
+        if turn.dispatcher and turn.reply_text:
+            # A product the reply names gets its highlight, as in a typed turn.
+            self._send_ui(turn, turn.dispatcher.on_reply(turn.reply_text))
+        self.stats["turns"] += 1
+        await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
+        self._store.put_nowait(turn)
+
+    def _add_usage(self, usage: VoiceUsage) -> None:
+        # Usage comes with turn-complete or just after it: it counts for the session and,
+        # when the turn is still open, for that turn.
+        if self._turn is not None:
+            self._turn.usage.append(usage)
+        for key in ("input_tokens", "output_tokens", "input_audio_tokens", "output_audio_tokens"):
+            self.stats[key] += getattr(usage, key)
+        self.stats["cost_usd"] = round(self.stats["cost_usd"] + self._pricing.cost_usd(usage), 6)
+
+    async def _store_turns(self) -> None:
+        """Store finished turns one at a time, in the order they finished."""
+        start = self._start
+        assert start is not None
+        while (turn := await self._store.get()) is not None:
+            try:
+                await self._store_turn(start, turn)
+            except Exception:  # never let the storer die: a rebuild waits on its queue
+                logger.exception("voice turn record failed")
+            finally:
+                self._store.task_done()
+        self._store.task_done()
+
+    async def _store_turn(self, start: VoiceStart, turn: _Turn) -> None:
+        now = datetime.now(UTC)
+        messages = []
+        if turn.user_text:
+            messages.append(
+                SessionMessage(role="user", content=turn.user_text, channel="voice", at=now)
+            )
+        if turn.reply_text:
+            reply = turn.reply_text + (" …" if turn.interrupted else "")
+            messages.append(
+                SessionMessage(role="assistant", content=reply, channel="voice", at=now)
+            )
+        stored = False
+        if messages:
+            try:
+                stored = await self._service.voice_append(start.session.key, messages)
+            except Exception as error:  # the next turns are still served and stored
+                logger.warning("voice turn not stored", error=type(error).__name__)
+        self.stats["stored"] += int(stored)
+        self._record_turn(turn, stored)
+
+    # --- records ----------------------------------------------------------------------
+
+    def _note_error(self, error: ModelError) -> None:
+        self.stats["errors"].append(error.kind)
+        logger.warning("voice provider error", error_kind=error.kind, detail=error.detail[:200])
+
+    def _record_turn(self, turn: _Turn, stored: bool) -> None:
+        start = self._start
+        assert start is not None
+        usage = turn.usage
+        tools = turn.tools
+        self._record(
+            VoiceTurnRecord(
+                at=datetime.now(UTC),
+                turn_id=turn.turn_id,
+                connection_id=self.connection_id,
+                session_id=start.session.session_id,
+                site_id=start.site.site_id,
+                model_id=self._profile.model,
+                voice=self._profile.voice,
+                prompt_version=start.prompt_version,
+                interrupted=turn.interrupted,
+                stored=stored,
+                heard_chars=len(turn.user_text),
+                said_chars=len(turn.reply_text),
+                last_heard_to_first_audio_ms=_ms(turn.last_heard, turn.first_audio),
+                turn_ms=_ms(turn.started, time.monotonic()) or 0.0,
+                audio_out_ms=round(turn.audio_out_bytes / 48, 1),
+                tool_silence_ms=_ms(turn.tool_called, turn.audio_after_tool),
+                spoke_before_tool=(
+                    None
+                    if turn.tool_called is None
+                    else turn.first_audio is not None and turn.first_audio < turn.tool_called
+                ),
+                input_tokens=sum(u.input_tokens for u in usage) if usage else None,
+                output_tokens=sum(u.output_tokens for u in usage) if usage else None,
+                cost_usd=round(sum(self._pricing.cost_usd(u) for u in usage), 6) if usage else None,
+                tool_calls=[
+                    ToolCallRecord(
+                        round=e.round,
+                        call_id=e.call_id,
+                        name=e.name,
+                        status=e.status,
+                        args=recorded_args(e.args),
+                        error=e.error,
+                        ms=e.ms,
+                        result_tokens=e.result_tokens,
+                    )
+                    for e in (tools.executions if tools else [])
+                ],
+                cancelled_calls=sorted(turn.cancelled),
+                events=[event_record(e) for e in (tools.events if tools else [])],
+                ui_commands=[
+                    UICommandRecord(type=c.type, product_ids=command_ids(c)) for c in turn.commands
+                ],
+            )
+        )
+
+    def _record_session(self) -> None:
+        start = self._start
+        if start is None:
+            return
+        s = self.stats
+        self._record(
+            VoiceSessionRecord(
+                at=datetime.now(UTC),
+                connection_id=self.connection_id,
+                session_id=start.session.session_id,
+                site_id=start.site.site_id,
+                model_id=self._profile.model,
+                voice=self._profile.voice,
+                end=self._end,
+                seconds=round(time.monotonic() - self._opened, 1),
+                **{k: s[k] for k in VoiceSessionRecord.COUNTERS},
+                errors=list(s["errors"]),
+            )
+        )
+
+
+def _ms(start: float | None, end: float | None) -> float | None:
+    if start is None or end is None:
+        return None
+    return round((end - start) * 1000, 1)

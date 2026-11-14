@@ -107,7 +107,7 @@ class GeminiLiveTextModel:
             code = error.rcvd.code if error.rcvd else None
             reason = error.rcvd.reason if error.rcvd else ""
             raise ModelError(
-                _kind_for_close(code, reason), f"closed {code}: {reason[:200]}"
+                kind_for_close(code, reason), f"closed {code}: {reason[:200]}"
             ) from error
         except InvalidStatus as error:
             status = error.response.status_code
@@ -140,9 +140,11 @@ class GeminiLiveTextModel:
             "outputAudioTranscription": {},
         }
         if tools is not None:
-            setup["tools"] = [{"functionDeclarations": [_function(d) for d in tools.declarations]}]
+            setup["tools"] = [
+                {"functionDeclarations": [function_declaration(d) for d in tools.declarations]}
+            ]
         await session.send(json.dumps({"setup": setup}, ensure_ascii=False))
-        if "setupComplete" not in _decode(await session.recv()):
+        if "setupComplete" not in decode(await session.recv()):
             raise ModelError("malformed", "the session did not confirm the setup")
 
     async def _read_reply(
@@ -161,7 +163,7 @@ class GeminiLiveTextModel:
         rounds = 0
         waiting = False  # tool results sent, the answer not started yet
         while True:
-            message = _decode(await session.recv())
+            message = decode(await session.recv())
             if "toolCall" in message:
                 if tools is None:
                     raise ModelError("malformed", "tool call in a session without tools")
@@ -222,7 +224,7 @@ class GeminiLiveTextModel:
         try:
             async with asyncio.timeout(self._usage_wait_s):
                 while True:
-                    message = _decode(await session.recv())
+                    message = decode(await session.recv())
                     if message.get("usageMetadata"):
                         return _usage(message["usageMetadata"])
                     if (message.get("serverContent") or {}).get("turnComplete"):
@@ -238,14 +240,16 @@ async def _close(session: ClientConnection | None) -> None:
         await session.close()
 
 
-def _function(declaration: ToolDeclaration) -> dict[str, Any]:
+def function_declaration(
+    declaration: ToolDeclaration, behavior: str = "BLOCKING"
+) -> dict[str, Any]:
     # BLOCKING: the model waits for our response and answers in the same turn. Without
     # it (non-blocking default) the turn ends at the call and a second generation follows.
     return {
         "name": declaration.name,
         "description": declaration.description,
         "parameters": _gemini_schema(declaration.parameters),
-        "behavior": "BLOCKING",
+        "behavior": behavior,
     }
 
 
@@ -270,7 +274,7 @@ def _client_content(messages: Sequence[Message]) -> dict[str, Any]:
     return {"clientContent": {"turns": turns, "turnComplete": True}}
 
 
-def _decode(raw: str | bytes) -> dict[str, Any]:
+def decode(raw: str | bytes) -> dict[str, Any]:
     try:
         message = json.loads(raw)
     except json.JSONDecodeError as error:
@@ -280,7 +284,7 @@ def _decode(raw: str | bytes) -> dict[str, Any]:
     return message
 
 
-def _kind_for_close(code: int | None, reason: str) -> ModelErrorKind:
+def kind_for_close(code: int | None, reason: str) -> ModelErrorKind:
     if code == 1011 and "quota" in reason.lower():
         return "rate_limited"
     if code in (1007, 1008):

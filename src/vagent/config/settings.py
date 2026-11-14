@@ -302,6 +302,34 @@ class CommerceSettings(_Group):
     effect_settle_s: int = Field(default=90, ge=10, le=600)
 
 
+class VoiceSettings(_Group):
+    """Native realtime voice (P8): the provider connection; sites choose model and voice in
+    their VoiceProfile. Off unless enabled with a key; text works either way.
+    """
+
+    enabled: bool = False
+    protocol: Literal["gemini_live"] = "gemini_live"
+    url: str = (
+        "wss://generativelanguage.googleapis.com/ws/"
+        "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    )
+    api_key: SecretStr | None = None
+    connect_timeout_s: float = Field(default=10, gt=0, le=30)
+    # A ticket (from an authenticated HTTP call) opens one voice WebSocket within this time.
+    ticket_ttl_s: int = Field(default=30, ge=5, le=120)
+    # Open voice connections this process serves at once (each holds a provider socket and
+    # streams audio both ways); one more is refused with voice_busy.
+    max_connections: int = Field(default=4, ge=1, le=50)
+    # Provider reconnects in a row without a finished turn before the connection gives up.
+    max_reconnects: int = Field(default=2, ge=0, le=5)
+    # List prices per million tokens by modality (gemini-4-live and 3.8-live, paid tier,
+    # 2026-11-13); the free tier costs nothing, the record shows what it would cost.
+    price_text_in_per_m: float = Field(default=0.75, ge=0)
+    price_audio_in_per_m: float = Field(default=3.0, ge=0)
+    price_text_out_per_m: float = Field(default=4.5, ge=0)
+    price_audio_out_per_m: float = Field(default=12.0, ge=0)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="VAGENT_",
@@ -330,6 +358,7 @@ class Settings(BaseSettings):
     memory: MemorySettings = MemorySettings()
     sites: SitesSettings = SitesSettings()
     commerce: CommerceSettings = CommerceSettings()
+    voice: VoiceSettings = VoiceSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 
@@ -344,6 +373,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name}.protocol 'fake' needs runtime.environment 'development'")
             if model.protocol != "fake" and not (model.base_url and model.api_key):
                 raise ValueError(f"{name}.protocol {model.protocol!r} needs base_url and api_key")
+        if self.voice.enabled and self.voice.api_key is None:
+            raise ValueError("voice.enabled needs voice.api_key")
         # Sessions in process memory are lost on every restart: development only.
         if self.database.url is None and self.runtime.environment != "development":
             raise ValueError("database.url is required outside runtime.environment 'development'")

@@ -93,6 +93,27 @@ On load the widget asks the agent for a visitor token for its site
 then carries it as `Authorization: Bearer`. The current conversation's session id is kept
 in `sessionStorage` (the tab). Neither holds anything about the person.
 
+## Voice
+
+When the site has a voice profile and the deployment has voice on, bootstrap answers
+`voice: true` and the widget shows a microphone button. Voice needs, on the host page:
+
+- HTTPS (browsers give the microphone only to secure pages), and the microphone not
+  blocked by the page's `Permissions-Policy`; inside an iframe, `allow="microphone"`.
+- If the page has a Content Security Policy: `connect-src` must allow the agent's
+  `wss://` origin (the voice socket), and `script-src` the agent's origin (the widget and
+  its audio worklet, `voice-worklet.js`, are modules served from there).
+
+The widget asks for a one-use ticket (`POST /api/v1/voice/tickets`) and opens
+`wss://<agent>/api/v1/voice/ws` with it; the visitor token never goes in a URL. The
+microphone runs with the browser's echo cancellation, noise suppression and gain control;
+where echo cancellation is not available it is muted while the agent speaks (the agent
+can then not be interrupted by voice). Spoken turns are saved to the same conversation as
+typed ones. While voice is on, typing waits (stop voice to type); when voice ends (the
+visitor, its time limit, or an error) the text box works as before. Page commands from a
+spoken turn are the same as from a typed one; voice never adds to the cart: the offer
+card's button does, as in text.
+
 ## Page state the widget adds
 
 `highlighted` (the ids it is highlighting) and `recent` (a short trail such as

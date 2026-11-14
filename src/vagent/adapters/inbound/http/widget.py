@@ -57,6 +57,9 @@ class VisitorToken(BaseModel):
     # The site's shop, when it has one: the widget then sends the storefront's cart token
     # with its calls (docs/adr/0009-shop-cart.md).
     shop: Literal["woocommerce"] | None = None
+    # Whether the widget offers voice: the site has a voice profile and this deployment
+    # has voice on.
+    voice: bool = False
 
 
 @router.post(
@@ -83,7 +86,8 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     issued = tokens.issue(scope)
     response.headers["Cache-Control"] = "no-store"
     shop = site.commerce.provider if site.commerce else None
-    return VisitorToken(token=issued.token, expires_at=issued.expires_at, shop=shop)
+    voice = site.voice is not None and request.app.state.voice_port is not None
+    return VisitorToken(token=issued.token, expires_at=issued.expires_at, shop=shop, voice=voice)
 
 
 async def _returning(

@@ -31,6 +31,38 @@ class CommerceConfig(BaseModel):
     credentials: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
+class VoiceProfile(BaseModel):
+    """A site's native voice: only controls the provider proves and we measured.
+
+    Non-secret configuration, kept with the site profile; the provider key stays a server
+    secret. Turn detection stays the provider's own (its sensitivity and silence settings).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model: str = Field(default="gemini-4-live", pattern=r"^[a-z0-9.-]{3,64}$")
+    voice: str = Field(default="Kore", pattern=r"^[A-Za-z0-9-]{2,64}$")
+    # The voice's language/accent conditioning (BCP-47); replies still follow the visitor.
+    language_code: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,4})?$")
+    # Pinned, not left to a provider default: tools are BLOCKING (the model waits for the
+    # shop's answer before speaking about it), which 4 Live allows at minimal thinking only.
+    # None: the model has no such setting (3.8 Live).
+    thinking: Literal["minimal"] | None = "minimal"
+    # How to speak, added to the site's prompt for the voice channel only.
+    style: str = Field(default="", max_length=300)
+    # One voice connection lasts at most this long; then the visitor continues in text or
+    # starts voice again.
+    max_session_s: int = Field(default=600, ge=60, le=900)
+    # Provider turn detection: how much silence ends the visitor's turn, and how eagerly
+    # speech is detected (low: fewer false starts from noise, slower to react).
+    end_silence_ms: int | None = Field(default=None, ge=100, le=3000)
+    start_sensitivity: Literal["high", "low"] | None = None
+    end_sensitivity: Literal["high", "low"] | None = None
+    # Speech needed before the visitor counts as speaking (the provider's prefix padding).
+    # Measured in P8: 500 ms did not stop short backchannels ("mm", "okay") interrupting.
+    start_padding_ms: int | None = Field(default=None, ge=0, le=2000)
+
+
 class Site(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -65,6 +97,8 @@ class Site(BaseModel):
     # Page origins allowed to start a widget visitor for this site (exact scheme://host[:port]).
     # Empty: any page may (demo sites only; a commerce site must name its storefront).
     allowed_origins: list[str] = Field(default=[], max_length=10)
+    # Native voice for this site; None: text only.
+    voice: VoiceProfile | None = None
 
     @model_validator(mode="after")
     def _one_catalog_source(self) -> Self:

@@ -1,0 +1,325 @@
+// Voice for the widget: one connection to the agent's voice socket, the microphone in and
+// the model's voice out. The widget owns the screen; this module tells it what happens
+// through `on` callbacks: state, heard, said, tool, ui, interrupted, turn_done, closed, error.
+//
+// Audio. The microphone runs with the browser's echo cancellation, noise suppression and
+// gain control; it streams all the time while voice is on (silence included: the provider
+// stops listening when audio stops), as 100 ms frames of 16 kHz PCM. When the browser
+// cannot cancel echo (the track says so), the microphone is muted while the agent speaks
+// (half duplex): the agent then cannot be interrupted by voice, but never by itself either.
+//
+// Barge-in. The provider decides that the visitor interrupted (its own turn detection) and
+// says so; the player then drops everything queued at once. Timings measured here, on the
+// visitor's side, are sent back once per turn ("metric"): end of speech to first sound,
+// interruption to silence. "Speech" here is a simple level detector: enough for timing,
+// not a turn detector.
+
+const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
+const SILENCE_MS = 600; // speech ended after this much quiet
+const CUE_EVERY_MS = 2200;
+const MAX_QUEUED_BYTES = 32000; // one second of 16 kHz 16-bit audio
+
+export class VoiceLink {
+  constructor(api, base, on) {
+    this.api = api;
+    this.base = base; // the widget's own folder: the worklet is beside it
+    this.on = on;
+    this.socket = null;
+    this.ctx = null;
+    this.stream = null;
+    this.state = "off";
+    this.muted = false;
+    this.closedReason = null;
+    this.reconnects = 0;
+  }
+
+  get active() {
+    return this.state !== "off";
+  }
+
+  async start({ sessionId, page, shopCart }) {
+    if (this.active) return;
+    this.setState("connecting");
+    this.closedReason = null;
+    this.reconnects = 0;
+    this.start_ = { page, shopCart };
+    try {
+      await this.openAudio();
+    } catch (error) {
+      this.fail(error?.name === "NotAllowedError" ? "mic_denied" : "mic_unavailable");
+      return;
+    }
+    await this.connect(sessionId);
+  }
+
+  /** Visitor's stop: the server ends the session and answers "closed". */
+  stop() {
+    if (!this.active) return;
+    this.send({ type: "stop" });
+    this.closedReason = "visitor";
+    this.shutdown("visitor");
+  }
+
+  mute(muted) {
+    this.muted = muted;
+    if (muted) this.send({ type: "mic_pause" });
+    this.on.state?.(this.state, { muted });
+  }
+
+  // ---- connection ------------------------------------------------------------------------
+
+  async connect(sessionId) {
+    const issued = await this.api.voiceTicket(sessionId);
+    if (!issued.ticket) return this.fail(issued.code);
+    const socket = new WebSocket(issued.url);
+    socket.binaryType = "arraybuffer";
+    this.socket = socket;
+    socket.onopen = () => {
+      const start = { type: "start", ticket: issued.ticket };
+      if (this.start_.page) start.page = this.start_.page;
+      if (this.start_.shopCart) start.shop_cart = this.start_.shopCart;
+      socket.send(JSON.stringify(start));
+    };
+    socket.onmessage = ({ data }) => {
+      if (typeof data === "string") this.message(JSON.parse(data));
+      else this.play(data);
+    };
+    socket.onclose = () => {
+      if (socket !== this.socket || !this.active) return;
+      // The socket dropped without "closed": open a new one on the same conversation.
+      if (!this.closedReason && this.sessionId && this.reconnects < 2) {
+        this.reconnects += 1;
+        this.setState("reconnecting");
+        setTimeout(() => this.connect(this.sessionId), 400 * this.reconnects);
+        return;
+      }
+      this.shutdown(this.closedReason || "network");
+    };
+  }
+
+  message(msg) {
+    switch (msg.type) {
+      case "ready":
+        this.sessionId = msg.session_id;
+        this.inputRate = msg.input_rate;
+        this.outputRate = msg.output_rate;
+        this.waitCueMs = msg.wait_cue_ms ?? 900;
+        this.reconnects = 0;
+        this.on.ready?.(msg);
+        this.setState("listening");
+        break;
+      case "state":
+        if (msg.state === "speaking") this.setState("speaking");
+        else if (msg.state === "reconnecting") this.setState("reconnecting");
+        break;
+      case "heard":
+        this.on.heard?.(msg.text);
+        break;
+      case "said":
+        this.on.said?.(msg.text);
+        break;
+      case "tool":
+        this.toolProgress(msg);
+        this.on.tool?.(msg);
+        break;
+      case "ui":
+        this.on.ui?.(msg);
+        break;
+      case "interrupted":
+        this.interrupted();
+        this.on.interrupted?.(msg);
+        break;
+      case "turn_done":
+        this.endCue();
+        this.report(msg.turn_id);
+        this.on.turn_done?.(msg);
+        if (this.state === "speaking" && !this.playing) this.setState("listening");
+        break;
+      case "error":
+        this.closedReason = msg.code;
+        this.on.error?.(msg.code, msg.retryable);
+        break;
+      case "closed":
+        this.closedReason = msg.reason;
+        this.shutdown(msg.reason);
+        break;
+    }
+  }
+
+  send(msg) {
+    if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(msg));
+  }
+
+  fail(code) {
+    this.on.error?.(code, false);
+    this.shutdown(code);
+  }
+
+  shutdown(reason) {
+    if (!this.active) return;
+    this.endCue();
+    const socket = this.socket;
+    this.socket = null;
+    if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
+    this.stream?.getTracks().forEach((t) => t.stop());
+    this.ctx?.close();
+    this.ctx = this.stream = this.mic = this.player = null;
+    this.state = "off";
+    this.on.closed?.(reason);
+  }
+
+  setState(state) {
+    this.state = state;
+    this.on.state?.(state, { muted: this.muted });
+  }
+
+  // ---- audio -----------------------------------------------------------------------------
+
+  async openAudio() {
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+    });
+    const settings = this.stream.getAudioTracks()[0].getSettings();
+    this.echoCancellation = settings.echoCancellation === true;
+    this.ctx = new AudioContext({ latencyHint: "interactive" });
+    await this.ctx.resume(); // started by the visitor's click
+    await this.ctx.audioWorklet.addModule(new URL("voice-worklet.js", this.base).href);
+    const source = this.ctx.createMediaStreamSource(this.stream);
+    this.mic = new AudioWorkletNode(this.ctx, "vagent-mic");
+    const sink = this.ctx.createGain();
+    sink.gain.value = 0; // keeps the mic node running without playing it back
+    source.connect(this.mic).connect(sink).connect(this.ctx.destination);
+    this.player = new AudioWorkletNode(this.ctx, "vagent-player", { numberOfInputs: 0, outputChannelCount: [1] });
+    this.player.connect(this.ctx.destination);
+    this.mic.port.onmessage = ({ data }) => this.micFrame(data);
+    this.player.port.onmessage = ({ data }) => this.playerEvent(data);
+    this.playing = false;
+    this.timing = {};
+  }
+
+  micFrame({ pcm, rms }) {
+    const now = performance.now();
+    const speech = rms > SPEECH_RMS;
+    if (speech) {
+      if (!this.speaking) {
+        this.speaking = true;
+        if (this.playing) this.timing.bargeSpeech ??= now;
+      }
+      this.lastSpeech = now;
+    } else if (this.speaking && now - this.lastSpeech > SILENCE_MS) {
+      this.speaking = false;
+      this.timing.speechEnd = this.lastSpeech;
+    }
+    if (this.muted || this.state === "connecting" || this.state === "reconnecting") return;
+    // Half duplex without echo cancellation: silence instead of the agent's own voice.
+    const out = !this.echoCancellation && this.playing ? new ArrayBuffer(pcm.byteLength) : pcm;
+    const socket = this.socket;
+    // After a network stall, frames queue in the socket; sent all at once they would be
+    // faster than speech (the server closes such a connection). Old audio is useless
+    // anyway: drop frames while more than about a second is waiting.
+    if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_QUEUED_BYTES) socket.send(out);
+  }
+
+  play(buffer) {
+    this.endCue();
+    this.player?.port.postMessage({ type: "pcm", pcm: buffer, rate: this.outputRate || 24000 }, [buffer]);
+  }
+
+  interrupted() {
+    this.timing.interruptedAt = performance.now();
+    this.player?.port.postMessage({ type: "flush", at: this.timing.interruptedAt });
+  }
+
+  /** The audio thread's clock to the page's, plus the device's output delay: when it is heard. */
+  heardAt(audioTime) {
+    const ctx = this.ctx;
+    const lag = ((ctx.outputLatency || 0) + (ctx.baseLatency || 0)) * 1000;
+    return performance.now() - (ctx.currentTime - audioTime) * 1000 + lag;
+  }
+
+  playerEvent(data) {
+    if (!this.ctx) return;
+    if (data.type === "started") {
+      this.playing = true;
+      const heard = this.heardAt(data.at);
+      if (this.timing.speechEnd && this.timing.firstSound === undefined) {
+        this.timing.firstSound = heard;
+      }
+      this.setState("speaking");
+    } else if (data.type === "drained") {
+      this.playing = false;
+      if (this.state === "speaking") this.setState("listening");
+    } else if (data.type === "flushed") {
+      this.timing.silentAt = this.heardAt(data.at);
+      this.playing = false;
+      this.setState("listening");
+      if (this.pendingReport) this.flushReport();
+    }
+  }
+
+  /** The browser's timings for the turn that ended, to the server's records. */
+  report(turnId) {
+    const t = this.timing || {};
+    if (t.interruptedAt !== undefined && t.silentAt === undefined && this.ctx) {
+      // The audio thread has not confirmed silence yet: report when it does (or soon).
+      this.pendingReport = turnId;
+      setTimeout(() => this.pendingReport === turnId && this.flushReport(), 1000);
+      return;
+    }
+    const ms = (a, b) => (a !== undefined && b !== undefined && b >= a ? Math.round(b - a) : undefined);
+    this.send({
+      type: "metric",
+      turn_id: turnId,
+      speech_end_to_playback_ms: ms(t.speechEnd, t.firstSound),
+      interrupt_to_silence_ms: ms(t.interruptedAt, t.silentAt),
+      speech_to_silence_ms: ms(t.bargeSpeech, t.silentAt),
+      echo_cancellation: this.echoCancellation,
+    });
+    this.timing = {};
+  }
+
+  flushReport() {
+    const turnId = this.pendingReport;
+    this.pendingReport = null;
+    const t = this.timing;
+    if (t.silentAt === undefined) t.interruptedAt = undefined; // never confirmed: no number
+    this.report(turnId);
+  }
+
+  // ---- spoken wait -----------------------------------------------------------------------
+
+  toolProgress(msg) {
+    if (msg.status === "started") {
+      clearTimeout(this.cueTimer);
+      this.cueTimer = setTimeout(() => this.startCue(), this.waitCueMs);
+    }
+  }
+
+  /** A tool is taking a while: show it and play a quiet tone now and then. No words. */
+  startCue() {
+    if (!this.ctx || this.playing) return;
+    this.setState("checking");
+    const tone = () => {
+      const ctx = this.ctx;
+      if (!ctx) return;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.value = 660;
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.04, ctx.currentTime + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.2);
+    };
+    tone();
+    this.cueEvery = setInterval(tone, CUE_EVERY_MS);
+  }
+
+  endCue() {
+    clearTimeout(this.cueTimer);
+    clearInterval(this.cueEvery);
+    this.cueTimer = this.cueEvery = null;
+    if (this.state === "checking") this.setState("listening");
+  }
+}
