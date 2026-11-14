@@ -162,9 +162,6 @@ async def voice_socket(socket: WebSocket) -> None:
         await _refuse(socket, client, "origin_not_allowed")
         return
     sessions: dict[str, VoiceSession] = state.voice_sessions
-    if len(sessions) >= state.settings.voice.max_connections:
-        await _refuse(socket, client, "voice_busy")
-        return
     settings = state.settings.voice
     voice = VoiceSession(
         port=state.voice_port,
@@ -195,6 +192,11 @@ async def voice_socket(socket: WebSocket) -> None:
         await _refuse(socket, client, "state_unavailable")
         return
     session_id = voice.session_id or ""
+    # Counted after begin() and with no await before registering, so concurrent starts
+    # cannot pass the cap together; the connection this one replaces does not count.
+    if len(sessions) - (session_id in sessions) >= state.settings.voice.max_connections:
+        await _refuse(socket, client, "voice_busy")
+        return
     # A reconnecting browser replaces its earlier connection: never two voice writers.
     if earlier := sessions.get(session_id):
         earlier.stop("superseded")

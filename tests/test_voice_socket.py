@@ -173,3 +173,25 @@ def test_a_start_that_is_not_a_start_is_refused(app_client: tuple[TestClient, Fa
     with client.websocket_connect("/api/v1/voice/ws") as ws:
         ws.send_text(json.dumps({"type": "start", "ticket": "x" * 20, "site_id": "other"}))
         assert first(ws)["code"] == "bad_start"
+
+
+def test_at_the_cap_a_reconnecting_browser_gets_in_and_a_new_one_waits(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    client, _ = app_client
+    state = client.app.state  # type: ignore[attr-defined]
+    state.settings = state.settings.model_copy(
+        update={"voice": state.settings.voice.model_copy(update={"max_connections": 1})}
+    )
+    owner, other = Visitor(client, "demo-electronics"), Visitor(client, "demo-electronics")
+    with client.websocket_connect("/api/v1/voice/ws") as first_ws:
+        first_ws.send_text(json.dumps({"type": "start", "ticket": ticket(owner)}))
+        session_id = first(first_ws)["session_id"]
+        with client.websocket_connect("/api/v1/voice/ws") as again:
+            again.send_text(json.dumps({"type": "start", "ticket": ticket(owner, session_id)}))
+            assert first(again)["type"] == "ready"
+            assert first(first_ws) == {"type": "closed", "reason": "superseded"}
+            with client.websocket_connect("/api/v1/voice/ws") as new:
+                new.send_text(json.dumps({"type": "start", "ticket": ticket(other)}))
+                assert first(new) == {"type": "error", "code": "voice_busy", "retryable": True}
+            again.send_text(json.dumps({"type": "stop"}))

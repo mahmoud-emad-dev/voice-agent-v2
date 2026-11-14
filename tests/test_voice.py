@@ -390,3 +390,70 @@ def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> N
     assert "x-goog-api-key" not in json.dumps(body)  # the key is a header, never the body
     resumed = port._setup(VoiceSetup(system="S", history=[], tools=[], profile=profile, resume="h"))
     assert resumed["sessionResumption"] == {"handle": "h"} and "tools" not in resumed
+
+
+async def test_a_reconnecting_browser_keeps_typed_turns_out_while_the_old_connection_ends() -> None:
+    w = World()
+    first, _ = await w.start()
+    sid = first.session_id
+    second = w.voice(sid)
+    await second.begin()
+    first.stop("superseded")  # as the socket handler does for a reconnecting browser
+    second_task = asyncio.create_task(second.run())
+    await w.port.connection()
+    assert await asyncio.wait_for(w.task, 5) == "superseded"
+    assert sid in w.service.voice_active  # the old connection's end did not free it
+    second.stop()
+    await asyncio.wait_for(second_task, 5)
+    assert sid not in w.service.voice_active
+
+
+async def test_a_rebuild_waits_for_the_cut_turn_to_be_stored() -> None:
+    # A drop with no resume handle, while the cut turn is being stored under the lease;
+    # store reads yield as PostgreSQL's do.
+    w = World()
+    append, get = w.store.append, w.store.get
+
+    async def slow_append(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.2)
+        return await append(*args, **kwargs)
+
+    async def slow_get(*args: Any) -> Any:
+        await asyncio.sleep(0.01)
+        return await get(*args)
+
+    w.store.append, w.store.get = slow_append, slow_get  # type: ignore[method-assign, assignment]
+    _, conn = await w.start()
+    conn.emit(InputText("hello"), AudioOut(b"\x01\x00" * 240), OutputText("hi the"))
+    await w.browser.wait("said")
+    conn.fail(ModelError("unavailable", "drop"))
+    rebuilt = await w.port.connection()
+    # The cut turn is in the rebuilt provider session's history.
+    assert [m.content for m in rebuilt.setup.history[:2]] == ["hello", "hi the"]
+    await w.stop()
+
+
+async def test_a_session_that_stays_busy_ends_the_connection_with_closed() -> None:
+    w = World()
+    _, conn = await w.start()
+    w.service.voice_start = _busy  # type: ignore[method-assign]
+    conn.fail(ModelError("unavailable", "drop"))  # no handle: a rebuild is needed
+    assert await asyncio.wait_for(w.task, 10) == "provider_error"
+    assert w.browser.of("closed")[-1] == {"type": "closed", "reason": "provider_error"}
+
+
+async def _busy(*args: Any, **kwargs: Any) -> Any:
+    raise SessionBusy("x")
+
+
+async def test_audio_faster_than_speech_closes_the_connection() -> None:
+    w = World()
+    session, conn = await w.start()
+    second = b"\x00\x00" * 16000
+    for _ in range(4):  # a burst a stalled network could release: accepted
+        await session.audio(second)
+    assert not w.task.done()
+    for _ in range(3):  # far more than anyone can say
+        await session.audio(second)
+    assert await asyncio.wait_for(w.task, 5) == "audio_flood"
+    assert len(conn.audio) < 7

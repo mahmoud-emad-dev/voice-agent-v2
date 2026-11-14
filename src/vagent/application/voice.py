@@ -40,7 +40,7 @@ from typing import Any, Literal
 import structlog
 
 from vagent.application.interaction import InteractionDispatcher
-from vagent.application.ports import ModelError, ToolCall
+from vagent.application.ports import ModelError, StateUnavailable, ToolCall, UnknownSession
 from vagent.application.realtime import (
     AudioOut,
     GenerationDone,
@@ -58,7 +58,7 @@ from vagent.application.realtime import (
     VoiceUsage,
 )
 from vagent.application.tools.runner import ToolExecution, TurnTools
-from vagent.application.turn_service import TurnService, VoiceStart, recorded_args
+from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart, recorded_args
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.sites import VoiceProfile
 from vagent.domain.turns import MAX_CONTENT_CHARS, TurnRequest
@@ -81,7 +81,22 @@ logger = structlog.stdlib.get_logger("vagent.voice")
 # each visitor heard is recorded per turn (tool_silence_ms) to tune this number.
 WAIT_CUE_MS = 900
 
-EndReason = Literal["visitor", "session_cap", "provider_error", "superseded", "shutdown"]
+EndReason = Literal[
+    "visitor",
+    "session_cap",
+    "provider_error",
+    "state_error",
+    "superseded",
+    "shutdown",
+    "audio_flood",
+]
+
+# Microphone audio may arrive faster than real time only in bursts (a network stall
+# releasing queued frames). Past this budget the connection is closed: a client pushing
+# audio faster than anyone can speak would spend provider time outside every turn limit.
+REBUILD_LEASE_WAIT_S = 10.0
+AUDIO_BURST_S = 4.0  # seconds of audio the bucket holds
+AUDIO_PACE = 1.5  # refill, in seconds of audio per second
 
 
 @dataclass(frozen=True)
@@ -175,6 +190,8 @@ class VoiceSession:
         self._stopped = asyncio.Event()
         self._end: EndReason = "visitor"
         self._store: asyncio.Queue[_Turn | None] = asyncio.Queue()
+        self._audio_budget = AUDIO_BURST_S * 32000  # bytes; refilled in audio()
+        self._audio_at = time.monotonic()
         self._opened = time.monotonic()
         self._go_away_pending = False  # the provider will close soon: reconnect between turns
         self._turn_finished_since_open = False
@@ -210,15 +227,21 @@ class VoiceSession:
         """Serve the connection until the visitor stops, the cap, or a provider failure."""
         start = self._start or await self.begin()
         session_id = start.session.session_id
-        self._service.voice_active.add(session_id)
+        active = self._service.voice_active
+        active[session_id] = self.connection_id
         storer = asyncio.create_task(self._store_turns())
         try:
             async with asyncio.timeout(self._profile.max_session_s):
                 await self._serve()
         except TimeoutError:
             self._end = "session_cap"
+        except Exception:
+            # Never leave the browser without "closed"; the cause is in the log.
+            logger.exception("voice connection failed")
+            self._end = "state_error"
         finally:
-            self._service.voice_active.discard(session_id)
+            if active.get(session_id) == self.connection_id:
+                del active[session_id]
             await self._close_connection()
             await self._finish_turn(final=True)
             self._store.put_nowait(None)
@@ -228,13 +251,26 @@ class VoiceSession:
         return self._end
 
     def stop(self, reason: EndReason = "visitor") -> None:
-        self._end = reason
+        """End the connection; the first reason given is the one recorded."""
+        if not self._stopped.is_set():
+            self._end = reason
         self._stopped.set()
 
     async def audio(self, pcm: bytes) -> None:
         """Visitor audio from the browser, at the connection's input rate. Dropped while
         no provider connection is open (the browser shows "reconnecting")."""
         self.stats["audio_in_bytes"] += len(pcm)
+        now = time.monotonic()
+        rate = 2 * (self._conn.input_rate if self._conn else 16000)  # bytes per second
+        self._audio_budget = min(
+            AUDIO_BURST_S * rate, self._audio_budget + (now - self._audio_at) * AUDIO_PACE * rate
+        )
+        self._audio_at = now
+        self._audio_budget -= len(pcm)
+        if self._audio_budget < 0:
+            logger.warning("voice audio faster than speech: closing", connection=self.connection_id)
+            self.stop("audio_flood")
+            return
         if self._conn is not None:
             with contextlib.suppress(ModelError):
                 await self._conn.send_audio(pcm)
@@ -315,10 +351,18 @@ class VoiceSession:
                 self._note_error(error)
                 self._handle = None
         if self.stats["provider_connections"]:
-            # Everything stored since this connection began is in the new context.
-            start = self._start = await self._service.voice_start(
-                self._request.model_copy(update={"session_id": start.session.session_id})
-            )
+            # Everything stored since this connection began is in the new context: first let
+            # the storer finish the turns it holds (it takes the session's lease for each).
+            await self._store.join()
+            try:
+                start = self._start = await self._service.voice_start(
+                    self._request.model_copy(update={"session_id": start.session.session_id}),
+                    wait_s=REBUILD_LEASE_WAIT_S,
+                )
+            except (SessionBusy, StateUnavailable, UnknownSession) as error:
+                # Counted as a failed reconnect by _serve, like a provider that will not open.
+                detail = f"session not ready: {type(error).__name__}"
+                raise ModelError("unavailable", detail) from error
             self.stats["rebuilt"] += 1
         conn = await self._port.open(self._setup(start, None))
         self.stats["provider_connections"] += 1
@@ -476,25 +520,32 @@ class VoiceSession:
         start = self._start
         assert start is not None
         while (turn := await self._store.get()) is not None:
-            now = datetime.now(UTC)
-            messages = []
-            if turn.user_text:
-                messages.append(
-                    SessionMessage(role="user", content=turn.user_text, channel="voice", at=now)
-                )
-            if turn.reply_text:
-                reply = turn.reply_text + (" …" if turn.interrupted else "")
-                messages.append(
-                    SessionMessage(role="assistant", content=reply, channel="voice", at=now)
-                )
-            stored = False
-            if messages:
-                try:
-                    stored = await self._service.voice_append(start.session.key, messages)
-                except Exception as error:  # the next turns are still served and stored
-                    logger.warning("voice turn not stored", error=type(error).__name__)
-            self.stats["stored"] += int(stored)
-            self._record_turn(turn, stored)
+            try:
+                await self._store_turn(start, turn)
+            finally:
+                self._store.task_done()
+        self._store.task_done()
+
+    async def _store_turn(self, start: VoiceStart, turn: _Turn) -> None:
+        now = datetime.now(UTC)
+        messages = []
+        if turn.user_text:
+            messages.append(
+                SessionMessage(role="user", content=turn.user_text, channel="voice", at=now)
+            )
+        if turn.reply_text:
+            reply = turn.reply_text + (" …" if turn.interrupted else "")
+            messages.append(
+                SessionMessage(role="assistant", content=reply, channel="voice", at=now)
+            )
+        stored = False
+        if messages:
+            try:
+                stored = await self._service.voice_append(start.session.key, messages)
+            except Exception as error:  # the next turns are still served and stored
+                logger.warning("voice turn not stored", error=type(error).__name__)
+        self.stats["stored"] += int(stored)
+        self._record_turn(turn, stored)
 
     # --- records ----------------------------------------------------------------------
 

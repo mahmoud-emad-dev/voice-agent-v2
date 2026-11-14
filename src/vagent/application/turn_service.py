@@ -230,7 +230,10 @@ class TurnService:
         self._pending: set[asyncio.Future[None]] = set()
         # Sessions with an open voice connection in this process (one worker per deployment):
         # a typed turn there would interleave with spoken ones, so it waits (SessionBusy).
-        self.voice_active: set[str] = set()
+        # Sessions with an open voice connection, and which connection: typed turns wait
+        # (SessionBusy). Only the connection named here may remove the entry, so a browser
+        # reconnecting (new connection, same session) keeps text out while the old one ends.
+        self.voice_active: dict[str, str] = {}
 
     async def aclose(self) -> None:
         """Let records still waiting for late usage finish (each wait is bounded)."""
@@ -286,11 +289,12 @@ class TurnService:
         finally:
             await self._release(key, lease)
 
-    async def voice_start(self, request: TurnRequest) -> VoiceStart:
+    async def voice_start(self, request: TurnRequest, *, wait_s: float = 0.0) -> VoiceStart:
         """The session (created or loaded in the request's scope) and the context a voice
         connection starts with: the same sections, budgets and fencing as a text turn, with
-        the voice channel's rules added. `request.message` is ignored. Raises UnknownSite,
-        UnknownSession, SessionBusy."""
+        the voice channel's rules added. `request.message` is ignored. The turn lease is
+        waited for up to `wait_s` (a reconnect may meet its own last turn being stored).
+        Raises UnknownSite, UnknownSession, SessionBusy."""
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
@@ -302,7 +306,7 @@ class TurnService:
             if loaded is None:
                 raise UnknownSession(request.session_id)
             session = loaded
-        lease = await self._sessions.claim_turn(session.key)
+        lease = await self._claim(session.key, wait_s)
         if lease is None:
             raise SessionBusy(session.session_id)
         try:
@@ -357,17 +361,24 @@ class TurnService:
         A typed turn may hold the lease for a few seconds: wait for it (bounded) rather than
         write beside it. False if the lease never came (the turn is then not stored).
         """
-        deadline = time.monotonic() + wait_s
-        while (lease := await self._sessions.claim_turn(key)) is None:
-            if time.monotonic() > deadline:
-                logger.warning("voice turn not stored: session busy", session_id=key.session_id)
-                return False
-            await asyncio.sleep(0.25)
+        lease = await self._claim(key, wait_s)
+        if lease is None:
+            logger.warning("voice turn not stored: session busy", session_id=key.session_id)
+            return False
         try:
             await self._sessions.append(key, messages, lease=lease)
         finally:
             await self._release(key, lease)
         return True
+
+    async def _claim(self, key: SessionKey, wait_s: float) -> str | None:
+        """The session's turn lease, waiting up to `wait_s` for a holder to finish."""
+        deadline = time.monotonic() + wait_s
+        while (lease := await self._sessions.claim_turn(key)) is None:
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.25)
+        return lease
 
     async def _release(self, key: SessionKey, lease: str) -> None:
         # Shielded: a turn cancelled by a departed client still frees its session. If the
