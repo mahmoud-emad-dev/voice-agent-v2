@@ -58,13 +58,19 @@ from vagent.application.realtime import (
     VoiceUsage,
 )
 from vagent.application.tools.runner import ToolExecution, TurnTools
-from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart, recorded_args
+from vagent.application.turn_service import (
+    SessionBusy,
+    TurnService,
+    VoiceStart,
+    command_ids,
+    event_record,
+    recorded_args,
+)
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.sites import VoiceProfile
 from vagent.domain.turns import MAX_CONTENT_CHARS, TurnRequest
 from vagent.domain.ui_commands import UICommand
 from vagent.observability.measurement import (
-    EventRecord,
     ToolCallRecord,
     UICommandRecord,
     VoiceSessionRecord,
@@ -600,8 +606,10 @@ class VoiceSession:
                     for e in (tools.executions if tools else [])
                 ],
                 cancelled_calls=sorted(turn.cancelled),
-                events=[EventRecord(kind=e.kind) for e in (tools.events if tools else [])],
-                ui_commands=[UICommandRecord(type=c.type) for c in turn.commands],
+                events=[event_record(e) for e in (tools.events if tools else [])],
+                ui_commands=[
+                    UICommandRecord(type=c.type, product_ids=command_ids(c)) for c in turn.commands
+                ],
             )
         )
 

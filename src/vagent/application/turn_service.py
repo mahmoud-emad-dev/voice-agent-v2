@@ -820,15 +820,15 @@ def _ui_fields(
         return {}
     sources = dispatcher.sources if dispatcher else []
     return {
-        "events": [_event_record(e) for e in tools.events],
+        "events": [event_record(e) for e in tools.events],
         "ui_commands": [
-            UICommandRecord(type=c.type, product_ids=_command_ids(c), source=source)
+            UICommandRecord(type=c.type, product_ids=command_ids(c), source=source)
             for c, source in zip(result.ui, sources, strict=True)
         ],
     }
 
 
-def _event_record(event: DomainEvent) -> EventRecord:
+def event_record(event: DomainEvent) -> EventRecord:
     match event:
         case ProductsFound():
             return EventRecord(kind=event.kind, product_ids=event.product_ids)
@@ -837,7 +837,7 @@ def _event_record(event: DomainEvent) -> EventRecord:
     return EventRecord(kind=event.kind)
 
 
-def _command_ids(command: UICommand) -> list[str]:
+def command_ids(command: UICommand) -> list[str]:
     if isinstance(command, (ShowProducts, HighlightProducts)):
         return list(command.product_ids)
     if isinstance(command, (ShowProductPreview, ShowCartProposal)):

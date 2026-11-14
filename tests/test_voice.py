@@ -206,7 +206,9 @@ async def test_voice_tool_calls_run_through_the_shared_tool_runner_and_page_comm
     ]
     turn = next(r for r in w.records if r.kind == "voice_turn")
     assert [(c.name, c.status) for c in turn.tool_calls] == [("search_products", "ok")]
-    assert [e.kind for e in turn.events] == ["products_found"]
+    # The record says what was found and shown, as a typed turn's does.
+    assert [(e.kind, e.product_ids) for e in turn.events] == [("products_found", ["NB-SW-001"])]
+    assert [(c.type, c.product_ids) for c in turn.ui_commands] == [("show_products", ["NB-SW-001"])]
     # The wait is measured: silence from the call to the next audio, no words before it.
     assert turn.tool_silence_ms is not None and turn.spoke_before_tool is False
 
