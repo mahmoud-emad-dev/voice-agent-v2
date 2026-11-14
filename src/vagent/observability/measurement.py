@@ -271,6 +271,10 @@ class VoiceTurnRecord(BaseModel):
     last_heard_to_first_audio_ms: float | None
     turn_ms: float
     audio_out_ms: float
+    # Spoken wait: silence the visitor heard from the model's first tool call to the next
+    # audio, and whether the model had already said something (a short "one moment") first.
+    tool_silence_ms: float | None = None
+    spoke_before_tool: bool | None = None
     input_tokens: int | None = None
     output_tokens: int | None = None
     cost_usd: float | None = None

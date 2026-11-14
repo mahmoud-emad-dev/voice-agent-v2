@@ -73,6 +73,14 @@ from vagent.observability.measurement import (
 
 logger = structlog.stdlib.get_logger("vagent.voice")
 
+# Spoken-wait policy. While a blocking tool runs the model cannot speak, so the browser
+# owns the wait: when a tool has been running this long without its result, it shows
+# "checking" and plays a quiet cue (never words: words would be ours, not the shop's).
+# Shorter waits stay silent, as a person would. The model may say a brief "one moment"
+# before it calls a tool (voice prompt); facts only come after the result. The silence
+# each visitor heard is recorded per turn (tool_silence_ms) to tune this number.
+WAIT_CUE_MS = 900
+
 EndReason = Literal["visitor", "session_cap", "provider_error", "superseded", "shutdown"]
 
 
@@ -114,6 +122,8 @@ class _Turn:
     heard: list[str] = field(default_factory=list)
     said: list[str] = field(default_factory=list)
     first_audio: float | None = None
+    tool_called: float | None = None  # the turn's first tool call
+    audio_after_tool: float | None = None
     last_heard: float | None = None
     audio_out_bytes: int = 0
     interrupted: bool = False
@@ -257,6 +267,7 @@ class VoiceSession:
                 input_rate=self._conn.input_rate,
                 output_rate=self._conn.output_rate,
                 max_session_s=self._profile.max_session_s,
+                wait_cue_ms=WAIT_CUE_MS,
                 resumed=self.stats["provider_connections"] > 1,
             )
             stopped = asyncio.create_task(self._stopped.wait())
@@ -333,6 +344,8 @@ class VoiceSession:
             match event:
                 case AudioOut(pcm=pcm):
                     turn = self._current()
+                    if turn.tool_called is not None and turn.audio_after_tool is None:
+                        turn.audio_after_tool = time.monotonic()
                     if turn.first_audio is None:
                         turn.first_audio = time.monotonic()
                         await self._client.message("state", state="speaking", turn_id=turn.turn_id)
@@ -352,6 +365,7 @@ class VoiceSession:
                     await self._client.message("said", text=text)
                 case ToolCalls(calls=calls):
                     turn = self._current()
+                    turn.tool_called = turn.tool_called or time.monotonic()
                     turn.tool_tasks.append(asyncio.create_task(self._run_tools(conn, turn, calls)))
                 case ToolsCancelled(call_ids=ids):
                     if self._turn is not None:
@@ -510,6 +524,12 @@ class VoiceSession:
                 last_heard_to_first_audio_ms=_ms(turn.last_heard, turn.first_audio),
                 turn_ms=_ms(turn.started, time.monotonic()) or 0.0,
                 audio_out_ms=round(turn.audio_out_bytes / 48, 1),
+                tool_silence_ms=_ms(turn.tool_called, turn.audio_after_tool),
+                spoke_before_tool=(
+                    None
+                    if turn.tool_called is None
+                    else turn.first_audio is not None and turn.first_audio < turn.tool_called
+                ),
                 input_tokens=sum(u.input_tokens for u in usage) if usage else None,
                 output_tokens=sum(u.output_tokens for u in usage) if usage else None,
                 cost_usd=round(sum(self._pricing.cost_usd(u) for u in usage), 6) if usage else None,

@@ -73,10 +73,16 @@ class Browser(VoiceClient):
 
 
 class World:
-    def __init__(self, site: str = "demo-electronics", profile: VoiceProfile = PROFILE) -> None:
-        self.store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
+    def __init__(
+        self,
+        site: str = "demo-electronics",
+        profile: VoiceProfile = PROFILE,
+        service: TurnService | None = None,
+        store: InMemorySessionStore | None = None,
+    ) -> None:
+        self.store = store or InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
         self.records: list[Any] = []
-        self.service: TurnService = build_turn_service(
+        self.service: TurnService = service or build_turn_service(
             Settings(_env_file=None, model={"tools": True}),
             FakeTextModel(),
             sessions=self.store,
@@ -88,19 +94,23 @@ class World:
         self.site = site
         self.profile = profile
 
-    def voice(self, session_id: str | None = None) -> VoiceSession:
+    def voice(self, session_id: str | None = None, shop_cart: str | None = None) -> VoiceSession:
         return VoiceSession(
             port=self.port,
             service=self.service,
-            request=TurnRequest(site_id=self.site, session_id=session_id, message="voice"),
+            request=TurnRequest(
+                site_id=self.site, session_id=session_id, message="voice", shop_cart=shop_cart
+            ),
             profile=self.profile,
             client=self.browser,
             record=self.records.append,
             pricing=PRICING,
         )
 
-    async def start(self, session_id: str | None = None) -> tuple[VoiceSession, FakeConnection]:
-        self.session = self.voice(session_id)
+    async def start(
+        self, session_id: str | None = None, shop_cart: str | None = None
+    ) -> tuple[VoiceSession, FakeConnection]:
+        self.session = self.voice(session_id, shop_cart)
         self.task = asyncio.create_task(self.session.run())
         conn = await self.port.connection()
         await self.browser.wait("ready")
@@ -191,6 +201,8 @@ async def test_voice_tool_calls_run_through_the_shared_tool_runner_and_page_comm
     turn = next(r for r in w.records if r.kind == "voice_turn")
     assert [(c.name, c.status) for c in turn.tool_calls] == [("search_products", "ok")]
     assert [e.kind for e in turn.events] == ["products_found"]
+    # The wait is measured: silence from the call to the next audio, no words before it.
+    assert turn.tool_silence_ms is not None and turn.spoke_before_tool is False
 
 
 async def test_spoken_agreement_never_adds_to_the_cart() -> None:
