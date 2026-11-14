@@ -457,3 +457,27 @@ async def test_audio_faster_than_speech_closes_the_connection() -> None:
         await session.audio(second)
     assert await asyncio.wait_for(w.task, 5) == "audio_flood"
     assert len(conn.audio) < 7
+
+
+async def test_a_failing_turn_record_does_not_stop_later_turns_or_a_rebuild() -> None:
+    w = World()
+    session, first = await w.start()
+    real = session._record_turn
+    calls = []
+
+    def flaky(turn: Any, stored: bool) -> None:
+        calls.append(stored)
+        if len(calls) == 1:
+            raise RuntimeError("record sink down")
+        real(turn, stored)
+
+    session._record_turn = flaky  # type: ignore[method-assign]
+    first.emit(*spoken(["one"], ["two"]))
+    await w.browser.wait("turn_done")
+    first.fail(ModelError("unavailable", "drop"))  # no handle: rebuild waits on the store
+    rebuilt = await w.port.connection()
+    assert [m.content for m in rebuilt.setup.history[:2]] == ["one", "two"]
+    rebuilt.emit(*spoken(["three"], ["four"]))
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    assert calls == [True, True]

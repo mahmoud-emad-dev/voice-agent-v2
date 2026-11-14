@@ -522,6 +522,8 @@ class VoiceSession:
         while (turn := await self._store.get()) is not None:
             try:
                 await self._store_turn(start, turn)
+            except Exception:  # never let the storer die: a rebuild waits on its queue
+                logger.exception("voice turn record failed")
             finally:
                 self._store.task_done()
         self._store.task_done()
