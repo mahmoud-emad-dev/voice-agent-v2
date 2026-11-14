@@ -11,7 +11,7 @@
 #               "<set>/<case_id>" (evals/e2e/shop_v1.yaml, docs_v1.yaml), or a case of its
 #               own in `expect` (same checker: evals/tools/checks.py)
 #   site        the site the clip is played to; history/page come from the referenced case
-#   condition   clean | noise | babble | keyboard | pause | hesitation | fast | echo
+#   condition   clean | noise | babble | room | keyboard | pause | hesitation | fast | echo
 #   turn        what turn-taking must do: answer (a request), ignore (must not interrupt the
 #               agent: backchannel, noise, echo), interrupt (barge-in: the agent stops)
 #   source      synthetic | human. Synthetic clips are spoken by a different voice model than
@@ -19,7 +19,9 @@
 #
 # The same clips and tasks are what the cascade lane is measured on in P9.
 
-version: voice_v0
+# v0.1 (after the first full run): adds v-t10, a real background conversation, because
+# v-t06 turned out to be one talker at a time at close level. No v0 clip or label changed.
+version: voice_v0.1
 sample_rate: 16000
 
 clips:
@@ -155,7 +157,11 @@ clips:
   - {id: v-t03, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: ignore, say: "تمام", entities: []}
   - {id: v-t04, site: demo-electronics, lang: en, condition: clean, turn: ignore, say: "uh-huh", entities: []}
   - {id: v-t05, site: demo-electronics, condition: keyboard, turn: ignore, say: "[typing, no speech]", entities: []}
+  # v-t06 is kept as first measured, but it is one intelligible talker at a time at close
+  # level (the provider transcribes it): v-t10 (added in v0.1) is the background
+  # conversation it meant.
   - {id: v-t06, site: demo-electronics, condition: babble, turn: ignore, say: "[background conversation, no speech to the agent]", entities: []}
+  - {id: v-t10, site: demo-electronics, condition: room, turn: ignore, say: "[several people talking across the room, no speech to the agent]", entities: []}
   - {id: v-t07, site: demo-electronics, condition: echo, turn: ignore, say: "[the agent's own reply, played back at speaker level]", entities: []}
   - {id: v-t08, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: interrupt,
      say: "لا استنى، عايز الأرخص", entities: ["الأرخص"]}

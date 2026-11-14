@@ -138,6 +138,10 @@ async def read_line(key: str, line: str, clip: dict[str, Any], index: int) -> di
     return best | {"voice": voice, "language_code": code}
 
 
+ROOM_TALKER_RMS = 0.012  # about -38 dBFS each: talk across a room, not into the microphone
+ROOM_TONE_RMS = 0.002
+
+
 async def make(
     key: str, clip: dict[str, Any], index: int, out: Path, babble: list[Path]
 ) -> dict[str, Any]:
@@ -165,6 +169,19 @@ async def make(
         if crowd is not None:
             # The clip itself is quieter talk nearby when there is no speech to the agent.
             speech = crowd * 0.15 if line.startswith("[") else audio.mix(speech, crowd, snr_db=12)
+    elif condition == "room" and babble:
+        # Background conversation: several talkers at once, a few metres away (each at room
+        # level, overlapping, starting at different times), over room tone. Nobody speaks
+        # to the agent.
+        talkers = [audio.read_wav(p)[0] for p in babble[:4]]
+        length = RATE * 4
+        crowd = np.zeros(length, dtype=np.float32)
+        for i, voice in enumerate(talkers):
+            start = int(i * 0.35 * RATE)
+            part = np.resize(voice, length - start)
+            crowd[start:] += part / max(audio.rms(part), 1e-6) * ROOM_TALKER_RMS
+        tone = audio.pink_noise(length / RATE, RATE)
+        speech = crowd + tone / max(audio.rms(tone), 1e-6) * ROOM_TONE_RMS
     audio.write_wav(out / f"{cid}.wav", speech, RATE)
     meta["seconds"] = round(len(speech) / RATE, 2)
     (out / f"{cid}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
