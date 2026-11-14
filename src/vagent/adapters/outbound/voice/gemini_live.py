@@ -115,6 +115,8 @@ class GeminiLiveVoice:
             detection["startOfSpeechSensitivity"] = (
                 f"START_SENSITIVITY_{_SENSITIVITY[profile.start_sensitivity]}"
             )
+        if profile.start_padding_ms is not None:
+            detection["prefixPaddingMs"] = profile.start_padding_ms
         if profile.end_sensitivity:
             detection["endOfSpeechSensitivity"] = (
                 f"END_SENSITIVITY_{_SENSITIVITY[profile.end_sensitivity]}"

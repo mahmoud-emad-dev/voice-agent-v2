@@ -380,7 +380,9 @@ def test_provider_messages_become_application_events() -> None:
 
 def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> None:
     port = GeminiLiveVoice(url="wss://x", api_key="k")
-    profile = VoiceProfile(language_code="ar-EG", end_silence_ms=600, start_sensitivity="low")
+    profile = VoiceProfile(
+        language_code="ar-EG", end_silence_ms=600, start_sensitivity="low", start_padding_ms=400
+    )
     tool = ToolDeclaration("get_cart", "the cart", {"type": "object", "properties": {}})
     setup = VoiceSetup(
         system="S", history=[Message(role="user", content="hi")], tools=[tool], profile=profile
@@ -391,6 +393,7 @@ def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> N
     assert body["realtimeInputConfig"]["automaticActivityDetection"] == {
         "silenceDurationMs": 600,
         "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+        "prefixPaddingMs": 400,
     }
     declared = body["tools"][0]["functionDeclarations"][0]
     assert declared["behavior"] == "BLOCKING" and declared["parameters"]["type"] == "OBJECT"

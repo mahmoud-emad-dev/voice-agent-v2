@@ -58,6 +58,9 @@ class VoiceProfile(BaseModel):
     end_silence_ms: int | None = Field(default=None, ge=100, le=3000)
     start_sensitivity: Literal["high", "low"] | None = None
     end_sensitivity: Literal["high", "low"] | None = None
+    # Speech needed before the visitor counts as speaking (the provider's prefix padding).
+    # Measured in P8: 500 ms did not stop short backchannels ("mm", "okay") interrupting.
+    start_padding_ms: int | None = Field(default=None, ge=0, le=2000)
 
 
 class Site(BaseModel):
