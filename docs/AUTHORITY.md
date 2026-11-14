@@ -57,3 +57,17 @@ if a merchant needs more, a per-site bootstrap key is the next step.
 Model text is never authorization. "Done, I added it" changes nothing (the cart service is
 called only by the confirm endpoint), and "yes, confirm" typed by the visitor is a message,
 not a click. The widget's Add button is the only path to the effect.
+
+The same holds for speech (P8): a spoken "yes", "تمام" or "add it now" is words in a
+transcript. Voice may find products, explain them and propose a cart line (the offer card
+appears); it is offered no tool that adds, confirms or pays, and the card's click is still the
+only path to the effect. A provider cancelling a tool call drops a result it no longer wants;
+it never undoes an effect the application committed.
+
+## How voice counts against the limits
+
+A voice connection is admitted like a turn (its ticket passes the per-IP, per-site and daily
+limits). The spoken turns inside it are not counted one by one; the connection is bounded by
+the site's session cap (10 minutes by default), by microphone pacing (audio faster than
+speech closes it) and by the number of connections a process serves. Counting spoken turns
+against the daily cap is in the backlog.
