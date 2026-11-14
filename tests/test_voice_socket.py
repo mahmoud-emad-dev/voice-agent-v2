@@ -109,6 +109,11 @@ def test_a_spoken_exchange_crosses_the_socket(app_client: tuple[TestClient, Fake
 
 def test_tickets_need_a_visitor_and_a_voice_site(app_client: tuple[TestClient, FakeVoice]) -> None:
     client, _ = app_client
+    offered = {
+        site: client.post("/api/v1/widget/bootstrap", json={"site_id": site}).json()["voice"]
+        for site in ("demo-electronics", "demo-perfume")
+    }
+    assert offered == {"demo-electronics": True, "demo-perfume": False}  # the widget's mic
     assert client.post("/api/v1/voice/tickets", json={}).status_code == 401
     perfume = Visitor(client, "demo-perfume")  # a site without a voice profile
     answer = perfume.post("/api/v1/voice/tickets", json={})

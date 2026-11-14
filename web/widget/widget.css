@@ -83,6 +83,10 @@ textarea { flex: 1; resize: none; border: 1px solid #d0d7de; border-radius: 12px
 textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accent); outline-offset: 2px; }
 .send { border: 0; border-radius: 12px; width: 42px; background: var(--va-accent); color: var(--va-accent-contrast); cursor: pointer; }
 .send:disabled { opacity: 0.5; cursor: default; }
+.mic { border: 1px solid #d0d7de; border-radius: 12px; width: 42px; background: transparent; cursor: pointer; font-size: 18px; }
+.mic[hidden] { display: none; }
+.mic[aria-pressed="true"] { background: var(--va-accent); border-color: var(--va-accent); }
+:host([data-voice="listening"]) .mic { animation: listening 1.6s ease-in-out infinite; }
 :host([dir="rtl"]) .send { transform: scaleX(-1); }
 
 /* Highlight rings: drawn over the host page around located elements, never inside them. */
@@ -104,6 +108,8 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
 @keyframes pulse { 0% { opacity: 0; scale: 1.06; } 60% { opacity: 1; scale: 0.99; } 100% { scale: 1; } }
 @keyframes breathe { 50% { scale: 1.15; opacity: 0.8; } }
+/* A ring, not a size change: the button stays where the finger is. */
+@keyframes listening { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--va-accent) 35%, transparent); } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

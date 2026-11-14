@@ -6,6 +6,7 @@ Google Chrome driven by Playwright (no browser is downloaded); without it these 
 skipped. Screenshots go to $VAGENT_E2E_ARTIFACTS when set.
 """
 
+import asyncio
 import json
 import os
 import shutil
@@ -20,8 +21,17 @@ import pytest
 import uvicorn
 from fastapi.staticfiles import StaticFiles
 
+from tests.fake_voice import FakeVoice
 from vagent.adapters.outbound.llm.fake import FakeTextModel, Step
 from vagent.application.ports import ToolCall
+from vagent.application.realtime import (
+    AudioOut,
+    InputText,
+    Interrupted,
+    OutputText,
+    ToolCalls,
+    TurnDone,
+)
 from vagent.config import Settings
 from vagent.main import create_app
 
@@ -38,8 +48,10 @@ def shop(
     limits: dict[str, int] | None = None,
     visitor_text: bool = False,
     start: str = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}",
+    voice: Any = None,
 ) -> Iterator[tuple[Any, FakeTextModel]]:
-    """The service with the test host page, and a browser page on it with the widget open."""
+    """The service with the test host page, and a browser page on it with the widget open.
+    With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams."""
     model = FakeTextModel(scripts=scripts)
     settings = Settings(
         _env_file=None,
@@ -50,6 +62,7 @@ def shop(
         model={"tools": True},
         http={"widget_dir": ROOT / "web" / "widget", "docs_dir": ROOT / "web" / "docs-site"},
         limits=limits or {},
+        voice={"enabled": voice is not None, "api_key": "test-key"},
     )
     app = create_app(settings, model)
     app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))
@@ -60,10 +73,15 @@ def shop(
     deadline = time.monotonic() + 10
     while not server.started and time.monotonic() < deadline:
         time.sleep(0.05)
+    if voice is not None:
+        app.state.voice_port = voice
     base = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
     try:
         with playwright.sync_playwright() as p:
-            browser = p.chromium.launch(channel="chrome", headless=True)
+            fake_mic = ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]
+            browser = p.chromium.launch(
+                channel="chrome", headless=True, args=fake_mic if voice else []
+            )
             page = browser.new_page(viewport={"width": 1280, "height": 860})
             page.goto(base + start.format(base=base))
             page.locator("agent-widget .launcher").click()
@@ -315,3 +333,75 @@ def test_a_help_answer_opens_its_page_and_frames_the_section(tmp_path: Path) -> 
     assert replies and "20 seconds" in replies[-1]  # the conversation came along, open
     assert framed == ["factory-reset"]  # that section of the new page, nothing else
     assert [a["type"] for a in acks(tmp_path)] == ["go_to_page"]
+
+
+class ScriptedVoice:
+    """A voice provider that plays a fixed exchange once the browser's microphone streams:
+    a tool call that changes the page and a short answer, then a long answer the visitor
+    interrupts."""
+
+    protocol = "fake"
+
+    def __init__(self) -> None:
+        self.fake = FakeVoice()
+        self.connections = self.fake.connections
+
+    async def open(self, setup: Any) -> Any:
+        conn = await self.fake.open(setup)
+        asyncio.get_running_loop().create_task(self.script(conn))
+        return conn
+
+    async def script(self, conn: Any) -> None:
+        while len(conn.audio) < 5:  # the browser's microphone is streaming
+            conn.audio_arrived.clear()
+            await conn.audio_arrived.wait()
+        args = {"category": "smartwatches", "sort": "price_asc"}
+        conn.emit(
+            InputText("show me smartwatches"), ToolCalls((ToolCall("c1", "search_products", args),))
+        )
+        await asyncio.wait_for(conn.replied.wait(), 10)
+        tone = b"\x00\x10\x00\xf0" * 6000  # 0.5 s at 24 kHz
+        conn.emit(AudioOut(tone), OutputText("Here are the smartwatches."), TurnDone())
+        await asyncio.sleep(1.0)
+        conn.emit(InputText("and the cheapest?"))
+        for _ in range(8):  # 4 s of answer, sent faster than it plays
+            conn.emit(AudioOut(tone))
+        conn.emit(OutputText("The cheapest one is"))
+        await asyncio.sleep(1.2)  # the visitor talks over it
+        conn.emit(Interrupted(), TurnDone())
+
+
+def test_voice_turns_show_words_change_the_page_and_stop_at_once_on_barge_in(
+    tmp_path: Path,
+) -> None:
+    voice = ScriptedVoice()
+    with shop([], tmp_path, voice=voice) as (page, _):
+        mic = page.locator("agent-widget .mic")
+        playwright.expect(mic).to_be_visible()
+        mic.click()
+        playwright.expect(page.locator("agent-widget .msg.user").first).to_have_text(
+            "show me smartwatches"
+        )
+        playwright.expect(page.locator("#category")).to_have_value("smartwatches")
+        said = page.locator("agent-widget .msg.assistant")
+        playwright.expect(said.first).to_have_text("Here are the smartwatches.")
+        playwright.expect(said.nth(1)).to_have_text("The cheapest one is …", timeout=10000)
+        assert page.locator("agent-widget .send").is_disabled()  # typing waits while voice is on
+        shot(page, "voice-1-barge-in")
+        mic.click()  # stop
+        playwright.expect(page.locator("agent-widget .status")).to_have_text(
+            "Ask me anything about the shop"
+        )
+        assert not page.locator("agent-widget .send").is_disabled()
+
+    records = [json.loads(line) for line in (tmp_path / "turns.jsonl").read_text().splitlines()]
+    metrics = [r for r in records if r["kind"] == "voice_client"]
+    cut = [m for m in metrics if m.get("interrupt_to_silence_ms") is not None]
+    assert cut, metrics
+    # Measured in the browser: the interruption signal to silence in the speakers.
+    assert cut[0]["interrupt_to_silence_ms"] < 300
+    turns = [r for r in records if r["kind"] == "voice_turn"]
+    assert [t["interrupted"] for t in turns] == [False, True]
+    assert turns[0]["tool_calls"][0]["name"] == "search_products"
+    session = next(r for r in records if r["kind"] == "voice_session")
+    assert session["end"] == "visitor" and session["audio_in_bytes"] > 0

@@ -20,6 +20,7 @@ class FakeConnection:
         self.setup = setup
         self.audio: list[bytes] = []
         self.audio_ends = 0
+        self.audio_arrived = asyncio.Event()
         self.replies: list[ToolReply] = []
         self.replied = asyncio.Event()
         self.closed = False
@@ -37,6 +38,7 @@ class FakeConnection:
 
     async def send_audio(self, pcm: bytes) -> None:
         self.audio.append(pcm)
+        self.audio_arrived.set()
 
     async def end_audio(self) -> None:
         self.audio_ends += 1

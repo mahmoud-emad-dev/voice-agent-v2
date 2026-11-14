@@ -17,6 +17,7 @@ export class AgentApi {
     this.token = null;
     this.pending = null;
     this.shop = null; // "woocommerce" when the shop owns the cart
+    this.voice = false; // whether this site offers voice here
     this.cartToken = null;
   }
 
@@ -40,6 +41,7 @@ export class AgentApi {
       const issued = await response.json();
       this.token = issued.token;
       this.shop = issued.shop || null;
+      this.voice = issued.voice === true;
       try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
       return this.token;
     } catch {
@@ -103,6 +105,20 @@ export class AgentApi {
       return (cart.items || []).some((item) => skus.includes(item.sku));
     } catch {
       return null;
+    }
+  }
+
+  /** A one-use ticket for the voice socket and its URL; or {code} when refused. */
+  async voiceTicket(sessionId) {
+    try {
+      const response = await this.post("/api/v1/voice/tickets", sessionId ? { session_id: sessionId } : {});
+      const body = await response.json();
+      if (!response.ok) return { code: body.detail?.code || "voice_unavailable" };
+      const url = new URL(`${this.base}${body.path}`);
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      return { ticket: body.ticket, url: url.href };
+    } catch {
+      return { code: "network" };
     }
   }
 

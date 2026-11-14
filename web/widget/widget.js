@@ -7,6 +7,7 @@
 import { Effects } from "./effects.js";
 import { findHost } from "./host.js";
 import { AgentApi } from "./stream.js";
+import { VoiceLink } from "./voice.js";
 
 const script = document.currentScript || document.querySelector('script[src*="/widget/widget.js"]');
 const BASE = new URL(".", import.meta.url);
@@ -35,6 +36,17 @@ const TEXT = {
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
+    voice: { start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…",
+             speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…",
+             typing: "Voice is on: stop it to type",
+             ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
+                      provider_error: "Voice is not available right now: you can type instead.",
+                      state_error: "Voice stopped: you can type instead.", network: "Voice lost its connection: you can type instead.",
+                      audio_flood: "Voice stopped: you can type instead.", superseded: "Voice moved to another tab." },
+             error: { mic_denied: "The microphone is blocked: allow it in the browser, or type.",
+                      mic_unavailable: "No microphone found: you can type instead.",
+                      voice_busy: "Voice is busy: try again in a minute, or type.",
+                      session_busy: "Wait for the current answer, then try again." } },
   },
   ar: {
     title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
@@ -56,6 +68,17 @@ const TEXT = {
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
+    voice: { start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…",
+             speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…",
+             typing: "الصوت يعمل: أوقفه لتكتب",
+             ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
+                      provider_error: "الصوت غير متاح الآن: يمكنك الكتابة.",
+                      state_error: "توقف الصوت: يمكنك الكتابة.", network: "انقطع اتصال الصوت: يمكنك الكتابة.",
+                      audio_flood: "توقف الصوت: يمكنك الكتابة.", superseded: "انتقل الصوت إلى نافذة أخرى." },
+             error: { mic_denied: "الميكروفون محظور: اسمح به في المتصفح، أو اكتب.",
+                      mic_unavailable: "لا يوجد ميكروفون: يمكنك الكتابة.",
+                      voice_busy: "الصوت مشغول: حاول بعد دقيقة، أو اكتب.",
+                      session_busy: "انتظر انتهاء الرد الحالي ثم حاول مرة أخرى." } },
   },
 };
 
@@ -77,7 +100,7 @@ class AgentWidget extends HTMLElement {
       this.noticeDays = config.visitor_text_days ?? null;
       this.applyLanguage();
     });
-    this.api.visitorToken(); // ready before the first message
+    this.api.visitorToken().then(() => { this.ui.mic.hidden = !this.api.voice; });
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
     // Arrived through go_to_page: show the section asked for, with the conversation open.
@@ -98,18 +121,19 @@ class AgentWidget extends HTMLElement {
           <button class="forget" type="button"></button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
         <ol class="log"></ol>
-        <form><textarea rows="1" maxlength="2000"></textarea><button class="send" type="submit">➤</button></form>
+        <form><textarea rows="1" maxlength="2000"></textarea><button class="mic" type="button" hidden aria-pressed="false">🎙</button><button class="send" type="submit">➤</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
-                forget: $(".forget") };
+                forget: $(".forget"), mic: $(".mic") };
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
+    this.ui.mic.addEventListener("click", () => this.toggleVoice());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
     // Typed text takes its own direction; the empty field (its placeholder) the widget's.
     const direction = () => { this.ui.input.dir = this.ui.input.value ? "auto" : ""; };
@@ -144,6 +168,7 @@ class AgentWidget extends HTMLElement {
     this.ui.close.setAttribute("aria-label", this.t.close);
     this.ui.forget.textContent = this.t.forget;
     this.ui.send.setAttribute("aria-label", this.t.send);
+    this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
     this.ui.input.placeholder = this.t.placeholder;
     this.ui.panel.setAttribute("aria-label", this.t.title);
     this.ui.notice.hidden = this.noticeDays === null;
@@ -183,7 +208,7 @@ class AgentWidget extends HTMLElement {
 
   async submit(retryText) {
     const text = (retryText ?? this.ui.input.value).trim();
-    if (!text || this.busy) return;
+    if (!text || this.busy || this.voice?.active) return;
     if (!retryText) { this.ui.input.value = ""; this.ui.input.dir = ""; this.addBubble("user", text); }
     this.busy = true;
     this.ui.send.disabled = true;
@@ -265,6 +290,72 @@ class AgentWidget extends HTMLElement {
     this.busy = false;
     this.ui.send.disabled = false;
     this.effects.leave(); // last: the reply is saved, so it is there on the next page
+  }
+
+  // ---- voice -----------------------------------------------------------------------------
+
+  async toggleVoice() {
+    this.voice ??= new VoiceLink(this.api, BASE, this.voiceEvents());
+    if (this.voice.active) return this.voice.stop();
+    if (this.busy) return;
+    this.effects.clear();
+    const page = await this.pageToSend();
+    const shopCart = await this.api.shopCart();
+    await this.voice.start({ sessionId: sessionStorage.getItem(this.sessionKey), page, shopCart });
+  }
+
+  /** What the voice connection tells the widget. Transcript bubbles fill as words arrive;
+   * a turn's bubbles are saved to the log when the turn is done. */
+  voiceEvents() {
+    let heard = null;
+    let said = null;
+    let chain = Promise.resolve();
+    const bubble = (role, current, text) => {
+      const item = current ?? this.addBubble(role, "", false);
+      item.textContent += text;
+      this.scrollLog();
+      return item;
+    };
+    return {
+      state: (state) => {
+        this.ui.mic.setAttribute("aria-pressed", String(state !== "off"));
+        this.ui.mic.setAttribute("aria-label", state === "off" ? this.t.voice.start : this.t.voice.stop);
+        this.dataset.voice = state;
+        this.ui.send.disabled = state !== "off";
+        this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
+        if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
+      },
+      ready: (msg) => sessionStorage.setItem(this.sessionKey, msg.session_id),
+      heard: (text) => { heard = bubble("user", heard, text); },
+      said: (text) => { said = bubble("assistant", said, text); },
+      tool: (msg) => { if (msg.status === "started") this.setStatus(this.t.tools[msg.name] || this.t.thinking, "busy"); },
+      ui: (msg) => {
+        this.turnId = msg.turn_id;
+        msg.commands.forEach((command, i) => {
+          chain = chain.then(() => this.effects.run(command, { turn: msg.turn_id, seq: msg.seq + i }));
+        });
+      },
+      interrupted: () => { if (said) said.textContent += " …"; },
+      turn_done: () => {
+        for (const [role, item] of [["user", heard], ["assistant", said]]) {
+          if (item?.textContent) this.saveLog(role, item.textContent);
+        }
+        heard = said = null;
+      },
+      error: (code) => this.setStatus(this.t.voice.error[code] || this.t.failed, "error"),
+      closed: (reason) => {
+        heard = said = null;
+        this.dataset.voice = "off";
+        this.ui.send.disabled = false;
+        this.ui.input.placeholder = this.t.placeholder;
+        this.ui.mic.setAttribute("aria-pressed", "false");
+        this.ui.mic.setAttribute("aria-label", this.t.voice.start);
+        const ended = this.t.voice.ended[reason];
+        if (ended) this.setStatus(ended, "error");
+        else if (!this.t.voice.error[reason]) this.setStatus(this.t.ready);
+        this.effects.leave();
+      },
+    };
   }
 
   /** Move the panel to the other side of the screen when it would cover highlighted products.
