@@ -57,7 +57,7 @@ No new machine or service: the sync and the help site fit in the existing deploy
 ## P8: native voice (2026-11-14)
 | Item | Measured | Note |
 |---|---|---|
-| Model cost | $0.028 per session minute at list price (audio in/out tokens from the provider's usage metadata) | free tier in the measurements; a 3-minute conversation ≈ $0.08 |
+| Model cost | ≈ $0.075 per minute of continuous talking at list price (staging, one 4.3-minute conversation); $0.028 per session minute in the clip runs (mostly pauses and short answers) | plan with $0.075: a 3-minute conversation ≈ $0.23; audio tokens from the provider's usage metadata; free tier in the measurements |
 | Bandwidth | browser ↔ server ~470 kbit/s, server ↔ provider ~620 kbit/s per open conversation | PCM both ways, no compression |
 | CPU | ~4 s per session minute (measuring process, including its own resampling) | one core holds well over ten conversations |
 | Memory | 80 MiB peak RSS for the measuring process | a conversation adds buffers of a few hundred kB |

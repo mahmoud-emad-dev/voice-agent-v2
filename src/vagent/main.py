@@ -14,6 +14,8 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope as AsgiScope
 
 from vagent import __version__
 from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
@@ -52,6 +54,17 @@ from vagent.observability.logging import configure_logging
 from vagent.observability.measurement import TurnRecord, append_record
 
 logger = structlog.stdlib.get_logger("vagent")
+
+
+class RevalidatedFiles(StaticFiles):
+    """Widget modules: every load asks the origin first (ETag, a cheap 304), so a release
+    reaches visitors at once and one page never mixes modules of two releases. Without a
+    Cache-Control of its own, a CDN and browsers apply their default lifetime (hours for .js)."""
+
+    async def get_response(self, path: str, scope: AsgiScope) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def create_app(settings: Settings | None = None, model: TextModelPort | None = None) -> FastAPI:
@@ -212,7 +225,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.add_exception_handler(StateUnavailable, _state_unavailable)
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
-        app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
+        app.mount("/widget", RevalidatedFiles(directory=widget_dir), name="widget")
     docs_dir = settings.http.docs_dir
     if docs_dir and docs_dir.is_dir():
         app.mount("/docs", StaticFiles(directory=docs_dir, html=True), name="docs")

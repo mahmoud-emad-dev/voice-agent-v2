@@ -97,6 +97,11 @@ def test_the_widget_is_served_for_host_pages(tmp_path: Path) -> None:
     # Module scripts load cross-origin, so the allowed shop origin must get CORS headers.
     assert response.status_code == 200 and "javascript" in response.headers["content-type"]
     assert response.headers["access-control-allow-origin"] == "https://shop.example"
+    # Revalidated on every load, so a release is not hidden by a cache for hours.
+    assert response.headers["cache-control"] == "no-cache"
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        again = client.get("/widget/widget.js", headers={"If-None-Match": response.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
 
 
 def test_the_host_page_is_served_at_the_root_behind_the_api(tmp_path: Path) -> None:
