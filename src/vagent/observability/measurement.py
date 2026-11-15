@@ -292,6 +292,7 @@ class VoiceSessionRecord(BaseModel):
         "turns",
         "stored",
         "interruptions",
+        "barge_ins_rejected",
         "cancelled_calls",
         "provider_connections",
         "resumed",
@@ -314,11 +315,15 @@ class VoiceSessionRecord(BaseModel):
     site_id: str
     model_id: str
     voice: str
+    # Who decided interruptions: "provider" (its turn detection) or "app" (the barge-in gate).
+    interruption: str = "provider"
     end: str
     seconds: float
     turns: int
     stored: int
     interruptions: int
+    # App-owned barge-in: speech over the agent that was too short to take over.
+    barge_ins_rejected: int = 0
     cancelled_calls: int
     provider_connections: int
     resumed: int

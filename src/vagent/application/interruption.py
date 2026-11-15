@@ -1,0 +1,103 @@
+"""App-owned barge-in for native voice: the application, not the provider, decides whether
+speech over the agent is a real interruption.
+
+Why. With the provider's own turn detection every sound that starts like speech cuts the
+agent off: in P8 short backchannels ("آه", "مم", "تمام", "uh-huh"), nearby talk and residual
+echo interrupted 81-86 % of the time. The provider offers no setting that tells a
+backchannel from a takeover, and once it has heard the sound the reply is already gone.
+
+How. While the agent's audio is playing, the visitor's microphone audio is held back from
+the provider and measured here instead. Speech that lasts `min_speech_ms` (short gaps
+inside a word or between words count as speech) is a takeover: the browser drops its queued
+audio at once and the held audio, from shortly before the speech began, goes to the provider,
+whose own turn detection then interrupts the model and hears the whole utterance. Anything
+shorter never reaches the provider, so it neither interrupts nor becomes a turn the model
+answers afterwards. Outside playback, audio goes straight through as before.
+
+The speech measure is deliberately plain (frame energy over a fixed level): it is the one
+knob P9 tunes against the turn-taking clips, and a model-based detector replaces it only if
+it measurably wins there.
+"""
+
+from collections import deque
+
+import numpy as np
+
+FRAME_MS = 20
+
+
+class BargeInGate:
+    """One playback's decision. Feed it the held microphone audio with `push`; it answers
+    True once the speech is long enough to take over, and `held()` then returns the audio
+    to forward. `reset()` before the next playback."""
+
+    def __init__(
+        self,
+        *,
+        rate: int,
+        min_speech_ms: int,
+        level_dbfs: float,
+        gap_ms: int = 200,
+        preroll_ms: int = 300,
+    ) -> None:
+        self._frame_bytes = 2 * rate * FRAME_MS // 1000
+        self._min_frames = max(1, min_speech_ms // FRAME_MS)
+        self._gap_frames = gap_ms // FRAME_MS
+        self._level = level_dbfs
+        # Enough to replay the whole takeover from just before it began.
+        self._held: deque[bytes] = deque(maxlen=(preroll_ms + min_speech_ms + gap_ms) // FRAME_MS)
+        self._pending = b""
+        self._speech = 0  # speech frames in the current run
+        self._silence = 0  # silent frames since the run's last speech frame
+        self.rejected = 0  # speech runs that ended before they counted as a takeover
+
+    def push(self, pcm: bytes) -> bool:
+        data = self._pending + pcm
+        whole = len(data) - len(data) % self._frame_bytes
+        self._pending = data[whole:]
+        taken = False
+        for i in range(0, whole, self._frame_bytes):
+            frame = data[i : i + self._frame_bytes]
+            self._held.append(frame)
+            if taken:
+                continue  # the rest of this chunk is part of the takeover
+            if level_dbfs(frame) >= self._level:
+                self._speech += 1
+                self._silence = 0
+                if self._speech >= self._min_frames:
+                    self._speech = self._silence = 0  # decided: not a rejected run
+                    taken = True
+            elif self._speech:
+                self._silence += 1
+                if self._silence > self._gap_frames:
+                    self.rejected += 1
+                    self._speech = self._silence = 0
+        return taken
+
+    def held(self) -> bytes:
+        return b"".join(self._held) + self._pending
+
+    def reset(self) -> None:
+        if self._speech:
+            self.rejected += 1
+        self._held.clear()
+        self._pending = b""
+        self._speech = self._silence = 0
+
+
+def level_dbfs(frame: bytes) -> float:
+    """RMS level of 16-bit PCM relative to full scale."""
+    samples = np.frombuffer(frame, dtype="<i2").astype(np.float32)
+    rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+    return 20 * float(np.log10(max(rms, 1.0) / 32768))
+
+
+def heard_part(text: str, fraction: float) -> str:
+    """The start of a reply that was audible before it was cut: the transcript cut at the
+    same fraction as the audio, back to a word boundary."""
+    if fraction >= 1:
+        return text
+    cut = int(len(text) * max(fraction, 0.0))
+    if cut < len(text) and not text[cut].isspace():
+        cut = max(text.rfind(" ", 0, cut), 0)  # a word half heard is not kept
+    return text[:cut].rstrip()

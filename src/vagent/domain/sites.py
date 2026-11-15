@@ -61,6 +61,13 @@ class VoiceProfile(BaseModel):
     # Speech needed before the visitor counts as speaking (the provider's prefix padding).
     # Measured in P8: 500 ms did not stop short backchannels ("mm", "okay") interrupting.
     start_padding_ms: int | None = Field(default=None, ge=0, le=2000)
+    # Who decides that speech over the agent is an interruption. "provider": its turn
+    # detection, as in P8 (the frozen reference lane). "app": the application holds the
+    # microphone back while the agent plays and lets through only speech that lasts
+    # `barge_in_ms` above `barge_in_dbfs` (application/interruption.py).
+    interruption: Literal["provider", "app"] = "provider"
+    barge_in_ms: int = Field(default=500, ge=100, le=2000)
+    barge_in_dbfs: float = Field(default=-40.0, ge=-70.0, le=-10.0)
 
 
 class Site(BaseModel):

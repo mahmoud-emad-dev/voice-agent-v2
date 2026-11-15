@@ -19,7 +19,9 @@ Interruptions. When the provider says the visitor spoke over the model, the brow
 its queued audio at once and the reply is stored as far as it was transcribed, marked
 interrupted. A tool call the provider then cancels is only no longer wanted: an effect the
 application already committed stays committed (tools never undo, and cart effects need the
-visitor's click anyway).
+visitor's click anyway). With `interruption = "app"` in the profile the application makes
+that call instead (application/interruption.py): audio is held back while the agent is
+audible, and a reply cut that way is stored as far as it was played.
 
 Reconnects. Provider connections end: after ~10 minutes (GoAway first), on network errors,
 on provider errors. The session resumes the provider session with its last handle when it
@@ -40,6 +42,7 @@ from typing import Any, Literal
 import structlog
 
 from vagent.application.interaction import InteractionDispatcher
+from vagent.application.interruption import BargeInGate, heard_part
 from vagent.application.ports import ModelError, StateUnavailable, ToolCall, UnknownSession
 from vagent.application.realtime import (
     AudioOut,
@@ -103,6 +106,9 @@ EndReason = Literal[
 REBUILD_LEASE_WAIT_S = 10.0
 AUDIO_BURST_S = 4.0  # seconds of audio the bucket holds
 AUDIO_PACE = 1.5  # refill, in seconds of audio per second
+# App-owned barge-in: the agent counts as audible this long after its last audio is due to
+# have played (the browser's output buffer and the room's echo).
+PLAYBACK_TAIL_S = 0.3
 
 
 @dataclass(frozen=True)
@@ -148,6 +154,8 @@ class _Turn:
     last_heard: float | None = None
     audio_out_bytes: int = 0
     interrupted: bool = False
+    # App-owned barge-in only: bytes of the reply's audio played before the visitor took over.
+    heard_bytes: int | None = None
     generation_done: float | None = None
     tools: TurnTools | None = None
     dispatcher: InteractionDispatcher | None = None
@@ -201,10 +209,20 @@ class VoiceSession:
         self._opened = time.monotonic()
         self._go_away_pending = False  # the provider will close soon: reconnect between turns
         self._turn_finished_since_open = False
+        self._gate: BargeInGate | None = None
+        if profile.interruption == "app":
+            self._gate = BargeInGate(
+                rate=16000, min_speech_ms=profile.barge_in_ms, level_dbfs=profile.barge_in_dbfs
+            )
+        self._playing: _Turn | None = None  # the turn whose audio the browser plays last
+        self._playing_until = 0.0  # when the agent's audio sent so far ends playing
+        self._queued: asyncio.Task[None] | None = None  # the last finished turn not yet queued
+        self._silenced = asyncio.Event()  # the agent's audio was stopped or ended early
         self.stats: dict[str, Any] = {
             "turns": 0,
             "stored": 0,
             "interruptions": 0,
+            "barge_ins_rejected": 0,
             "cancelled_calls": 0,
             "provider_connections": 0,
             "resumed": 0,
@@ -250,6 +268,9 @@ class VoiceSession:
                 del active[session_id]
             await self._close_connection()
             await self._finish_turn(final=True)
+            self._playing_until = 0.0  # nothing plays any more: queue held turns now
+            self._silenced.set()
+            await self._queued_turns()
             self._store.put_nowait(None)
             await storer
             self._record_session()
@@ -277,9 +298,45 @@ class VoiceSession:
             logger.warning("voice audio faster than speech: closing", connection=self.connection_id)
             self.stop("audio_flood")
             return
-        if self._conn is not None:
-            with contextlib.suppress(ModelError):
-                await self._conn.send_audio(pcm)
+        if self._conn is None:
+            return
+        if self._gate is not None and self._agent_audible():
+            # Held back: only a takeover reaches the provider (application/interruption.py).
+            accepted = self._gate.push(pcm)
+            self.stats["barge_ins_rejected"] = self._gate.rejected
+            if not accepted:
+                return
+            pcm = self._take_over()
+        with contextlib.suppress(ModelError):
+            await self._conn.send_audio(pcm)
+
+    def _agent_audible(self) -> bool:
+        return self._audible_s() > 0
+
+    def _audible_s(self) -> float:
+        """How much longer the agent is heard. Playback outlives the provider's turn: a
+        reply is generated faster than it plays."""
+        turn = self._playing
+        if turn is None or turn.interrupted:
+            return 0.0
+        return self._playing_until + PLAYBACK_TAIL_S - time.monotonic()
+
+    def _take_over(self) -> bytes:
+        """The visitor took over: stop the agent's audio in the browser now and return the
+        held speech for the provider, whose turn detection then interrupts the model."""
+        gate, turn, conn = self._gate, self._playing, self._conn
+        assert gate is not None and turn is not None and conn is not None
+        now = time.monotonic()
+        played = int((now - (turn.first_audio or now)) * 2 * conn.output_rate)
+        turn.heard_bytes = min(played, turn.audio_out_bytes)
+        turn.interrupted = True
+        self._playing_until = 0.0
+        self._silenced.set()
+        self.stats["interruptions"] += 1
+        self._spawn(self._client.message("interrupted", turn_id=turn.turn_id))
+        held = gate.held()
+        gate.reset()
+        return held
 
     async def mic_paused(self) -> None:
         if self._conn is not None:
@@ -359,6 +416,7 @@ class VoiceSession:
         if self.stats["provider_connections"]:
             # Everything stored since this connection began is in the new context: first let
             # the storer finish the turns it holds (it takes the session's lease for each).
+            await self._queued_turns()
             await self._store.join()
             try:
                 start = self._start = await self._service.voice_start(
@@ -394,13 +452,22 @@ class VoiceSession:
             match event:
                 case AudioOut(pcm=pcm):
                     turn = self._current()
+                    now = time.monotonic()
                     if turn.tool_called is not None and turn.audio_after_tool is None:
-                        turn.audio_after_tool = time.monotonic()
-                    if turn.first_audio is None:
-                        turn.first_audio = time.monotonic()
-                        await self._client.message("state", state="speaking", turn_id=turn.turn_id)
+                        turn.audio_after_tool = now
                     turn.audio_out_bytes += len(pcm)
                     self.stats["audio_out_bytes"] += len(pcm)
+                    if turn.interrupted:
+                        continue  # cut off by the visitor: the rest is never played
+                    if turn.first_audio is None:
+                        turn.first_audio = now
+                        if self._gate is not None:
+                            self._gate.reset()
+                            self._silenced.clear()
+                        await self._client.message("state", state="speaking", turn_id=turn.turn_id)
+                    self._playing = turn
+                    seconds = len(pcm) / (2 * conn.output_rate)
+                    self._playing_until = max(now, self._playing_until) + seconds
                     await self._client.audio(pcm)
                 case InputText(text=text):
                     if self._turn is not None and self._turn.interrupted:
@@ -423,6 +490,8 @@ class VoiceSession:
                     self.stats["cancelled_calls"] += len(ids)
                 case Interrupted():
                     turn = self._current()
+                    if turn.interrupted:
+                        continue  # the application already stopped this reply
                     turn.interrupted = True
                     self.stats["interruptions"] += 1
                     await self._client.message("interrupted", turn_id=turn.turn_id)
@@ -510,7 +579,31 @@ class VoiceSession:
             self._send_ui(turn, turn.dispatcher.on_reply(turn.reply_text))
         self.stats["turns"] += 1
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
-        self._store.put_nowait(turn)
+        self._queue(turn)
+
+    def _queue(self, turn: _Turn) -> None:
+        """Hand a finished turn to the storer, in order. With app-owned barge-in a turn whose
+        audio is still playing waits until it has played or been cut, so that what is
+        stored is what the visitor heard."""
+        earlier = self._queued
+
+        async def queue() -> None:
+            if earlier is not None:
+                await earlier
+            while self._playing is turn and (left := self._audible_s()) > 0:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._silenced.wait(), left)
+            self._store.put_nowait(turn)
+
+        if earlier is None and not (self._gate is not None and self._playing is turn):
+            self._store.put_nowait(turn)
+            return
+        self._queued = asyncio.create_task(queue())
+
+    async def _queued_turns(self) -> None:
+        if self._queued is not None:
+            await self._queued
+            self._queued = None
 
     def _add_usage(self, usage: VoiceUsage) -> None:
         # Usage comes with turn-complete or just after it: it counts for the session and,
@@ -541,8 +634,13 @@ class VoiceSession:
             messages.append(
                 SessionMessage(role="user", content=turn.user_text, channel="voice", at=now)
             )
-        if turn.reply_text:
-            reply = turn.reply_text + (" …" if turn.interrupted else "")
+        said = turn.reply_text
+        if turn.heard_bytes is not None and turn.audio_out_bytes:
+            # Store what the visitor heard, not what the model went on to generate (the
+            # transcript cut at the share of the generated audio that was played).
+            said = heard_part(said, turn.heard_bytes / turn.audio_out_bytes)
+        if said:
+            reply = said + (" …" if turn.interrupted else "")
             messages.append(
                 SessionMessage(role="assistant", content=reply, channel="voice", at=now)
             )
@@ -626,6 +724,7 @@ class VoiceSession:
                 site_id=start.site.site_id,
                 model_id=self._profile.model,
                 voice=self._profile.voice,
+                interruption=self._profile.interruption,
                 end=self._end,
                 seconds=round(time.monotonic() - self._opened, 1),
                 **{k: s[k] for k in VoiceSessionRecord.COUNTERS},
