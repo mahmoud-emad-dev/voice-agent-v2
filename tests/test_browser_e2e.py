@@ -231,9 +231,8 @@ def test_the_visitor_is_told_before_writing_only_when_their_text_is_kept(tmp_pat
         playwright.expect(notice).to_be_visible()
         playwright.expect(notice).to_contain_text("30")
     with shop([], tmp_path) as (page, _):
-        assert page.evaluate("fetch('/api/v1/widget/config').then(r => r.json())") == {
-            "visitor_text_days": None
-        }
+        config = page.evaluate("fetch('/api/v1/widget/config').then(r => r.json())")
+        assert config["visitor_text_days"] is None
         playwright.expect(page.locator("agent-widget .notice")).to_be_hidden()
 
 
@@ -405,3 +404,48 @@ def test_voice_turns_show_words_change_the_page_and_stop_at_once_on_barge_in(
     assert turns[0]["tool_calls"][0]["name"] == "search_products"
     session = next(r for r in records if r["kind"] == "voice_session")
     assert session["end"] == "visitor" and session["audio_in_bytes"] > 0
+
+
+def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
+    # A release restarts the service: the socket closes (1012) and ticket calls fail for a
+    # few seconds. The widget must keep asking and reopen the same conversation.
+    voice = FakeVoice()
+    sockets: list[Any] = []
+    failing = {"left": 0, "calls": 0}
+
+    def route_socket(ws: Any) -> None:
+        sockets.append((ws, ws.connect_to_server()))
+
+    def route_ticket(route: Any) -> None:
+        failing["calls"] += 1
+        if failing["left"]:
+            failing["left"] -= 1
+            route.fulfill(status=502, body="<html>bad gateway</html>")
+        else:
+            route.continue_()
+
+    with shop([], tmp_path, voice=voice) as (page, _):
+        page.route_web_socket("**/api/v1/voice/ws", route_socket)
+        page.route("**/api/v1/voice/tickets", route_ticket)
+        mic = page.locator("agent-widget .mic")
+        mic.click()
+        playwright.expect(mic).to_have_attribute("aria-pressed", "true")
+        deadline = time.monotonic() + 10
+        while not voice.connections and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert len(voice.connections) == 1
+        first_calls = failing["calls"]
+
+        failing["left"] = 3  # the service is down for the next three ticket calls
+        browser_side, server_side = sockets[0]
+        server_side.close(code=1012, reason="service restart")
+        browser_side.close(code=1012, reason="service restart")
+        deadline = time.monotonic() + 20
+        while len(voice.connections) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+
+        assert len(voice.connections) == 2, failing
+        assert failing["calls"] - first_calls == 4  # three failures, then a ticket
+        playwright.expect(mic).to_have_attribute("aria-pressed", "true")
+        mic.click()  # stop
+        playwright.expect(mic).to_have_attribute("aria-pressed", "false")

@@ -18,6 +18,9 @@ const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
 const CUE_EVERY_MS = 2200;
 const MAX_QUEUED_BYTES = 32000; // one second of 16 kHz 16-bit audio
+// A dropped connection may be a release restarting the service: keep asking for a ticket
+// this long (beyond a restart's few seconds), with growing pauses, before giving up.
+const RECONNECT_FOR_MS = 30000;
 
 export class VoiceLink {
   constructor(api, base, on) {
@@ -69,7 +72,15 @@ export class VoiceLink {
   // ---- connection ------------------------------------------------------------------------
 
   async connect(sessionId) {
-    const issued = await this.api.voiceTicket(sessionId);
+    let issued = await this.api.voiceTicket(sessionId);
+    const until = Date.now() + RECONNECT_FOR_MS;
+    for (let wait = 1000; this.state === "reconnecting" && issued.retryable; wait = Math.min(wait * 2, 5000)) {
+      if (Date.now() + wait > until) break;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      if (this.state !== "reconnecting") return; // the visitor stopped meanwhile
+      issued = await this.api.voiceTicket(sessionId);
+    }
+    if (!this.active) return;
     if (!issued.ticket) return this.fail(issued.code);
     const socket = new WebSocket(issued.url);
     socket.binaryType = "arraybuffer";

@@ -109,16 +109,21 @@ export class AgentApi {
   }
 
   /** A one-use ticket for the voice socket and its URL; or {code} when refused. */
+  /** A ticket for the voice socket, or {code, retryable}: retryable when the service could
+   *  not answer (network, 5xx: a restart) rather than refused (401, 404, 429, voice off). */
   async voiceTicket(sessionId) {
     try {
       const response = await this.post("/api/v1/voice/tickets", sessionId ? { session_id: sessionId } : {});
-      const body = await response.json();
-      if (!response.ok) return { code: body.detail?.code || "voice_unavailable" };
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const code = body.detail?.code || "voice_unavailable";
+        return { code, retryable: response.status >= 500 && code !== "voice_off" };
+      }
       const url = new URL(`${this.base}${body.path}`);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       return { ticket: body.ticket, url: url.href };
     } catch {
-      return { code: "network" };
+      return { code: "network", retryable: true };
     }
   }
 

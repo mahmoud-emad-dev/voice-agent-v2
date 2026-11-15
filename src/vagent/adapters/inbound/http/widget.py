@@ -35,12 +35,20 @@ class WidgetConfig(BaseModel):
     # Days visitor text is kept, when this deployment keeps it (the widget then tells the
     # visitor before they write); null when it does not.
     visitor_text_days: int | None
+    # The release's widget files are at /widget/v/<asset_version>/ (main.ReleaseFiles); null
+    # when this process does not serve the widget.
+    asset_version: str | None = None
 
 
 @router.get("/config")
-async def widget_config(request: Request) -> WidgetConfig:
+async def widget_config(request: Request, response: Response) -> WidgetConfig:
     obs = request.app.state.settings.observability
-    return WidgetConfig(visitor_text_days=obs.retention_days if obs.trace_visitor_content else None)
+    # Read by the loader on every page load: never cached, or a release would wait for it.
+    response.headers["Cache-Control"] = "no-store"
+    return WidgetConfig(
+        visitor_text_days=obs.retention_days if obs.trace_visitor_content else None,
+        asset_version=request.app.state.widget_version,
+    )
 
 
 class BootstrapRequest(BaseModel):

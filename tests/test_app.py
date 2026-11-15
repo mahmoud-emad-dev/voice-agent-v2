@@ -97,6 +97,38 @@ def test_the_widget_is_served_for_host_pages(tmp_path: Path) -> None:
     # Module scripts load cross-origin, so the allowed shop origin must get CORS headers.
     assert response.status_code == 200 and "javascript" in response.headers["content-type"]
     assert response.headers["access-control-allow-origin"] == "https://shop.example"
+    # The loader's address is the same for every release: revalidated on every load.
+    assert response.headers["cache-control"] == "no-cache"
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        again = client.get("/widget/widget.js", headers={"If-None-Match": response.headers["etag"]})
+    assert again.status_code == 304 and again.headers["cache-control"] == "no-cache"
+
+
+def test_each_release_serves_its_widget_at_its_own_address(tmp_path: Path) -> None:
+    widget = tmp_path / "widget"
+    widget.mkdir()
+    (widget / "app.js").write_text("export const release = 1;", encoding="utf-8")
+    settings = Settings(_env_file=None, http={"widget_dir": widget})
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        first = client.get("/api/v1/widget/config")
+        version = first.json()["asset_version"]
+        current = client.get(f"/widget/v/{version}/app.js")
+        unknown = client.get("/widget/v/0123456789ab/app.js")
+        missing = client.get(f"/widget/v/{version}/nothing.js")
+
+    # The loader reads the version on every page load, so its answer is never cached.
+    assert first.headers["cache-control"] == "no-store"
+    # The release's own address never changes content: cached for good.
+    assert current.status_code == 200 and current.text == "export const release = 1;"
+    assert current.headers["cache-control"] == "public, max-age=31536000, immutable"
+    # A page from before a release still loads, but nothing old is cached for good.
+    assert unknown.status_code == 200 and unknown.headers["cache-control"] == "no-cache"
+    assert missing.status_code == 404
+
+    (widget / "app.js").write_text("export const release = 2;", encoding="utf-8")
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        after = client.get("/api/v1/widget/config").json()["asset_version"]
+    assert after != version  # a release with other files is a new address
 
 
 def test_the_host_page_is_served_at_the_root_behind_the_api(tmp_path: Path) -> None:
@@ -127,7 +159,7 @@ def test_the_widget_config_names_the_days_visitor_text_is_kept() -> None:
     def config(**observability: Any) -> Any:
         settings = Settings(_env_file=None, observability=observability)
         with TestClient(create_app(settings, FakeTextModel())) as client:
-            return client.get("/api/v1/widget/config").json()
+            return client.get("/api/v1/widget/config").json()["visitor_text_days"]
 
-    assert config() == {"visitor_text_days": None}
-    assert config(trace_visitor_content=True, retention_days=14) == {"visitor_text_days": 14}
+    assert config() is None
+    assert config(trace_visitor_content=True, retention_days=14) == 14

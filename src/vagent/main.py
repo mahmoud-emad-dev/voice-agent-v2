@@ -5,15 +5,19 @@ Run with `uvicorn vagent.main:create_app --factory`. A factory (not a module-lev
 """
 
 import asyncio
+import hashlib
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.responses import Response
+from starlette.types import Scope as AsgiScope
 
 from vagent import __version__
 from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
@@ -52,6 +56,48 @@ from vagent.observability.logging import configure_logging
 from vagent.observability.measurement import TurnRecord, append_record
 
 logger = structlog.stdlib.get_logger("vagent")
+
+
+class ReleaseFiles(StaticFiles):
+    """Static files of this release (the widget's, the help site's), at two kinds of address.
+
+    /widget/v/<version>/<file>: the files of the release whose content hash is <version>.
+    They never change under that address, so browsers and CDNs keep them for good, and the
+    next release is a new address. The loader (widget.js) imports the widget from here.
+
+    /widget/<file>: the same files without a version, revalidated on every load (ETag, a
+    cheap 304). Host pages embed the loader at this address; it must stay small and stable,
+    because a CDN may still keep it for hours whatever the origin says (D-082).
+
+    An old version (a page loaded before a release) gets today's files, revalidated: one
+    page could then mix two releases, but only until its next load, and never under an
+    address cached for good.
+    """
+
+    def __init__(self, *, directory: Path, html: bool = False) -> None:
+        super().__init__(directory=directory, html=html)
+        self.version = asset_version(directory)
+
+    async def get_response(self, path: str, scope: AsgiScope) -> Response:
+        parts = path.split("/", 2)
+        version = None
+        if len(parts) == 3 and parts[0] == "v":
+            version, path = parts[1], parts[2]
+        response = await super().get_response(path, scope)
+        if version == self.version and response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+def asset_version(directory: Path) -> str:
+    """A short hash of every file's path and content: the same files, the same version."""
+    digest = hashlib.sha256()
+    for file in sorted(p for p in directory.rglob("*") if p.is_file()):
+        digest.update(file.relative_to(directory).as_posix().encode() + b"\0")
+        digest.update(file.read_bytes())
+    return digest.hexdigest()[:12]
 
 
 def create_app(settings: Settings | None = None, model: TextModelPort | None = None) -> FastAPI:
@@ -183,6 +229,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
     app.state.voice_port = None
+    app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
     app.state.voice_sessions = {}
     app.state.voice_pricing = VoicePricing(
@@ -212,10 +259,12 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.add_exception_handler(StateUnavailable, _state_unavailable)
     widget_dir = settings.http.widget_dir
     if widget_dir and widget_dir.is_dir():
-        app.mount("/widget", StaticFiles(directory=widget_dir), name="widget")
+        widget_files = ReleaseFiles(directory=widget_dir)
+        app.state.widget_version = widget_files.version
+        app.mount("/widget", widget_files, name="widget")
     docs_dir = settings.http.docs_dir
     if docs_dir and docs_dir.is_dir():
-        app.mount("/docs", StaticFiles(directory=docs_dir, html=True), name="docs")
+        app.mount("/docs", ReleaseFiles(directory=docs_dir, html=True), name="docs")
     if site_dir := settings.http.site_dir:
         if not site_dir.is_dir():
             raise ValueError(f"http.site_dir {site_dir} is not a folder")

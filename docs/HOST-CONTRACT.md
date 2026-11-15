@@ -12,6 +12,11 @@ things through that API, and draws its own highlight around elements the page lo
 The agent's origin must list the site's origin in `VAGENT_HTTP__CORS_ORIGINS`, because
 module scripts and the API calls are cross-origin.
 
+`widget.js` is a small loader with one address for every release. It reads the release's
+asset version from `GET /api/v1/widget/config` and imports the widget from
+`/widget/v/<version>/`, whose files are cached for good; a release changes the version, so
+the next page load runs the new widget whatever a CDN keeps (D-082).
+
 ### On a WooCommerce storefront
 The storefront embeds two things, both in one small file of the store (no plugin, no
 secrets): the widget's script tag, and the **storefront session snippet**, which starts the
@@ -79,7 +84,7 @@ The agent's server sends only these semantic commands, derived from verified too
 | `open_cart` | `openCart()` |
 | `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart`, reads the storefront's cart (same origin) and says "added" only when the line is there (otherwise "added to another cart: reload", acked as a failed `cart_mirror`), and fires the storefront's `wc-blocks_added_to_cart` event ([ADR 0009](adr/0009-shop-cart.md)) |
 
-| `go_to_page` | `{path, section?}`: once the reply is complete, `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
+| `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
 | `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
@@ -111,8 +116,12 @@ where echo cancellation is not available it is muted while the agent speaks (the
 can then not be interrupted by voice). Spoken turns are saved to the same conversation as
 typed ones. While voice is on, typing waits (stop voice to type); when voice ends (the
 visitor, its time limit, or an error) the text box works as before. Page commands from a
-spoken turn are the same as from a typed one; voice never adds to the cart: the offer
-card's button does, as in text.
+spoken turn are the same as from a typed one, with one exception: `go_to_page` waits
+until voice ends (opening another page would end the conversation), so during voice the
+agent names the section aloud and the page opens when the visitor stops. Voice never adds
+to the cart: the offer card's button does, as in text. If the connection drops (a network
+change, or the service restarting for a release), the widget reconnects to the same
+conversation for up to about 30 seconds before it ends voice.
 
 ## Page state the widget adds
 
