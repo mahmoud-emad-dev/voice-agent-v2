@@ -12,6 +12,11 @@ things through that API, and draws its own highlight around elements the page lo
 The agent's origin must list the site's origin in `VAGENT_HTTP__CORS_ORIGINS`, because
 module scripts and the API calls are cross-origin.
 
+`widget.js` is a small loader with one address for every release. It reads the release's
+asset version from `GET /api/v1/widget/config` and imports the widget from
+`/widget/v/<version>/`, whose files are cached for good; a release changes the version, so
+the next page load runs the new widget whatever a CDN keeps (D-082).
+
 ### On a WooCommerce storefront
 The storefront embeds two things, both in one small file of the store (no plugin, no
 secrets): the widget's script tag, and the **storefront session snippet**, which starts the

@@ -231,9 +231,8 @@ def test_the_visitor_is_told_before_writing_only_when_their_text_is_kept(tmp_pat
         playwright.expect(notice).to_be_visible()
         playwright.expect(notice).to_contain_text("30")
     with shop([], tmp_path) as (page, _):
-        assert page.evaluate("fetch('/api/v1/widget/config').then(r => r.json())") == {
-            "visitor_text_days": None
-        }
+        config = page.evaluate("fetch('/api/v1/widget/config').then(r => r.json())")
+        assert config["visitor_text_days"] is None
         playwright.expect(page.locator("agent-widget .notice")).to_be_hidden()
 
 
