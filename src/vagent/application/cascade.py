@@ -2,7 +2,7 @@
 
 browser audio -> STT stream -> finished utterance -> TurnService.handle (the typed turn's
 own path: context, model, ToolRunner, services, page commands, storage) -> reply text ->
-spoken form -> TTS -> browser audio
+spoken form (application/spoken.py) -> TTS -> browser audio
 
 It speaks the browser protocol of VoiceSession (ready, heard, said, state, ui, interrupted,
 turn_done, closed), so the same widget and socket serve both lanes. It owns no business
@@ -33,6 +33,7 @@ import structlog
 from vagent.application.interruption import BargeInGate
 from vagent.application.ports import ModelError
 from vagent.application.speech import Final, SttConfig, STTPort, SttStream, TTSPort, TtsVoice
+from vagent.application.spoken import spoken_form
 from vagent.application.turn_service import SessionBusy, TurnService
 from vagent.application.voice import PLAYBACK_TAIL_S, EndReason, VoiceClient
 from vagent.domain.turns import MAX_MESSAGE_CHARS, TurnRequest
@@ -61,7 +62,7 @@ class CascadeSession:
         setup: CascadeSetup,
         client: VoiceClient,
         record: Callable[[Any], None],
-        speak_as: Callable[[str], str] = lambda text: text,
+        speak_as: Callable[[str], str] = spoken_form,
     ) -> None:
         self._stt = stt
         self._tts = tts
