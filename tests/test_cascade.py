@@ -93,7 +93,9 @@ async def test_an_utterance_is_answered_by_the_typed_turn_path_and_spoken() -> N
         ("user", "voice", "بكام بكسل 8 برو؟"),
         ("assistant", "voice", "[fake] بكام بكسل 8 برو؟"),
     ]
-    assert "Voice channel" in w.model.calls[0][0]  # answered under the voice rules
+    system = w.model.calls[0][0]
+    assert "read aloud" in system and "in digits" in system  # the cascade's voice rules
+    assert "aloud, with the currency" not in system  # not native voice's "say numbers"
     assert w.tts.spoken == ["[FAKE] بكام بكسل 8 برو؟"]  # the spoken form went to the TTS
     assert len(w.browser.sound) == 2
     assert w.browser.of("said")[0]["text"] == "[fake] بكام بكسل 8 برو؟"

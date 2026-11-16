@@ -252,8 +252,8 @@ class TurnService:
         (tool activity, page commands, reply text), ending with TurnDone.
 
         `spoken_by`: the voice connection that owns the session (`voice_active`) and heard
-        this message (the cascade lane). The turn is then answered under the voice
-        channel's rules and stored on channel "voice"; any other caller waits until that
+        this message (the cascade lane). The turn is then answered under the cascade's
+        voice rules and stored on channel "voice"; any other caller waits until that
         connection ends, as a typed turn does."""
         site = self._sites.get(request.site_id)
         if site is None:
@@ -329,7 +329,7 @@ class TurnService:
         tools = self._turn_tools(site, session, request)
         sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
         context = assemble(sections, self._context.budget)
-        voice_rules = self._voice_rules(site)
+        voice_rules = self._voice_rules(site, self._prompts.voice.text)
         return VoiceStart(
             site=site,
             session=session,
@@ -341,8 +341,7 @@ class TurnService:
             sections=[SectionRecord(**asdict(section)) for section in context.sections],
         )
 
-    def _voice_rules(self, site: Site) -> str:
-        rules = self._prompts.voice.text
+    def _voice_rules(self, site: Site, rules: str) -> str:
         if site.voice and site.voice.style:
             rules += f"\n- Speaking style for this site: {site.voice.style}"
         return rules
@@ -484,8 +483,8 @@ class TurnService:
         system = context.system
         prompt_version = self._prompts.core_for(site).version
         if spoken:
-            system = f"{system}\n\n{self._voice_rules(site)}"
-            prompt_version = f"{prompt_version}+{self._prompts.voice.version}"
+            system = f"{system}\n\n{self._voice_rules(site, self._prompts.cascade.text)}"
+            prompt_version = f"{prompt_version}+{self._prompts.cascade.version}"
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
