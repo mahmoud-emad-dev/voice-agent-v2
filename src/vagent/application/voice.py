@@ -302,11 +302,13 @@ class VoiceSession:
             return
         if self._gate is not None and self._agent_audible():
             # Held back: only a takeover reaches the provider (application/interruption.py).
+            # The provider still gets the same length of silence: its stream must never stop
+            # (a gap in the microphone stream left the next turn unanswered in P8).
             accepted = self._gate.push(pcm)
             self.stats["barge_ins_rejected"] = self._gate.rejected
-            if not accepted:
-                return
-            pcm = self._take_over()
+            # On a takeover the held speech follows the silence that stood in for it: the
+            # provider's timeline runs a little behind the visitor's, nothing is heard twice.
+            pcm = self._take_over() if accepted else bytes(len(pcm))
         with contextlib.suppress(ModelError):
             await self._conn.send_audio(pcm)
 

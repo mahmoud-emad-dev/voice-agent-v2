@@ -550,11 +550,12 @@ async def test_with_app_barge_in_a_backchannel_never_reaches_the_provider() -> N
     await w.browser.wait("state")
     await session.audio(speech(200))  # "mm" while the agent talks
     await session.audio(quiet(500))
-    assert conn.audio == [] and not w.browser.of("interrupted")
+    # The provider hears silence of the same length: its stream never stops.
+    assert conn.audio == [quiet(200), quiet(500)] and not w.browser.of("interrupted")
     conn.emit(OutputText("The Sony has thirty hours of battery."), TurnDone())
     await w.browser.wait("turn_done")
-    await session.audio(quiet(100))  # the agent is still audible: held back as well
-    assert conn.audio == []
+    await session.audio(speech(100))  # the agent is still audible: held back as well
+    assert conn.audio[-1] == quiet(100)
     await w.stop()
     [record] = [r for r in w.records if r.kind == "voice_session"]
     assert record.interruption == "app" and record.barge_ins_rejected == 1
@@ -570,7 +571,7 @@ async def test_with_app_barge_in_a_takeover_stops_the_agent_and_keeps_what_was_h
     await asyncio.sleep(0.4)  # about a tenth of the reply has played
     await session.audio(speech(500))  # "no wait, the cheaper one"
     await w.browser.wait("interrupted")
-    assert sum(map(len, conn.audio)) >= len(speech(400))  # the provider hears the takeover
+    assert conn.audio[-1][-len(speech(400)) :] == speech(500)[-len(speech(400)) :]
     sound = len(w.browser.sound)
     conn.emit(AudioOut(quiet(1000)), Interrupted(), InputText("the cheaper one"), TurnDone())
     await w.browser.wait("turn_done")
