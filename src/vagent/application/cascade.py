@@ -1,0 +1,269 @@
+"""CascadeSession: the cascade voice lane over the same channel as native voice.
+
+browser audio -> STT stream -> finished utterance -> TurnService.handle (the typed turn's
+own path: context, model, ToolRunner, services, page commands, storage) -> reply text ->
+spoken form -> TTS -> browser audio
+
+It speaks the browser protocol of VoiceSession (ready, heard, said, state, ui, interrupted,
+turn_done, closed), so the same widget and socket serve both lanes. It owns no business
+behaviour: a spoken turn is a typed turn whose message came from STT and whose reply is
+spoken. It owns the session like native voice does (`voice_active`): typed turns wait while
+it is open, and its own turns pass `spoken_by` so they are stored on channel "voice".
+
+Turn-taking. The STT provider's endpointing decides when an utterance is finished. While
+the agent's audio plays, an utterance only starts a turn if the barge-in gate saw a takeover
+(application/interruption.py); otherwise it was a backchannel, echo or nearby talk and is
+dropped. A takeover stops the agent's audio at once. Utterances finished while a turn is
+still being answered are joined into the next turn. A reply cut short is stored whole, as a
+typed reply is: what was heard is in the turn record (heard_ms), and history alignment is
+open work for this lane.
+"""
+
+import asyncio
+import contextlib
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+import structlog
+
+from vagent.application.interruption import BargeInGate
+from vagent.application.ports import ModelError
+from vagent.application.speech import Final, SttConfig, STTPort, SttStream, TTSPort, TtsVoice
+from vagent.application.turn_service import SessionBusy, TurnService
+from vagent.application.voice import PLAYBACK_TAIL_S, EndReason, VoiceClient
+from vagent.domain.turns import MAX_MESSAGE_CHARS, TurnRequest
+from vagent.observability.measurement import CascadeTurnRecord
+
+logger = structlog.stdlib.get_logger("vagent.cascade")
+
+
+@dataclass(frozen=True)
+class CascadeSetup:
+    stt: SttConfig
+    voice: TtsVoice
+    barge_in_ms: int = 500
+    barge_in_dbfs: float = -40.0
+    max_session_s: int = 600
+
+
+class CascadeSession:
+    def __init__(
+        self,
+        *,
+        stt: STTPort,
+        tts: TTSPort,
+        service: TurnService,
+        request: TurnRequest,
+        setup: CascadeSetup,
+        client: VoiceClient,
+        record: Callable[[Any], None],
+        speak_as: Callable[[str], str] = lambda text: text,
+    ) -> None:
+        self._stt = stt
+        self._tts = tts
+        self._service = service
+        self._request = request
+        self._setup = setup
+        self._client = client
+        self._record = record
+        self._speak_as = speak_as  # display text -> what the TTS is given
+        self.connection_id = uuid.uuid4().hex[:16]
+        self.session_id: str | None = None
+        self._stream: SttStream | None = None
+        self._gate = BargeInGate(
+            rate=16000, min_speech_ms=setup.barge_in_ms, level_dbfs=setup.barge_in_dbfs
+        )
+        self._playing_until = 0.0
+        self._took_over = False
+        self._pending: list[tuple[str, float]] = []  # utterances not yet answered
+        self._answering: asyncio.Task[None] | None = None
+        self._speaking: asyncio.Task[None] | None = None
+        self._stopped = asyncio.Event()
+        self._notes: set[asyncio.Future[None]] = set()  # browser messages sent from sync code
+        self._end: EndReason = "visitor"
+        self.stats: dict[str, int] = {"turns": 0, "interruptions": 0, "dropped_utterances": 0}
+
+    async def run(self) -> EndReason:
+        start = await self._service.voice_start(self._request)
+        session_id = self.session_id = start.session.session_id
+        active = self._service.voice_active
+        active[session_id] = self.connection_id
+        waits: list[asyncio.Task[Any]] = []
+        try:
+            self._stream = await self._stt.open(self._setup.stt)
+            await self._client.message(
+                "ready",
+                session_id=session_id,
+                connection_id=self.connection_id,
+                input_rate=self._stream.rate,
+                output_rate=self._tts.rate,
+                max_session_s=self._setup.max_session_s,
+            )
+            reader = asyncio.create_task(self._read(self._stream))
+            waits = [reader, asyncio.create_task(self._stopped.wait())]
+            async with asyncio.timeout(self._setup.max_session_s):
+                await asyncio.wait(waits, return_when="FIRST_COMPLETED")
+            if reader.done() and (failure := reader.exception()) is not None:
+                raise failure
+        except TimeoutError:
+            self._end = "session_cap"
+        except ModelError as error:
+            logger.warning("cascade provider error", error_kind=error.kind)
+            self._end = "provider_error"
+        except Exception:
+            logger.exception("cascade connection failed")
+            self._end = "state_error"
+        finally:
+            for task in [*waits, self._answering, self._speaking]:
+                if task is not None and not task.done():
+                    task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await task
+            if self._stream is not None:
+                with contextlib.suppress(Exception):
+                    await self._stream.close()
+            if active.get(session_id) == self.connection_id:
+                del active[session_id]
+        await self._client.message("closed", reason=self._end)
+        return self._end
+
+    def stop(self, reason: EndReason = "visitor") -> None:
+        if not self._stopped.is_set():
+            self._end = reason
+        self._stopped.set()
+
+    async def audio(self, pcm: bytes) -> None:
+        """Visitor audio: always to the STT (it must hear a takeover from its start); while
+        the agent is audible, also measured for a takeover."""
+        if self._stream is None:
+            return
+        if self._audible() and self._gate.push(pcm):
+            self._take_over()
+        with contextlib.suppress(ModelError):
+            await self._stream.send_audio(pcm)
+
+    async def mic_paused(self) -> None:
+        if self._stream is not None:
+            with contextlib.suppress(ModelError):
+                await self._stream.end()
+
+    def _audible(self) -> bool:
+        return time.monotonic() < self._playing_until + PLAYBACK_TAIL_S
+
+    def _take_over(self) -> None:
+        self._took_over = True
+        self._playing_until = 0.0
+        self._gate.reset()
+        self.stats["interruptions"] += 1
+        if self._speaking is not None:
+            self._speaking.cancel()
+        self._notes.add(note := asyncio.ensure_future(self._client.message("interrupted")))
+        note.add_done_callback(self._notes.discard)
+
+    async def _read(self, stream: SttStream) -> None:
+        async for event in stream.events():
+            if not isinstance(event, Final) or not event.text.strip():
+                continue
+            if self._audible() and not self._took_over:
+                # Said over the agent and too short to take over: not a turn.
+                self.stats["dropped_utterances"] += 1
+                continue
+            self._took_over = False
+            self._pending.append((event.text.strip(), time.monotonic()))
+            if self._answering is None or self._answering.done():
+                self._answering = asyncio.create_task(self._answer())
+
+    async def _answer(self) -> None:
+        while self._pending:
+            words = " ".join(text for text, _ in self._pending)[:MAX_MESSAGE_CHARS]
+            heard_at = self._pending[-1][1]
+            self._pending.clear()
+            await self._turn(words, heard_at)
+
+    async def _turn(self, words: str, heard_at: float) -> None:
+        await self._client.message("heard", text=words)
+        request = self._request.model_copy(
+            update={"session_id": self.session_id, "message": words, "page": None}
+        )
+        timing: dict[str, float | None] = {"heard": heard_at}
+        try:
+            result = await self._service.handle(request, spoken_by=self.connection_id)
+        except (ModelError, SessionBusy) as error:
+            kind = error.kind if isinstance(error, ModelError) else "busy"
+            logger.warning("cascade turn failed", error_kind=kind)
+            await self._client.message("turn_done", turn_id=None, interrupted=False, failed=kind)
+            return
+        timing["reply"] = time.monotonic()
+        if result.ui:
+            commands = [c.model_dump(mode="json") for c in result.ui]
+            await self._client.message("ui", turn_id=result.turn_id, seq=0, commands=commands)
+        await self._client.message("said", text=result.reply)
+        self._gate.reset()
+        self._speaking = asyncio.create_task(self._speak(result.turn_id, result.reply, timing))
+        await asyncio.wait({self._speaking})  # a takeover cancels it, not this turn
+        interrupted = self._speaking.cancelled()
+        failure = None if interrupted else self._speaking.exception()
+        if failure is not None:
+            logger.warning("cascade speech failed", error_kind=getattr(failure, "kind", "error"))
+        self.stats["turns"] += 1
+        await self._client.message("turn_done", turn_id=result.turn_id, interrupted=interrupted)
+        self._record_turn(result.turn_id, words, result.reply, timing, interrupted)
+
+    async def _speak(self, turn_id: str, reply: str, timing: dict[str, float | None]) -> None:
+        bytes_per_s = 2 * self._tts.rate
+        first = True
+        played_from = time.monotonic()
+        sent = 0
+        try:
+            async for pcm in self._tts.speak(self._speak_as(reply), self._setup.voice):
+                now = time.monotonic()
+                if first:
+                    first = False
+                    timing["first_audio"] = played_from = now
+                    await self._client.message("state", state="speaking", turn_id=turn_id)
+                sent += len(pcm)
+                self._playing_until = max(now, self._playing_until) + len(pcm) / bytes_per_s
+                await self._client.audio(pcm)
+        finally:
+            heard_s = min(time.monotonic() - played_from, sent / bytes_per_s)
+            timing["heard_s"] = heard_s if sent else 0.0
+            timing["audio_s"] = sent / bytes_per_s
+
+    def _record_turn(
+        self,
+        turn_id: str,
+        words: str,
+        reply: str,
+        timing: dict[str, float | None],
+        interrupted: bool,
+    ) -> None:
+        def ms(a: str, b: str) -> float | None:
+            start, end = timing.get(a), timing.get(b)
+            return None if start is None or end is None else round((end - start) * 1000, 1)
+
+        self._record(
+            CascadeTurnRecord(
+                at=datetime.now(UTC),
+                turn_id=turn_id,
+                connection_id=self.connection_id,
+                session_id=self.session_id or "",
+                site_id=self._request.site_id,
+                stt_model=self._stt.model,
+                stt_language=self._setup.stt.language,
+                keyterms=len(self._setup.stt.keyterms),
+                tts_model=self._tts.model,
+                tts_voice=self._setup.voice.voice,
+                heard_chars=len(words),
+                said_chars=len(reply),
+                heard_to_reply_ms=ms("heard", "reply"),
+                reply_to_first_audio_ms=ms("reply", "first_audio"),
+                heard_to_first_audio_ms=ms("heard", "first_audio"),
+                audio_out_ms=round((timing.get("audio_s") or 0.0) * 1000, 1),
+                heard_ms=round((timing.get("heard_s") or 0.0) * 1000, 1),
+                interrupted=interrupted,
+            )
+        )

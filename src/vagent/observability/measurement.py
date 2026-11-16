@@ -284,6 +284,38 @@ class VoiceTurnRecord(BaseModel):
     ui_commands: list[UICommandRecord] = []
 
 
+class CascadeTurnRecord(BaseModel):
+    """One spoken turn of the cascade lane: its components and stage timings, no words.
+
+    The text turn inside it has its own TurnRecord (model, tools, tokens, cost). Timings are
+    the server's view: `heard` is when the STT finished the utterance, `reply` when the turn
+    had its answer, `first_audio` when the first speech was sent to the browser.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["cascade_turn"] = "cascade_turn"
+    at: datetime
+    turn_id: str
+    connection_id: str
+    session_id: str
+    site_id: str
+    stt_model: str
+    stt_language: str
+    keyterms: int
+    tts_model: str
+    tts_voice: str
+    heard_chars: int
+    said_chars: int
+    heard_to_reply_ms: float | None
+    reply_to_first_audio_ms: float | None
+    heard_to_first_audio_ms: float | None
+    audio_out_ms: float
+    heard_ms: float  # of the reply's audio, played before the end or a takeover
+    interrupted: bool
+
+
 class VoiceSessionRecord(BaseModel):
     """One voice connection from the browser, from open to close."""
 

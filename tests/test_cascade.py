@@ -1,0 +1,163 @@
+"""Cascade voice: STT -> the typed turn's own TurnService path -> TTS, over fake speech
+providers. These tests prove what the application does (one business path, storage on the
+voice channel, session ownership, turn-taking, failures), not the providers."""
+
+import asyncio
+from typing import Any
+
+import numpy as np
+import pytest
+
+from tests.fake_speech import FakeStt, FakeTts
+from tests.test_voice import Browser
+from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.application.cascade import CascadeSession, CascadeSetup
+from vagent.application.ports import ModelError
+from vagent.application.speech import SttConfig, TtsVoice
+from vagent.application.turn_service import SessionBusy
+from vagent.bootstrap import build_turn_service, load_sites
+from vagent.config import Settings
+from vagent.domain.sessions import Scope
+from vagent.domain.turns import TurnRequest
+
+pytestmark = pytest.mark.anyio
+
+SITES = load_sites()
+SITE = "demo-electronics"
+SETUP = CascadeSetup(
+    stt=SttConfig(language="ar-EG", keyterms=("Sony",)),
+    voice=TtsVoice(voice="test", language="ar-EG"),
+    barge_in_ms=300,
+)
+
+
+def speech(ms: int) -> bytes:
+    t = np.arange(16 * ms) / 16000
+    return (np.sin(2 * np.pi * 220 * t) * 8000).astype("<i2").tobytes()
+
+
+class World:
+    def __init__(self, tts: FakeTts | None = None, stt: FakeStt | None = None) -> None:
+        self.store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
+        self.records: list[Any] = []
+        self.model = FakeTextModel()
+        self.service = build_turn_service(
+            Settings(_env_file=None, model={"tools": True}),
+            self.model,
+            sessions=self.store,
+            record=self.records.append,
+            sites=SITES,
+        )
+        self.stt = stt or FakeStt()
+        self.tts = tts or FakeTts()
+        self.browser = Browser()
+
+    async def start(self) -> Any:
+        self.session = CascadeSession(
+            stt=self.stt,
+            tts=self.tts,
+            service=self.service,
+            request=TurnRequest(site_id=SITE, message="voice"),
+            setup=SETUP,
+            client=self.browser,
+            record=self.records.append,
+            speak_as=lambda text: text.upper(),
+        )
+        self.task = asyncio.create_task(self.session.run())
+        stream = await self.stt.stream()
+        await self.browser.wait("ready")
+        return stream
+
+    async def stop(self) -> str:
+        self.session.stop()
+        return await asyncio.wait_for(self.task, 5)
+
+    async def stored(self) -> list[tuple[str, str, str]]:
+        scope = Scope(tenant_id=SITES[SITE].tenant_id, site_id=SITE)
+        session = await self.store.get(scope, self.session.session_id or "")
+        assert session is not None
+        return [(m.role, m.channel, m.content) for m in session.messages]
+
+
+async def test_an_utterance_is_answered_by_the_typed_turn_path_and_spoken() -> None:
+    w = World()
+    stream = await w.start()
+    stream.say("بكام بكسل 8 برو؟")
+    done = await w.browser.wait("turn_done")
+    await w.stop()
+
+    assert not done["interrupted"]
+    # The fake text model echoes the message: the reply came from TurnService.handle.
+    assert await w.stored() == [
+        ("user", "voice", "بكام بكسل 8 برو؟"),
+        ("assistant", "voice", "[fake] بكام بكسل 8 برو؟"),
+    ]
+    assert "Voice channel" in w.model.calls[0][0]  # answered under the voice rules
+    assert w.tts.spoken == ["[FAKE] بكام بكسل 8 برو؟"]  # the spoken form went to the TTS
+    assert len(w.browser.sound) == 2
+    assert w.browser.of("said")[0]["text"] == "[fake] بكام بكسل 8 برو؟"
+    [turn] = [r for r in w.records if r.kind == "turn"]
+    [spoken] = [r for r in w.records if r.kind == "cascade_turn"]
+    assert spoken.turn_id == turn.turn_id and spoken.stt_language == "ar-EG"
+    assert spoken.keyterms == 1 and spoken.heard_to_first_audio_ms is not None
+
+
+async def test_typed_turns_wait_while_cascade_voice_owns_the_session() -> None:
+    w = World()
+    await w.start()
+    typed = TurnRequest(site_id=SITE, session_id=w.session.session_id, message="hi")
+    with pytest.raises(SessionBusy):
+        await w.service.handle(typed)
+    await w.stop()
+    assert w.session.session_id not in w.service.voice_active
+    assert (await w.service.handle(typed)).reply == "[fake] hi"
+
+
+async def test_an_utterance_over_the_agent_without_a_takeover_is_not_a_turn() -> None:
+    w = World(tts=FakeTts(chunks=10, gap_s=0.05))
+    stream = await w.start()
+    stream.say("first question")
+    await w.browser.wait("state")
+    await w.session.audio(speech(100))  # "mm": too short to take over
+    stream.say("mm")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert [m[2] for m in await w.stored() if m[0] == "user"] == ["first question"]
+    assert w.session.stats["dropped_utterances"] == 1
+
+
+async def test_a_takeover_stops_the_agent_and_its_words_start_the_next_turn() -> None:
+    w = World(tts=FakeTts(chunks=40, gap_s=0.05))
+    stream = await w.start()
+    stream.say("tell me about the Sony")
+    await w.browser.wait("state")
+    await w.session.audio(speech(400))
+    await w.browser.wait("interrupted")
+    first = await w.browser.wait("turn_done")
+    assert first["interrupted"] and len(w.browser.sound) < 40
+    stream.say("the cheaper one")
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    assert [m[2] for m in await w.stored() if m[0] == "user"] == [
+        "tell me about the Sony",
+        "the cheaper one",
+    ]
+    cut = next(r for r in w.records if r.kind == "cascade_turn")
+    assert cut.interrupted and cut.heard_ms < cut.audio_out_ms + 1
+
+
+async def test_an_stt_provider_that_refuses_ends_voice_with_a_clear_reason() -> None:
+    w = World(stt=FakeStt(refuse=ModelError("rejected", "bad key")))
+    session = CascadeSession(
+        stt=w.stt,
+        tts=w.tts,
+        service=w.service,
+        request=TurnRequest(site_id=SITE, message="voice"),
+        setup=SETUP,
+        client=w.browser,
+        record=w.records.append,
+    )
+    assert await session.run() == "provider_error"
+    assert w.browser.of("closed") == [{"type": "closed", "reason": "provider_error"}]
+    assert session.session_id not in w.service.voice_active

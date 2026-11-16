@@ -65,7 +65,7 @@ from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
+from vagent.domain.sessions import Channel, Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
@@ -246,9 +246,15 @@ class TurnService:
         page: PageContext | None = None,
         *,
         emit: Callable[[TurnEvent], object] | None = None,
+        spoken_by: str | None = None,
     ) -> TurnResult:
         """Run one turn. `emit`, if given, receives the turn's events as they happen
-        (tool activity, page commands, reply text), ending with TurnDone."""
+        (tool activity, page commands, reply text), ending with TurnDone.
+
+        `spoken_by`: the voice connection that owns the session (`voice_active`) and heard
+        this message (the cascade lane). The turn is then answered under the voice
+        channel's rules and stored on channel "voice"; any other caller waits until that
+        connection ends, as a typed turn does."""
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
@@ -258,7 +264,8 @@ class TurnService:
             key = session.key
         else:
             key = SessionKey(scope=scope, session_id=request.session_id)
-            if request.session_id in self.voice_active:
+            owner = self.voice_active.get(request.session_id)
+            if owner is not None and owner != spoken_by:
                 raise SessionBusy(request.session_id)
         # One turn at a time per session, across processes: two turns would interleave their
         # appends. The lease is claimed before the session is read, so the turn starts from
@@ -279,7 +286,9 @@ class TurnService:
                 send = emit or _ignore
                 send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
                 try:
-                    result = await self._run(turn_id, site, session, lease, request, page, send)
+                    result = await self._run(
+                        turn_id, site, session, lease, request, page, send, spoken_by is not None
+                    )
                 except LeaseLost as lost:
                     # This turn outlived its lease and another took the session: nothing of
                     # it was stored; the visitor may send again.
@@ -320,9 +329,7 @@ class TurnService:
         tools = self._turn_tools(site, session, request)
         sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
         context = assemble(sections, self._context.budget)
-        voice_rules = self._prompts.voice.text
-        if site.voice and site.voice.style:
-            voice_rules += f"\n- Speaking style for this site: {site.voice.style}"
+        voice_rules = self._voice_rules(site)
         return VoiceStart(
             site=site,
             session=session,
@@ -333,6 +340,12 @@ class TurnService:
             estimated_tokens=context.estimated_tokens,
             sections=[SectionRecord(**asdict(section)) for section in context.sections],
         )
+
+    def _voice_rules(self, site: Site) -> str:
+        rules = self._prompts.voice.text
+        if site.voice and site.voice.style:
+            rules += f"\n- Speaking style for this site: {site.voice.style}"
+        return rules
 
     async def voice_tools(
         self, start: VoiceStart, message: str, shop_cart: str | None
@@ -451,6 +464,7 @@ class TurnService:
         request: TurnRequest,
         page: PageContext | None,
         emit: Callable[[TurnEvent], object],
+        spoken: bool = False,
     ) -> TurnResult:
         started = time.perf_counter()
         stored_messages = len(session.messages)
@@ -467,6 +481,11 @@ class TurnService:
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
         sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
         context = assemble(sections, self._context.budget)
+        system = context.system
+        prompt_version = self._prompts.core_for(site).version
+        if spoken:
+            system = f"{system}\n\n{self._voice_rules(site)}"
+            prompt_version = f"{prompt_version}+{self._prompts.voice.version}"
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
@@ -474,7 +493,7 @@ class TurnService:
             session_id=session.session_id,
             session_new=request.session_id is None,
             site_id=site.site_id,
-            prompt_version=self._prompts.core_for(site).version,
+            prompt_version=prompt_version,
             prompt_sha=self._prompts.prompt_sha(self._overlay, self._prompts.core_for(site)),
             overlay_version=self._overlay.version if self._overlay else None,
             context_policy=self._context.id,
@@ -508,7 +527,7 @@ class TurnService:
         model_started = time.perf_counter()
         try:
             response = await self._model.generate(
-                context.system, context.messages, tools=tools, on_text=on_text
+                system, context.messages, tools=tools, on_text=on_text
             )
         except (ModelError, ToolLoopLimit) as error:
             # Failed calls are measured too: the error rate is a metric, not noise. The
@@ -529,11 +548,12 @@ class TurnService:
             raise
 
         now = datetime.now(UTC)
+        channel: Channel = "voice" if spoken else "text"
         await self._sessions.append(
             session.key,
             [
-                SessionMessage(role="user", content=request.message, at=now),
-                SessionMessage(role="assistant", content=response.text, at=now),
+                SessionMessage(role="user", content=request.message, channel=channel, at=now),
+                SessionMessage(role="assistant", content=response.text, channel=channel, at=now),
             ],
             lease=lease,
         )
