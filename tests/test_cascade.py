@@ -163,3 +163,22 @@ async def test_an_stt_provider_that_refuses_ends_voice_with_a_clear_reason() -> 
     assert await session.run() == "provider_error"
     assert w.browser.of("closed") == [{"type": "closed", "reason": "provider_error"}]
     assert session.session_id not in w.service.voice_active
+
+
+async def test_an_utterance_that_began_over_the_agent_is_judged_by_its_start() -> None:
+    """Echo of the reply's last words: its final arrives after the agent stopped."""
+    w = World(tts=FakeTts(chunks=3, gap_s=0.05))
+    stream = await w.start()
+    await w.session.audio(speech(20))  # the stream has begun
+    stream.say("first question")
+    await w.browser.wait("state")
+    began = stream.sent_s
+    await w.session.audio(speech(100))  # echo, too short to take over
+    await w.browser.wait("turn_done")
+    await asyncio.sleep(0.5)  # the agent has stopped; then the finals arrive
+    stream.say("وأحسن سعر", start_s=began)
+    await w.session.audio(speech(20))
+    stream.say("and the Bose?", start_s=stream.sent_s)
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    assert [m[2] for m in await w.stored() if m[0] == "user"] == ["first question", "and the Bose?"]

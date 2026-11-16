@@ -10,13 +10,15 @@ behaviour: a spoken turn is a typed turn whose message came from STT and whose r
 spoken. It owns the session like native voice does (`voice_active`): typed turns wait while
 it is open, and its own turns pass `spoken_by` so they are stored on channel "voice".
 
-Turn-taking. The STT provider's endpointing decides when an utterance is finished. While
-the agent's audio plays, an utterance only starts a turn if the barge-in gate saw a takeover
-(application/interruption.py); otherwise it was a backchannel, echo or nearby talk and is
-dropped. A takeover stops the agent's audio at once. Utterances finished while a turn is
-still being answered are joined into the next turn. A reply cut short is stored whole, as a
-typed reply is: what was heard is in the turn record (heard_ms), and history alignment is
-open work for this lane.
+Turn-taking. The STT provider's endpointing decides when an utterance is finished. An
+utterance that began while the agent's audio played only starts a turn if the barge-in gate
+saw a takeover (application/interruption.py); otherwise it was a backchannel, echo or nearby
+talk and is dropped. "Began" is judged by the utterance's own place in the audio stream
+when the STT gives it (its final arrives only after the end silence, often after the
+agent stopped), else by the final's arrival. A takeover stops the agent's audio at once.
+Utterances finished while a turn is still being answered are joined into the next turn.
+A reply cut short is stored whole, as a typed reply is: what was heard is in the turn
+record (heard_ms), and history alignment is open work for this lane.
 """
 
 import asyncio
@@ -79,6 +81,8 @@ class CascadeSession:
             rate=16000, min_speech_ms=setup.barge_in_ms, level_dbfs=setup.barge_in_dbfs
         )
         self._playing_until = 0.0
+        self._sent_s = 0.0  # seconds of audio sent to the STT stream
+        self._audible_spans: list[list[float]] = []  # [from, to] in stream seconds
         self._took_over = False
         self._pending: list[tuple[str, float]] = []  # utterances not yet answered
         self._answering: asyncio.Task[None] | None = None
@@ -142,8 +146,17 @@ class CascadeSession:
         the agent is audible, also measured for a takeover."""
         if self._stream is None:
             return
-        if self._audible() and self._gate.push(pcm):
-            self._take_over()
+        seconds = len(pcm) / (2 * self._stream.rate)
+        if self._audible():
+            spans = self._audible_spans
+            if spans and spans[-1][1] >= self._sent_s - 0.001:
+                spans[-1][1] = self._sent_s + seconds
+            else:
+                spans.append([self._sent_s, self._sent_s + seconds])
+                del spans[:-20]
+            if self._gate.push(pcm):
+                self._take_over()
+        self._sent_s += seconds
         with contextlib.suppress(ModelError):
             await self._stream.send_audio(pcm)
 
@@ -154,6 +167,12 @@ class CascadeSession:
 
     def _audible(self) -> bool:
         return time.monotonic() < self._playing_until + PLAYBACK_TAIL_S
+
+    def _talked_over(self, utterance: Final) -> bool:
+        """Whether the utterance began while the agent was audible."""
+        if utterance.start_s is None:
+            return self._audible()
+        return any(a <= utterance.start_s < b for a, b in self._audible_spans)
 
     def _take_over(self) -> None:
         self._took_over = True
@@ -169,7 +188,7 @@ class CascadeSession:
         async for event in stream.events():
             if not isinstance(event, Final) or not event.text.strip():
                 continue
-            if self._audible() and not self._took_over:
+            if self._talked_over(event) and not self._took_over:
                 # Said over the agent and too short to take over: not a turn.
                 self.stats["dropped_utterances"] += 1
                 continue

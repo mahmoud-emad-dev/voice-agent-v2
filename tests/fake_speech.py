@@ -21,8 +21,12 @@ class FakeSttStream:
         self.ends = 0
         self._events: asyncio.Queue[SttEvent | None] = asyncio.Queue()
 
-    def say(self, text: str) -> None:
-        self._events.put_nowait(Final(text))
+    def say(self, text: str, start_s: float | None = None) -> None:
+        self._events.put_nowait(Final(text, start_s=start_s))
+
+    @property
+    def sent_s(self) -> float:
+        return sum(map(len, self.audio)) / (2 * self.rate)
 
     async def send_audio(self, pcm: bytes) -> None:
         self.audio.append(pcm)

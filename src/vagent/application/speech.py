@@ -31,7 +31,9 @@ class Final:
     """A finished utterance: the provider decided the visitor stopped speaking."""
 
     text: str
-    # Seconds of the stream's audio the utterance ends at, when the provider says.
+    # Where the utterance lies in the stream's audio (seconds from the stream's first
+    # audio), when the provider says: it arrives only after the provider's end silence.
+    start_s: float | None = None
     end_s: float | None = None
     confidence: float | None = None
 
