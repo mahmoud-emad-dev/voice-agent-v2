@@ -304,11 +304,12 @@ class CascadeTurnRecord(BaseModel):
     stt_model: str
     stt_language: str
     keyterms: int
+    keyterms_version: str | None = None  # speech.keyterms_version of the list sent
     # The STT gave the utterance's start time: talk over the agent was judged by it, not
     # by when the utterance arrived.
     stt_start_times: bool = False
     tts_model: str
-    tts_voice: str
+    tts_voice: str | None  # None: the provider's own voice for the language
     heard_chars: int
     said_chars: int
     heard_to_reply_ms: float | None

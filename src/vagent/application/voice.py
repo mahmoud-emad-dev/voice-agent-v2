@@ -111,6 +111,22 @@ AUDIO_PACE = 1.5  # refill, in seconds of audio per second
 PLAYBACK_TAIL_S = 0.3
 
 
+class AudioBudget:
+    """The microphone's token bucket (AUDIO_BURST_S, AUDIO_PACE), shared by both lanes."""
+
+    def __init__(self) -> None:
+        self._bytes = AUDIO_BURST_S * 32000
+        self._at = time.monotonic()
+
+    def spend(self, size: int, bytes_per_s: int) -> bool:
+        """Take `size` bytes of audio; False once audio came faster than speech allows."""
+        now = time.monotonic()
+        refill = (now - self._at) * AUDIO_PACE * bytes_per_s
+        self._bytes = min(AUDIO_BURST_S * bytes_per_s, self._bytes + refill) - size
+        self._at = now
+        return self._bytes >= 0
+
+
 @dataclass(frozen=True)
 class VoicePricing:
     """List prices per million tokens, by modality (the provider reports both)."""
@@ -204,8 +220,7 @@ class VoiceSession:
         self._stopped = asyncio.Event()
         self._end: EndReason = "visitor"
         self._store: asyncio.Queue[_Turn | None] = asyncio.Queue()
-        self._audio_budget = AUDIO_BURST_S * 32000  # bytes; refilled in audio()
-        self._audio_at = time.monotonic()
+        self._audio_budget = AudioBudget()
         self._opened = time.monotonic()
         self._go_away_pending = False  # the provider will close soon: reconnect between turns
         self._turn_finished_since_open = False
@@ -290,14 +305,8 @@ class VoiceSession:
         """Visitor audio from the browser, at the connection's input rate. Dropped while
         no provider connection is open (the browser shows "reconnecting")."""
         self.stats["audio_in_bytes"] += len(pcm)
-        now = time.monotonic()
         rate = 2 * (self._conn.input_rate if self._conn else 16000)  # bytes per second
-        self._audio_budget = min(
-            AUDIO_BURST_S * rate, self._audio_budget + (now - self._audio_at) * AUDIO_PACE * rate
-        )
-        self._audio_at = now
-        self._audio_budget -= len(pcm)
-        if self._audio_budget < 0:
+        if not self._audio_budget.spend(len(pcm), rate):
             logger.warning("voice audio faster than speech: closing", connection=self.connection_id)
             self.stop("audio_flood")
             return

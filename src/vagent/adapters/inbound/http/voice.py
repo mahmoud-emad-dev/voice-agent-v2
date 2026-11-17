@@ -10,6 +10,10 @@ the token that asked for it; it travels inside the socket, never in the URL. A s
 lists its storefront origins also gets the socket's Origin checked (browsers send it and
 scripts cannot change it), as its bootstrap does.
 
+Lanes. The site's voice profile names a lane ("native" or "cascade") and may name a
+fallback; each session starts on the first of them whose providers this deployment has
+configured (`voice_lane`), and stays on it. Both lanes speak the same browser protocol.
+
 Frames after start. Browser -> server: binary = microphone audio (16-bit mono PCM at the
 `input_rate` the server announced); JSON `{"type": "mic_pause"}`, `{"type": "stop"}`,
 `{"type": "shop_cart", "token": ...}`, `{"type": "metric", ...}` (the browser's own timings).
@@ -24,7 +28,7 @@ import secrets
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
@@ -32,12 +36,14 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from vagent.adapters.inbound.http.limits import limit_turn
 from vagent.adapters.inbound.http.visitor import VisitorScope
+from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.ports import StateUnavailable, UnknownSession, UnknownVisitor
+from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import SessionBusy, UnknownSite
 from vagent.application.voice import VoiceClient, VoiceSession
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope
-from vagent.domain.sites import Site
+from vagent.domain.sites import Site, VoiceProfile
 from vagent.domain.turns import TurnRequest
 from vagent.observability.measurement import VoiceClientMetric
 
@@ -47,6 +53,22 @@ router = APIRouter(prefix="/api/v1/voice", tags=["voice"])
 
 _SESSION_ID = r"^[A-Za-z0-9_-]{16,64}$"
 _MAX_AUDIO_FRAME = 32000  # one second of 16 kHz audio; the widget sends 100 ms frames
+
+Lane = Literal["native", "cascade"]
+Session = VoiceSession | CascadeSession
+
+
+def voice_lane(profile: VoiceProfile | None, state: Any) -> Lane | None:
+    """The lane a new session of this site starts on: its own lane if this deployment can
+    run it, else its fallback lane if it can; None when voice cannot start at all."""
+    if profile is None:
+        return None
+    for lane in (profile.lane, profile.fallback_lane):
+        if lane == "native" and state.voice_port is not None:
+            return "native"
+        if lane == "cascade" and state.stt_port is not None and state.tts_port is not None:
+            return "cascade"
+    return None
 
 
 @dataclass(frozen=True)
@@ -101,7 +123,7 @@ async def ticket(body: TicketBody, scope: VisitorScope, request: Request) -> Tic
     site: Site = state.sites[scope.site_id]
     if site.voice is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "voice_unavailable"})
-    if state.voice_port is None:
+    if voice_lane(site.voice, state) is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "voice_off"})
     limit_turn(request, scope.site_id)  # a voice connection counts as a turn for the limits
     tickets: VoiceTickets = state.voice_tickets
@@ -154,32 +176,24 @@ async def voice_socket(socket: WebSocket) -> None:
         return
     found = state.voice_tickets.redeem(start.ticket)
     site: Site | None = state.sites.get(found.scope.site_id) if found else None
-    if found is None or site is None or site.voice is None or state.voice_port is None:
+    lane = voice_lane(site.voice, state) if site else None
+    if found is None or site is None or site.voice is None or lane is None:
         await _refuse(socket, client, "invalid_ticket")
         return
     origin = socket.headers.get("origin")
     if site.allowed_origins and origin not in site.allowed_origins:
         await _refuse(socket, client, "origin_not_allowed")
         return
-    sessions: dict[str, VoiceSession] = state.voice_sessions
-    settings = state.settings.voice
-    voice = VoiceSession(
-        port=state.voice_port,
-        service=state.turn_service,
-        request=TurnRequest(
-            site_id=site.site_id,
-            visitor_id=found.scope.visitor_id,
-            session_id=found.session_id,
-            message="voice",
-            page=start.page,
-            shop_cart=start.shop_cart,
-        ),
-        profile=site.voice,
-        client=client,
-        record=state.voice_recorder,
-        pricing=state.voice_pricing,
-        max_reconnects=settings.max_reconnects,
+    sessions: dict[str, Session] = state.voice_sessions
+    request = TurnRequest(
+        site_id=site.site_id,
+        visitor_id=found.scope.visitor_id,
+        session_id=found.session_id,
+        message="voice",
+        page=start.page,
+        shop_cart=start.shop_cart,
     )
+    voice = _session(lane, site.voice, request, client, state)
     try:
         await voice.begin()
     except UnknownSession, UnknownSite, UnknownVisitor:
@@ -213,9 +227,43 @@ async def voice_socket(socket: WebSocket) -> None:
             await socket.close()
 
 
-async def _pump(
-    socket: WebSocket, voice: VoiceSession, runner: asyncio.Task[Any], state: Any
-) -> None:
+def _session(
+    lane: Lane, profile: VoiceProfile, request: TurnRequest, client: VoiceClient, state: Any
+) -> Session:
+    if lane == "native":
+        return VoiceSession(
+            port=state.voice_port,
+            service=state.turn_service,
+            request=request,
+            profile=profile,
+            client=client,
+            record=state.voice_recorder,
+            pricing=state.voice_pricing,
+            max_reconnects=state.settings.voice.max_reconnects,
+        )
+    language = profile.language_code or "multi"
+    # The site's catalog as it is now (a synchronized shop's swaps in at each sync).
+    catalog = state.catalogs.get(request.site_id)
+    keyterms = catalog_keyterms(catalog.catalog) if catalog else ()
+    return CascadeSession(
+        stt=state.stt_port,
+        tts=state.tts_port,
+        service=state.turn_service,
+        request=request,
+        setup=CascadeSetup(
+            stt=SttConfig(language=profile.stt_language or language, keyterms=keyterms),
+            voice=TtsVoice(voice=profile.tts_voice, language=language),
+            barge_in_ms=profile.barge_in_ms,
+            barge_in_dbfs=profile.barge_in_dbfs,
+            pause_on_speech=profile.pause_on_speech,
+            max_session_s=profile.max_session_s,
+        ),
+        client=client,
+        record=state.voice_recorder,
+    )
+
+
+async def _pump(socket: WebSocket, voice: Session, runner: asyncio.Task[Any], state: Any) -> None:
     """Browser frames to the session until either side ends."""
     while not runner.done():
         receive = asyncio.create_task(socket.receive())
@@ -245,7 +293,7 @@ async def _pump(
             _metric(voice, message, state)
 
 
-def _metric(voice: VoiceSession, message: dict[str, Any], state: Any) -> None:
+def _metric(voice: Session, message: dict[str, Any], state: Any) -> None:
     """The browser's own timings for a turn (what the visitor heard), as reported."""
     try:
         metric = VoiceClientMetric.model_validate(

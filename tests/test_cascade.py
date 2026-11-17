@@ -208,3 +208,16 @@ async def test_a_reply_that_never_finished_playing_is_stored_as_far_as_heard(end
     stored = await w.stored()
     assert stored[0][0] == "user" and len(stored) == 2
     assert stored[1][2].endswith(" …") and len(stored[1][2]) < len(reply)
+
+
+async def test_audio_faster_than_speech_closes_the_cascade_too() -> None:
+    w = World()
+    stream = await w.start()
+    second = b"\x00\x00" * 16000
+    for _ in range(4):  # a burst a stalled network could release: accepted
+        await w.session.audio(second)
+    assert not w.task.done()
+    for _ in range(3):  # far more than anyone can say
+        await w.session.audio(second)
+    assert await asyncio.wait_for(w.task, 5) == "audio_flood"
+    assert stream.sent_s < 7

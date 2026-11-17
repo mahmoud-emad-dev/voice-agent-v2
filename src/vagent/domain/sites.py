@@ -71,6 +71,20 @@ class VoiceProfile(BaseModel):
     # App mode: pause the agent's audio as soon as speech starts, resume it if the speech
     # is rejected; so the agent falls silent at once while the takeover is still undecided.
     pause_on_speech: bool = True
+    # Which voice lane serves the site, and the one used instead when this deployment cannot
+    # start it (its provider is not configured). "native": one realtime speech model
+    # (`model`, `voice`). "cascade": speech-to-text -> the typed turn -> text-to-speech,
+    # with the provider's own endpointing and the same app-owned barge-in settings above.
+    # Chosen per session at its start, never switched inside a session (D-084).
+    lane: Literal["native", "cascade"] = "native"
+    fallback_lane: Literal["native", "cascade"] | None = None
+    # Cascade only. What the speech-to-text listens for (BCP-47, or "multi" for its language
+    # detection); default: `language_code`, else "multi". The text-to-speech voice (provider
+    # voice id); default: the provider's own voice for the language.
+    stt_language: str | None = Field(
+        default=None, pattern=r"^([a-z]{2,3}(-[A-Za-z0-9]{2,4})?|multi)$"
+    )
+    tts_voice: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{2,64}$")
 
 
 class Site(BaseModel):

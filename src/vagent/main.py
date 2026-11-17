@@ -139,6 +139,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             preferences = PostgresPreferenceStore(engine)
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
+        app.state.catalogs = catalogs  # each site's current catalog service
         loaded.append("catalogs")
         retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
         refresher: asyncio.Task[None] | None = None
@@ -229,6 +230,10 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
     app.state.voice_port = None
+    # The cascade lane's speech providers; None: that lane cannot start here.
+    app.state.stt_port = None
+    app.state.catalogs = {}
+    app.state.tts_port = None
     app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
     app.state.voice_sessions = {}

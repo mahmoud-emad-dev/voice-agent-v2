@@ -35,10 +35,18 @@ import structlog
 
 from vagent.application.interruption import BargeInGate, heard_part
 from vagent.application.ports import ModelError
-from vagent.application.speech import Final, SttConfig, STTPort, SttStream, TTSPort, TtsVoice
+from vagent.application.speech import (
+    Final,
+    SttConfig,
+    STTPort,
+    SttStream,
+    TTSPort,
+    TtsVoice,
+    keyterms_version,
+)
 from vagent.application.spoken import spoken_form
-from vagent.application.turn_service import SessionBusy, TurnService
-from vagent.application.voice import PLAYBACK_TAIL_S, EndReason, VoiceClient
+from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart
+from vagent.application.voice import PLAYBACK_TAIL_S, AudioBudget, EndReason, VoiceClient
 from vagent.domain.sessions import SessionKey, SessionMessage
 from vagent.domain.turns import MAX_MESSAGE_CHARS, TurnRequest
 from vagent.observability.measurement import CascadeTurnRecord
@@ -81,12 +89,15 @@ class CascadeSession:
         self._record = record
         self._speak_as = speak_as  # display text -> what the TTS is given
         self.connection_id = uuid.uuid4().hex[:16]
+        self.shop_cart = request.shop_cart  # the storefront's cart token, as the browser updates it
         self.session_id: str | None = None
+        self._start: VoiceStart | None = None
         self._key: SessionKey | None = None
         self._stream: SttStream | None = None
         self._gate = BargeInGate(
             rate=16000, min_speech_ms=setup.barge_in_ms, level_dbfs=setup.barge_in_dbfs
         )
+        self._budget = AudioBudget()
         self._playing_until = 0.0
         self._paused_at: float | None = None  # the agent is paused while speech is undecided
         self._paused_s = 0.0  # paused time of the reply being spoken
@@ -102,8 +113,14 @@ class CascadeSession:
         self._end: EndReason = "visitor"
         self.stats: dict[str, int] = {"turns": 0, "interruptions": 0, "dropped_utterances": 0}
 
+    async def begin(self) -> VoiceStart:
+        """Resolve the session (TurnService.voice_start); raises like it. Optional: `run`
+        begins by itself when it was not called."""
+        self._start = await self._service.voice_start(self._request)
+        return self._start
+
     async def run(self) -> EndReason:
-        start = await self._service.voice_start(self._request)
+        start = self._start or await self.begin()
         session_id = self.session_id = start.session.session_id
         self._key = start.session.key
         active = self._service.voice_active
@@ -156,6 +173,10 @@ class CascadeSession:
         """Visitor audio: always to the STT (it must hear a takeover from its start); while
         the agent is audible, also measured for a takeover."""
         if self._stream is None:
+            return
+        if not self._budget.spend(len(pcm), 2 * self._stream.rate):
+            logger.warning("cascade audio flood: closing", connection=self.connection_id)
+            self.stop("audio_flood")
             return
         seconds = len(pcm) / (2 * self._stream.rate)
         if self._audible():
@@ -249,7 +270,12 @@ class CascadeSession:
     async def _turn(self, words: str, heard_at: float) -> None:
         await self._client.message("heard", text=words)
         request = self._request.model_copy(
-            update={"session_id": self.session_id, "message": words, "page": None}
+            update={
+                "session_id": self.session_id,
+                "message": words,
+                "page": None,
+                "shop_cart": self.shop_cart,
+            }
         )
         timing: dict[str, float | None] = {"heard": heard_at}
         try:
@@ -348,6 +374,7 @@ class CascadeSession:
                 stt_model=self._stt.model,
                 stt_language=self._setup.stt.language,
                 keyterms=len(self._setup.stt.keyterms),
+                keyterms_version=keyterms_version(self._setup.stt.keyterms),
                 stt_start_times=self._timed,
                 tts_model=self._tts.model,
                 tts_voice=self._setup.voice.voice,
