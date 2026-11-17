@@ -65,7 +65,7 @@ from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Channel, Scope, Session, SessionKey, SessionMessage
+from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
@@ -253,8 +253,9 @@ class TurnService:
 
         `spoken_by`: the voice connection that owns the session (`voice_active`) and heard
         this message (the cascade lane). The turn is then answered under the cascade's
-        voice rules and stored on channel "voice"; any other caller waits until that
-        connection ends, as a typed turn does."""
+        voice rules, on channel "voice". Only the visitor's words are stored here: the cascade
+        stores the reply with `voice_append` once played, as far as it was heard. Any other
+        caller waits until that connection ends, as a typed turn does."""
         site = self._sites.get(request.site_id)
         if site is None:
             raise UnknownSite(request.site_id)
@@ -547,15 +548,15 @@ class TurnService:
             raise
 
         now = datetime.now(UTC)
-        channel: Channel = "voice" if spoken else "text"
-        await self._sessions.append(
-            session.key,
-            [
-                SessionMessage(role="user", content=request.message, channel=channel, at=now),
-                SessionMessage(role="assistant", content=response.text, channel=channel, at=now),
-            ],
-            lease=lease,
-        )
+        stored = [SessionMessage(role="user", content=request.message, channel="voice", at=now)]
+        if not spoken:
+            stored = [
+                SessionMessage(role="user", content=request.message, at=now),
+                SessionMessage(role="assistant", content=response.text, at=now),
+            ]
+        # A spoken reply is stored by its speaker once played (voice_append): as far as the
+        # visitor heard it, like a native voice reply.
+        await self._sessions.append(session.key, stored, lease=lease)
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(turn_id, session, response, record.recent_messages, summary_used)
         if tools:

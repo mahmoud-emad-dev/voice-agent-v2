@@ -17,8 +17,9 @@ talk and is dropped. "Began" is judged by the utterance's own place in the audio
 when the STT gives it (its final arrives only after the end silence, often after the
 agent stopped), else by the final's arrival. A takeover stops the agent's audio at once.
 Utterances finished while a turn is still being answered are joined into the next turn.
-A reply cut short is stored whole, as a typed reply is: what was heard is in the turn
-record (heard_ms), and history alignment is open work for this lane.
+The reply is stored once played, as far as the visitor heard it (a reply cut by a takeover
+keeps its heard start and " …", as in native voice), so the next turn's context holds what
+was said to the visitor, not what the model wrote.
 """
 
 import asyncio
@@ -32,16 +33,20 @@ from typing import Any
 
 import structlog
 
-from vagent.application.interruption import BargeInGate
+from vagent.application.interruption import BargeInGate, heard_part
 from vagent.application.ports import ModelError
 from vagent.application.speech import Final, SttConfig, STTPort, SttStream, TTSPort, TtsVoice
 from vagent.application.spoken import spoken_form
 from vagent.application.turn_service import SessionBusy, TurnService
 from vagent.application.voice import PLAYBACK_TAIL_S, EndReason, VoiceClient
+from vagent.domain.sessions import SessionKey, SessionMessage
 from vagent.domain.turns import MAX_MESSAGE_CHARS, TurnRequest
 from vagent.observability.measurement import CascadeTurnRecord
 
 logger = structlog.stdlib.get_logger("vagent.cascade")
+
+# Speech rate used to estimate a reply's length while its audio is still arriving.
+SPOKEN_CHARS_PER_S = 14.0
 
 
 @dataclass(frozen=True)
@@ -76,6 +81,7 @@ class CascadeSession:
         self._speak_as = speak_as  # display text -> what the TTS is given
         self.connection_id = uuid.uuid4().hex[:16]
         self.session_id: str | None = None
+        self._key: SessionKey | None = None
         self._stream: SttStream | None = None
         self._gate = BargeInGate(
             rate=16000, min_speech_ms=setup.barge_in_ms, level_dbfs=setup.barge_in_dbfs
@@ -95,6 +101,7 @@ class CascadeSession:
     async def run(self) -> EndReason:
         start = await self._service.voice_start(self._request)
         session_id = self.session_id = start.session.session_id
+        self._key = start.session.key
         active = self._service.voice_active
         active[session_id] = self.connection_id
         waits: list[asyncio.Task[Any]] = []
@@ -226,6 +233,7 @@ class CascadeSession:
         self._speaking = asyncio.create_task(self._speak(result.turn_id, result.reply, timing))
         await asyncio.wait({self._speaking})  # a takeover cancels it, not this turn
         interrupted = self._speaking.cancelled()
+        await self._store_reply(result.reply, timing, interrupted)
         failure = None if interrupted else self._speaking.exception()
         if failure is not None:
             logger.warning("cascade speech failed", error_kind=getattr(failure, "kind", "error"))
@@ -252,6 +260,26 @@ class CascadeSession:
             heard_s = min(time.monotonic() - played_from, sent / bytes_per_s)
             timing["heard_s"] = heard_s if sent else 0.0
             timing["audio_s"] = sent / bytes_per_s
+
+    async def _store_reply(
+        self, reply: str, timing: dict[str, float | None], interrupted: bool
+    ) -> None:
+        said = reply
+        if interrupted:
+            # The share of the reply's audio that played. While the speech engine was still
+            # sending, the whole length is not known: estimate it from the text.
+            audio_s = max(timing.get("audio_s") or 0.0, len(reply) / SPOKEN_CHARS_PER_S)
+            said = heard_part(reply, (timing.get("heard_s") or 0.0) / audio_s)
+            said = f"{said} …" if said else ""
+        if not said or self._key is None:
+            return
+        message = SessionMessage(
+            role="assistant", content=said, channel="voice", at=datetime.now(UTC)
+        )
+        try:
+            await self._service.voice_append(self._key, [message])
+        except Exception as error:  # the next turns are still served and stored
+            logger.warning("cascade reply not stored", error=type(error).__name__)
 
     def _record_turn(
         self,

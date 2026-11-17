@@ -132,8 +132,9 @@ async def test_an_utterance_over_the_agent_without_a_takeover_is_not_a_turn() ->
 async def test_a_takeover_stops_the_agent_and_its_words_start_the_next_turn() -> None:
     w = World(tts=FakeTts(chunks=40, gap_s=0.05))
     stream = await w.start()
-    stream.say("tell me about the Sony")
+    stream.say("tell me about the Sony and the Bose please")
     await w.browser.wait("state")
+    await asyncio.sleep(0.8)  # part of the reply has played
     await w.session.audio(speech(400))
     await w.browser.wait("interrupted")
     first = await w.browser.wait("turn_done")
@@ -142,11 +143,15 @@ async def test_a_takeover_stops_the_agent_and_its_words_start_the_next_turn() ->
     await w.browser.wait("turn_done", 2)
     await w.stop()
     assert [m[2] for m in await w.stored() if m[0] == "user"] == [
-        "tell me about the Sony",
+        "tell me about the Sony and the Bose please",
         "the cheaper one",
     ]
     cut = next(r for r in w.records if r.kind == "cascade_turn")
     assert cut.interrupted and cut.heard_ms < cut.audio_out_ms + 1
+    # The cut reply is stored as far as it was heard, like a native one.
+    heard = next(m[2] for m in await w.stored() if m[0] == "assistant")
+    assert heard.endswith(" …") and heard.startswith("[fake] tell")
+    assert len(heard) < len("[fake] tell me about the Sony and the Bose please")
 
 
 async def test_an_stt_provider_that_refuses_ends_voice_with_a_clear_reason() -> None:
