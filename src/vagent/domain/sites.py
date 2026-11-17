@@ -68,6 +68,9 @@ class VoiceProfile(BaseModel):
     interruption: Literal["provider", "app"] = "provider"
     barge_in_ms: int = Field(default=500, ge=100, le=2000)
     barge_in_dbfs: float = Field(default=-40.0, ge=-70.0, le=-10.0)
+    # App mode: pause the agent's audio as soon as speech starts, resume it if the speech
+    # is rejected; so the agent falls silent at once while the takeover is still undecided.
+    pause_on_speech: bool = True
 
 
 class Site(BaseModel):

@@ -216,6 +216,8 @@ class VoiceSession:
             )
         self._playing: _Turn | None = None  # the turn whose audio the browser plays last
         self._playing_until = 0.0  # when the agent's audio sent so far ends playing
+        self._paused_at: float | None = None  # the agent's audio is paused (pause_on_speech)
+        self._paused_s = 0.0  # how long the playing turn's audio was paused before
         self._queued: asyncio.Task[None] | None = None  # the last finished turn not yet queued
         self._silenced = asyncio.Event()  # the agent's audio was stopped or ended early
         self.stats: dict[str, Any] = {
@@ -269,6 +271,7 @@ class VoiceSession:
             await self._close_connection()
             await self._finish_turn(final=True)
             self._playing_until = 0.0  # nothing plays any more: queue held turns now
+            self._paused_at = None
             self._silenced.set()
             await self._queued_turns()
             self._store.put_nowait(None)
@@ -304,8 +307,14 @@ class VoiceSession:
             # Held back: only a takeover reaches the provider (application/interruption.py).
             # The provider still gets the same length of silence: its stream must never stop
             # (a gap in the microphone stream left the next turn unanswered in P8).
+            was_hearing = self._gate.hearing
             accepted = self._gate.push(pcm)
             self.stats["barge_ins_rejected"] = self._gate.rejected
+            if self._profile.pause_on_speech and not accepted:
+                if self._gate.hearing and not was_hearing:
+                    self._pause()
+                elif was_hearing and not self._gate.hearing:
+                    self._resume()
             # On a takeover the held speech follows the silence that stood in for it: the
             # provider's timeline runs a little behind the visitor's, nothing is heard twice.
             pcm = self._take_over() if accepted else bytes(len(pcm))
@@ -321,7 +330,23 @@ class VoiceSession:
         turn = self._playing
         if turn is None or turn.interrupted:
             return 0.0
+        if self._paused_at is not None:  # the rest waits in the browser until decided
+            return PLAYBACK_TAIL_S
         return self._playing_until + PLAYBACK_TAIL_S - time.monotonic()
+
+    def _pause(self) -> None:
+        """Speech started over the agent: silence it in the browser until it is decided."""
+        self._paused_at = time.monotonic()
+        self._spawn(self._client.message("hold"))
+
+    def _resume(self) -> None:
+        """The speech was not a takeover: the agent goes on from where it was paused."""
+        if self._paused_at is not None:
+            paused = time.monotonic() - self._paused_at
+            self._playing_until += paused  # it did not play meanwhile
+            self._paused_s += paused
+            self._paused_at = None
+        self._spawn(self._client.message("release"))
 
     def _take_over(self) -> bytes:
         """The visitor took over: stop the agent's audio in the browser now and return the
@@ -329,7 +354,9 @@ class VoiceSession:
         gate, turn, conn = self._gate, self._playing, self._conn
         assert gate is not None and turn is not None and conn is not None
         now = time.monotonic()
-        played = int((now - (turn.first_audio or now)) * 2 * conn.output_rate)
+        paused = self._paused_s + (now - self._paused_at if self._paused_at is not None else 0.0)
+        self._paused_at = None
+        played = int((now - (turn.first_audio or now) - paused) * 2 * conn.output_rate)
         turn.heard_bytes = min(played, turn.audio_out_bytes)
         turn.interrupted = True
         self._playing_until = 0.0
@@ -466,6 +493,7 @@ class VoiceSession:
                         if self._gate is not None:
                             self._gate.reset()
                             self._silenced.clear()
+                            self._paused_s = 0.0
                         await self._client.message("state", state="speaking", turn_id=turn.turn_id)
                     self._playing = turn
                     seconds = len(pcm) / (2 * conn.output_rate)
@@ -592,7 +620,11 @@ class VoiceSession:
         async def queue() -> None:
             if earlier is not None:
                 await earlier
-            while self._playing is turn and (left := self._audible_s()) > 0:
+            while (
+                self._playing is turn
+                and not self._silenced.is_set()
+                and (left := self._audible_s()) > 0
+            ):
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._silenced.wait(), left)
             self._store.put_nowait(turn)

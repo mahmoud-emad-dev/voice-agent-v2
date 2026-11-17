@@ -74,6 +74,11 @@ class BargeInGate:
                     self._speech = self._silence = 0
         return taken
 
+    @property
+    def hearing(self) -> bool:
+        """Speech has started and is not yet decided (a takeover, or rejected)."""
+        return self._speech > 0
+
     def held(self) -> bytes:
         return b"".join(self._held) + self._pending
 

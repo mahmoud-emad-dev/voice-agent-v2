@@ -560,6 +560,9 @@ async def test_with_app_barge_in_a_backchannel_never_reaches_the_provider() -> N
     [record] = [r for r in w.records if r.kind == "voice_session"]
     assert record.interruption == "app" and record.barge_ins_rejected == 1
     assert record.interruptions == 0
+    # The agent paused while the sound was undecided, then went on.
+    holds = [m["type"] for m in w.browser.messages if m["type"] in ("hold", "release")]
+    assert holds[:2] == ["hold", "release"]
 
 
 async def test_with_app_barge_in_a_takeover_stops_the_agent_and_keeps_what_was_heard() -> None:
@@ -600,3 +603,28 @@ async def test_a_takeover_after_the_provider_finished_still_cuts_the_stored_repl
     await w.stop()
     [_, (_, _, cut)] = await w.stored()
     assert cut.endswith(" …") and len(cut) < len(reply) / 2
+
+
+async def test_speech_over_the_agent_pauses_it_at_once_and_a_takeover_then_stops_it() -> None:
+    w = World(profile=APP)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(100))  # speech starts: silent at once, not yet decided
+    await w.browser.wait("hold")
+    assert not w.browser.of("interrupted")
+    await session.audio(speech(400))  # still speaking: a takeover
+    await w.browser.wait("interrupted")
+    assert not w.browser.of("release")
+    await w.stop()
+
+
+async def test_without_pause_on_speech_the_agent_plays_on_until_decided() -> None:
+    w = World(profile=APP.model_copy(update={"pause_on_speech": False}))
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(200))
+    await session.audio(quiet(500))
+    await w.stop()
+    assert not w.browser.of("hold") and not w.browser.of("release")

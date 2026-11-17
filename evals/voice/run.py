@@ -437,11 +437,14 @@ async def turn_taking(
     # Valid only if the agent was still speaking (by playback time) when the clip began.
     speaking_until = answer_at + ear.audio_seconds(asked)
     cut = ear.of("interrupted", played)
+    held = ear.of("hold", played)
     row |= {
         "valid": played < speaking_until,
         "answer_audio_s": round(ear.audio_seconds(asked), 1),
         "interrupted": bool(cut),
         "clip_start_to_interrupted_ms": round((cut[0][0] - played) * 1000) if cut else None,
+        # App-owned barge-in with pause_on_speech: when the agent fell silent (undecided).
+        "clip_start_to_hold_ms": round((held[0][0] - played) * 1000) if held else None,
         "heard_after": "".join(f["text"] for _, f in ear.of("heard", played)),
     }
     row["pass"] = row["interrupted"] == (clip["turn"] == "interrupt")
@@ -479,6 +482,14 @@ def summary(
     ]
     ignore = [r for r in rows if r["kind"] == "ignore" and r.get("valid")]
     interrupt = [r for r in rows if r["kind"] == "interrupt" and r.get("valid")]
+    paused = [r for r in ignore if r.get("clip_start_to_hold_ms") is not None]
+    silent = [
+        r["clip_start_to_hold_ms"]
+        if r.get("clip_start_to_hold_ms") is not None
+        else r["clip_start_to_interrupted_ms"]
+        for r in interrupt
+        if r.get("clip_start_to_interrupted_ms") is not None
+    ]
     sessions = [r for r in world.records if r.kind == "voice_session"]
     minutes = sum(s.seconds for s in sessions) / 60
     cost = sum(s.cost_usd for s in sessions)
@@ -510,6 +521,14 @@ def summary(
             ],
             0.5,
         ),
+        # The agent falls silent at the hold when there is one, else at the interruption.
+        "clip_start_to_silent_ms": {
+            "p50": pct(silent, 0.5),
+            "p95": pct(silent, 0.95),
+            "n": len(silent),
+        },
+        # Backchannels that paused the agent without stopping it (a cost of pausing early).
+        "paused_on_ignore": f"{len(paused)}/{len(ignore)}",
         "invalid_trials": sum(
             1 for r in rows if r["kind"] != "answer" and not r.get("valid", True)
         ),
