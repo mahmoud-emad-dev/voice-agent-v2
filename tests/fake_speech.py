@@ -66,14 +66,23 @@ class FakeTts:
     model = "fake-tts"
     rate = 24000
 
-    def __init__(self, chunks: int = 2, gap_s: float = 0.0, chunk_s: float = 0.1) -> None:
+    def __init__(
+        self,
+        chunks: int = 2,
+        gap_s: float = 0.0,
+        chunk_s: float = 0.1,
+        fail_after: int | None = None,
+    ) -> None:
         self.spoken: list[str] = []
+        self._fail_after = fail_after
         self._chunks = chunks
         self._gap_s = gap_s
         self._chunk = b"\0\0" * int(self.rate * chunk_s)
 
     async def speak(self, text: str, voice: TtsVoice) -> AsyncIterator[bytes]:
         self.spoken.append(text)
-        for _ in range(self._chunks):
+        for i in range(self._chunks):
+            if i == self._fail_after:
+                raise ModelError("unavailable", "speech engine dropped")
             yield self._chunk
             await asyncio.sleep(self._gap_s)

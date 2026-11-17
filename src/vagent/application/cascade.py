@@ -55,6 +55,7 @@ class CascadeSetup:
     voice: TtsVoice
     barge_in_ms: int = 500
     barge_in_dbfs: float = -40.0
+    pause_on_speech: bool = True  # as VoiceProfile.pause_on_speech
     max_session_s: int = 600
 
 
@@ -87,9 +88,12 @@ class CascadeSession:
             rate=16000, min_speech_ms=setup.barge_in_ms, level_dbfs=setup.barge_in_dbfs
         )
         self._playing_until = 0.0
+        self._paused_at: float | None = None  # the agent is paused while speech is undecided
+        self._paused_s = 0.0  # paused time of the reply being spoken
         self._sent_s = 0.0  # seconds of audio sent to the STT stream
         self._audible_spans: list[list[float]] = []  # [from, to] in stream seconds
         self._took_over = False
+        self._timed = False  # the last utterance came with its start time (judged by it)
         self._pending: list[tuple[str, float]] = []  # utterances not yet answered
         self._answering: asyncio.Task[None] | None = None
         self._speaking: asyncio.Task[None] | None = None
@@ -161,8 +165,14 @@ class CascadeSession:
             else:
                 spans.append([self._sent_s, self._sent_s + seconds])
                 del spans[:-20]
+            was_hearing = self._gate.hearing
             if self._gate.push(pcm):
                 self._take_over()
+            elif self._setup.pause_on_speech and self._gate.hearing != was_hearing:
+                if self._gate.hearing:
+                    self._pause()
+                else:
+                    self._resume()
         self._sent_s += seconds
         with contextlib.suppress(ModelError):
             await self._stream.send_audio(pcm)
@@ -173,6 +183,8 @@ class CascadeSession:
                 await self._stream.end()
 
     def _audible(self) -> bool:
+        if self._paused_at is not None:  # the rest waits in the browser until decided
+            return True
         return time.monotonic() < self._playing_until + PLAYBACK_TAIL_S
 
     def _talked_over(self, utterance: Final) -> bool:
@@ -181,14 +193,36 @@ class CascadeSession:
             return self._audible()
         return any(a <= utterance.start_s < b for a, b in self._audible_spans)
 
+    def _pause(self) -> None:
+        """Speech started over the agent: silent in the browser until it is decided."""
+        self._paused_at = time.monotonic()
+        self._note("hold")
+
+    def _resume(self) -> None:
+        """Not a takeover: the agent goes on from where it was paused."""
+        self._unpause()
+        self._note("release")
+
+    def _unpause(self) -> None:
+        if self._paused_at is not None:
+            paused = time.monotonic() - self._paused_at
+            self._playing_until += paused  # it did not play meanwhile
+            self._paused_s += paused
+            self._paused_at = None
+
     def _take_over(self) -> None:
+        self._unpause()
         self._took_over = True
         self._playing_until = 0.0
         self._gate.reset()
         self.stats["interruptions"] += 1
         if self._speaking is not None:
             self._speaking.cancel()
-        self._notes.add(note := asyncio.ensure_future(self._client.message("interrupted")))
+        self._note("interrupted")
+
+    def _note(self, kind: str) -> None:
+        """A browser message from synchronous code, kept until sent."""
+        self._notes.add(note := asyncio.ensure_future(self._client.message(kind)))
         note.add_done_callback(self._notes.discard)
 
     async def _read(self, stream: SttStream) -> None:
@@ -200,6 +234,7 @@ class CascadeSession:
                 self.stats["dropped_utterances"] += 1
                 continue
             self._took_over = False
+            self._timed = event.start_s is not None
             self._pending.append((event.text.strip(), time.monotonic()))
             if self._answering is None or self._answering.done():
                 self._answering = asyncio.create_task(self._answer())
@@ -230,11 +265,20 @@ class CascadeSession:
             await self._client.message("ui", turn_id=result.turn_id, seq=0, commands=commands)
         await self._client.message("said", text=result.reply)
         self._gate.reset()
-        self._speaking = asyncio.create_task(self._speak(result.turn_id, result.reply, timing))
-        await asyncio.wait({self._speaking})  # a takeover cancels it, not this turn
-        interrupted = self._speaking.cancelled()
-        await self._store_reply(result.reply, timing, interrupted)
-        failure = None if interrupted else self._speaking.exception()
+        speaking = self._speaking = asyncio.create_task(
+            self._speak(result.turn_id, result.reply, timing)
+        )
+        try:
+            await asyncio.wait({speaking})  # a takeover cancels it, not this turn
+        finally:
+            # Whatever ends the speech (its end, a takeover, a speech failure, the connection
+            # closing), the reply is stored as far as it was heard.
+            if not speaking.done():
+                speaking.cancel()
+                await asyncio.wait({speaking})
+            failure = None if speaking.cancelled() else speaking.exception()
+            interrupted = speaking.cancelled() or failure is not None
+            await self._store_reply(result.reply, timing, interrupted)
         if failure is not None:
             logger.warning("cascade speech failed", error_kind=getattr(failure, "kind", "error"))
         self.stats["turns"] += 1
@@ -246,6 +290,7 @@ class CascadeSession:
         first = True
         played_from = time.monotonic()
         sent = 0
+        self._paused_s = 0.0
         try:
             async for pcm in self._tts.speak(self._speak_as(reply), self._setup.voice):
                 now = time.monotonic()
@@ -257,7 +302,7 @@ class CascadeSession:
                 self._playing_until = max(now, self._playing_until) + len(pcm) / bytes_per_s
                 await self._client.audio(pcm)
         finally:
-            heard_s = min(time.monotonic() - played_from, sent / bytes_per_s)
+            heard_s = min(time.monotonic() - played_from - self._paused_s, sent / bytes_per_s)
             timing["heard_s"] = heard_s if sent else 0.0
             timing["audio_s"] = sent / bytes_per_s
 
@@ -303,6 +348,7 @@ class CascadeSession:
                 stt_model=self._stt.model,
                 stt_language=self._setup.stt.language,
                 keyterms=len(self._setup.stt.keyterms),
+                stt_start_times=self._timed,
                 tts_model=self._tts.model,
                 tts_voice=self._setup.voice.voice,
                 heard_chars=len(words),

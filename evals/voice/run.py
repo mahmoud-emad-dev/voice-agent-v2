@@ -445,6 +445,12 @@ async def turn_taking(
         "clip_start_to_interrupted_ms": round((cut[0][0] - played) * 1000) if cut else None,
         # App-owned barge-in with pause_on_speech: when the agent fell silent (undecided).
         "clip_start_to_hold_ms": round((held[0][0] - played) * 1000) if held else None,
+        # Every pause and how long it lasted (hold to release; a takeover ends the last one).
+        "holds": len(held),
+        "pause_ms": [
+            round((end - start) * 1000)
+            for (start, _), (end, _) in zip(held, ear.of("release", played), strict=False)
+        ],
         "heard_after": "".join(f["text"] for _, f in ear.of("heard", played)),
     }
     row["pass"] = row["interrupted"] == (clip["turn"] == "interrupt")
@@ -483,6 +489,7 @@ def summary(
     ignore = [r for r in rows if r["kind"] == "ignore" and r.get("valid")]
     interrupt = [r for r in rows if r["kind"] == "interrupt" and r.get("valid")]
     paused = [r for r in ignore if r.get("clip_start_to_hold_ms") is not None]
+    pauses = [ms for r in paused for ms in r.get("pause_ms", [])]
     silent = [
         r["clip_start_to_hold_ms"]
         if r.get("clip_start_to_hold_ms") is not None
@@ -529,6 +536,8 @@ def summary(
         },
         # Backchannels that paused the agent without stopping it (a cost of pausing early).
         "paused_on_ignore": f"{len(paused)}/{len(ignore)}",
+        "pause_ms_on_ignore": {"p50": pct(pauses, 0.5), "p95": pct(pauses, 0.95), "n": len(pauses)},
+        "holds_per_paused_trial_max": max((r["holds"] for r in paused), default=0),
         "invalid_trials": sum(
             1 for r in rows if r["kind"] != "answer" and not r.get("valid", True)
         ),

@@ -122,11 +122,15 @@ async def test_an_utterance_over_the_agent_without_a_takeover_is_not_a_turn() ->
     stream.say("first question")
     await w.browser.wait("state")
     await w.session.audio(speech(100))  # "mm": too short to take over
+    await w.session.audio(b"\0\0" * 16 * 300)
     stream.say("mm")
     await w.browser.wait("turn_done")
     await w.stop()
     assert [m[2] for m in await w.stored() if m[0] == "user"] == ["first question"]
     assert w.session.stats["dropped_utterances"] == 1
+    # The agent paused while it was undecided, then went on (as native app-owned barge-in).
+    holds = [m["type"] for m in w.browser.messages if m["type"] in ("hold", "release")]
+    assert holds == ["hold", "release"] and not w.browser.of("interrupted")
 
 
 async def test_a_takeover_stops_the_agent_and_its_words_start_the_next_turn() -> None:
@@ -187,3 +191,20 @@ async def test_an_utterance_that_began_over_the_agent_is_judged_by_its_start() -
     await w.browser.wait("turn_done", 2)
     await w.stop()
     assert [m[2] for m in await w.stored() if m[0] == "user"] == ["first question", "and the Bose?"]
+
+
+@pytest.mark.parametrize("end", ["speech engine fails", "connection closes"])
+async def test_a_reply_that_never_finished_playing_is_stored_as_far_as_heard(end: str) -> None:
+    reply = "[fake] tell me about the Sony and the Bose please"
+    tts = FakeTts(chunks=40, gap_s=0.05, fail_after=12 if end == "speech engine fails" else None)
+    w = World(tts=tts)
+    stream = await w.start()
+    stream.say("tell me about the Sony and the Bose please")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.9)
+    if end == "speech engine fails":
+        await w.browser.wait("turn_done")
+    await w.stop()
+    stored = await w.stored()
+    assert stored[0][0] == "user" and len(stored) == 2
+    assert stored[1][2].endswith(" …") and len(stored[1][2]) < len(reply)

@@ -304,6 +304,9 @@ class CascadeTurnRecord(BaseModel):
     stt_model: str
     stt_language: str
     keyterms: int
+    # The STT gave the utterance's start time: talk over the agent was judged by it, not
+    # by when the utterance arrived.
+    stt_start_times: bool = False
     tts_model: str
     tts_voice: str
     heard_chars: int
