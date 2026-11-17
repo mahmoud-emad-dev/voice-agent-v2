@@ -150,14 +150,19 @@ async def make(
     if line.startswith("["):  # no speech: a noise-only clip
         speech = audio.silence(2.5, RATE)
     else:
-        parts = [p.strip() for p in re.split(r"\[pause [0-9.]+\]", line)]
+        if clip.get("then"):  # two parts: a backchannel, then the takeover
+            line = f"{line} [pause {clip.get('gap', 0.8)}] {clip['then']}"
+        # "a [pause 1.5] b": the parts read separately, that much silence between them.
+        split = re.split(r"\[pause ([0-9.]+)\]", line)
+        parts, gaps = [p.strip() for p in split[::2]], [float(g) for g in split[1::2]]
         pieces: list[audio.Audio] = []
-        for part in parts:
+        for i, part in enumerate(parts):
             got = await read_line(key, part, clip, index)
             meta.setdefault("readings", []).append({k: v for k, v in got.items() if k != "pcm"})
             pieces.append(trim(audio.resample(audio.from_pcm16(got["pcm"]), 24000, RATE)))
-            pieces.append(audio.silence(1.2, RATE))
-        speech = np.concatenate(pieces[:-1])
+            if i < len(gaps):
+                pieces.append(audio.silence(gaps[i], RATE))
+        speech = np.concatenate(pieces)
     if condition == "noise":
         speech = audio.mix(speech, audio.pink_noise(10, RATE), snr_db=10)
     elif condition == "keyboard":
@@ -194,12 +199,18 @@ async def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--only", default="")
     parser.add_argument("--interval", type=float, default=3.0, help="seconds between clips")
+    parser.add_argument(
+        "--manifest", type=Path, default=MANIFEST, help="voice_v0.yaml or voice_v1.yaml"
+    )
+    parser.add_argument(
+        "--background", type=Path, help="clips dir whose v-s0* make background talk"
+    )
     args = parser.parse_args()
     key = args.key_file.read_text().strip()
-    clips = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))["clips"]
+    clips = yaml.safe_load(args.manifest.read_text(encoding="utf-8"))["clips"]
     only = set(filter(None, args.only.split(",")))
     args.out.mkdir(parents=True, exist_ok=True)
-    clean = sorted(args.out.glob("v-s0*.wav"))  # earlier clips make the background talk
+    clean = sorted((args.background or args.out).glob("v-s0*.wav"))  # make background talk
     for index, clip in enumerate(clips):
         if only and clip["id"] not in only:
             continue

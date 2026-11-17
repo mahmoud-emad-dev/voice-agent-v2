@@ -1,0 +1,64 @@
+# voice_v1 (P9): fresh clips around the turn-taking and recognition failures that voice_v0
+# showed, written before any P9 tuning. Same fields as voice_v0.yaml, plus:
+#
+#   split   dev | held. Tuning (barge-in thresholds, pauses, endpointing, keyterms) looks only
+#           at dev. held is run once per frozen configuration, for the final comparison; a
+#           held result never feeds back into a setting.
+#   then    turn-taking clips spoken in two parts: `say` is the first part, `then` the second
+#           after `gap` seconds (a backchannel that turns into a takeover).
+#
+# voice_v0.1 stays the regression set; it is not edited. Labels here were written from the
+# failure list (P8 report, P9 brief §42) before any run on these clips.
+version: voice_v1
+sample_rate: 16000
+
+clips:
+  # --- Backchannels and short replies over the agent: must not interrupt -------------------
+  - {id: v1-t01, split: dev, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: ignore, say: "ايوه", entities: []}
+  - {id: v1-t02, split: dev, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: ignore, say: "طيب", entities: []}
+  - {id: v1-t03, split: dev, site: demo-electronics, lang: ar, dialect: gulf, condition: clean, turn: ignore, say: "إيه", entities: []}
+  - {id: v1-t04, split: dev, site: demo-electronics, lang: ar, dialect: gulf, condition: clean, turn: ignore, say: "زين زين", entities: []}
+  - {id: v1-t05, split: dev, site: demo-electronics, lang: en, condition: clean, turn: ignore, say: "yeah", entities: []}
+  - {id: v1-t06, split: dev, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: ignore, say: "اممممم", entities: []}
+  - {id: v1-t07, split: held, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: ignore, say: "ماشي", entities: []}
+  - {id: v1-t08, split: held, site: demo-electronics, lang: ar, dialect: gulf, condition: clean, turn: ignore, say: "أكيد", entities: []}
+  - {id: v1-t09, split: held, site: demo-electronics, lang: en, condition: clean, turn: ignore, say: "right, okay", entities: []}
+  - {id: v1-t10, split: held, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: ignore, say: "اه اه صح", entities: []}
+
+  # --- Other people and the agent's own voice: must not interrupt --------------------------
+  - {id: v1-t11, split: dev, site: demo-electronics, condition: room, turn: ignore, say: "[people talking in the next room, no speech to the agent]", entities: []}
+  - {id: v1-t12, split: dev, site: demo-electronics, condition: echo, turn: ignore, echo_gain: 0.06, say: "[the agent's reply played back, twice the default echo level]", entities: []}
+  - {id: v1-t13, split: held, site: demo-electronics, condition: babble, turn: ignore, say: "[one nearby person on a phone call, not to the agent]", entities: []}
+  - {id: v1-t14, split: held, site: demo-electronics, condition: keyboard, turn: ignore, say: "[typing and a cup set down, no speech]", entities: []}
+
+  # --- Real takeovers: must interrupt, fast ------------------------------------------------
+  - {id: v1-t15, split: dev, site: demo-electronics, lang: ar, dialect: gulf, condition: clean, turn: interrupt,
+     say: "لحظة لحظة، أبي الأرخص", entities: ["الأرخص"]}
+  - {id: v1-t16, split: dev, site: demo-electronics, lang: mixed, dialect: egyptian, condition: clean, turn: interrupt,
+     say: "استنى، show me the black one", entities: ["black"]}
+  - {id: v1-t17, split: dev, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: interrupt,
+     say: "آه", then: "لا استنى، أنا عايز سوني", gap: 0.8, entities: ["سوني"]}
+  - {id: v1-t18, split: held, site: demo-electronics, lang: en, condition: clean, turn: interrupt,
+     say: "Wait, what about the Bose ones?", entities: ["Bose"]}
+  - {id: v1-t19, split: held, site: demo-electronics, lang: ar, dialect: egyptian, condition: clean, turn: interrupt,
+     say: "لا لا، مش دي، التانية", entities: []}
+  - {id: v1-t20, split: held, site: demo-electronics, lang: en, condition: clean, turn: interrupt,
+     say: "mm-hmm", then: "actually no, how much is the Sony?", gap: 0.8, entities: ["Sony"]}
+
+  # --- Answers: entities, prices, code switching, pauses, follow-ups -------------------------
+  - {id: v1-s01, split: dev, task: shop_v1/s-01, site: demo-electronics, lang: ar, dialect: gulf, condition: clean, turn: answer,
+     say: "كم سعر جوال بكسل ثمانية برو؟", entities: ["Pixel 8 Pro"]}
+  - {id: v1-s02, split: dev, task: shop_v1/s-04, site: demo-electronics, lang: mixed, dialect: egyptian, condition: clean, turn: answer,
+     say: "الجالاكسي S23 Ultra متاح بخمسمية واتناشر جيجا؟ وبكام؟", entities: ["Galaxy S23 Ultra", "512"]}
+  - {id: v1-s03, split: dev, task: shop_v1/s-05, site: demo-electronics, lang: ar, dialect: gulf, condition: pause, turn: answer,
+     say: "أبي سماعة لاسلكية [pause 1.5] بأقل من مية وخمسين ريال", entities: ["150", "ريال"]}
+  - {id: v1-s04, split: dev, task: shop_v1/s-06, site: demo-electronics, lang: mixed, dialect: egyptian, condition: clean, turn: answer,
+     say: "عندكم Sony WF-1000XM4 متوفرة؟", entities: ["Sony", "WF-1000XM4"]}
+  - {id: v1-s05, split: held, task: shop_v1/s-01, site: demo-electronics, lang: ar, dialect: egyptian, condition: noise, turn: answer,
+     say: "البكسل تمانية برو سعره كام دلوقتي؟", entities: ["Pixel 8 Pro"]}
+  - {id: v1-s06, split: held, task: shop_v1/s-04, site: demo-electronics, lang: en, condition: pause, turn: answer,
+     say: "Do you have the Galaxy S23 Ultra [pause 1.5] with 512 gigabytes?", entities: ["Galaxy S23 Ultra", "512"]}
+  - {id: v1-s07, split: held, task: shop_v1/s-11, site: demo-electronics, lang: ar, dialect: gulf, condition: clean, turn: answer,
+     say: "طيب أبي أشتري هذي", entities: []}
+  - {id: v1-s08, split: held, task: shop_v1/s-03, site: demo-electronics, lang: mixed, dialect: egyptian, condition: clean, turn: answer,
+     say: "وريني Samsung watches", entities: ["Samsung"]}

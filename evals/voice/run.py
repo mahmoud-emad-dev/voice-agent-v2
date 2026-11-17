@@ -29,6 +29,7 @@ browser reports those itself, per turn: voice_client records).
 
 import argparse
 import asyncio
+import hashlib
 import json
 import re
 import resource
@@ -197,6 +198,8 @@ class World:
         )
         self.model = args.model
         self.echo_gain = args.echo_gain
+        # Where the long question turn-taking clips are played over lives (voice_v0's clips).
+        self.base_clips: Path | None = args.base_clips
         # Provider turn settings under test: "start_sensitivity=low,start_padding_ms=400".
         self.vad: dict[str, Any] = {}
         for pair in filter(None, args.vad.split(",")):
@@ -410,7 +413,7 @@ async def turn_taking(
     voice, ear = await world.session(clip["site"], {})
     task = await connect(voice, ear)
     mic = Mic(voice, ear, echo=clip.get("condition") == "echo")
-    mic.echo_gain = world.echo_gain
+    mic.echo_gain = clip.get("echo_gain", world.echo_gain)
     feeder = asyncio.create_task(mic.run())
     row: dict[str, Any] = {
         "id": clip["id"],
@@ -420,7 +423,7 @@ async def turn_taking(
     }
     try:
         await asyncio.sleep(0.5)
-        mic.say("question", load_clip(clips, LONG_ANSWER))
+        mic.say("question", load_clip(world.base_clips or clips, LONG_ANSWER))
         asked = await mic.said("question")
         if not await ear.until(lambda: ear.first_audio(asked) is not None, 20):
             return row | {"valid": False, "why": "no answer"}
@@ -570,15 +573,22 @@ async def main() -> None:
     parser.add_argument("--vad", default="", help="VoiceProfile turn settings, k=v,k=v")
     parser.add_argument("--echo-gain", type=float, default=ECHO_GAIN)
     parser.add_argument("--sites-extra", type=Path)
+    parser.add_argument(
+        "--manifest", type=Path, default=MANIFEST, help="voice_v0.yaml or voice_v1.yaml"
+    )
+    parser.add_argument("--split", choices=["dev", "held"], help="voice_v1: only this split")
+    parser.add_argument("--base-clips", type=Path, help="voice_v0 clips (the long question)")
     parser.add_argument("--commerce-secrets", type=Path)
     args = parser.parse_args()
 
-    manifest = yaml.safe_load(MANIFEST.read_text(encoding="utf-8"))
+    manifest = yaml.safe_load(args.manifest.read_text(encoding="utf-8"))
     only = set(filter(None, args.only.split(",")))
     world = World(args)
     await world.start()
     clips = [c for c in manifest["clips"] if (not only or c["id"] in only)]
     clips = [c for c in clips if c["site"] in world.sites]  # a WooCommerce clip needs its site
+    if args.split:  # never tune on held: run it once per frozen configuration
+        clips = [c for c in clips if c.get("split") == args.split]
     for human in manifest.get("human", []):  # the owner's recordings, when present
         if (args.clips / f"{human['id']}.wav").exists() and (not only or human["id"] in only):
             base = next(c for c in manifest["clips"] if c["id"] == human["of"])
@@ -625,6 +635,8 @@ async def main() -> None:
     result["model"] = args.model
     result["vad"] = world.vad
     result["echo_gain"] = args.echo_gain
+    result["set"] = manifest["version"] + (f"/{args.split}" if args.split else "")
+    result["set_sha256"] = hashlib.sha256(args.manifest.read_bytes()).hexdigest()[:16]
     result["parallel"] = args.parallel
     print(json.dumps(result, ensure_ascii=False, indent=1))
     with args.out.open("a", encoding="utf-8") as out:
