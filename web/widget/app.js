@@ -47,6 +47,7 @@ const TEXT = {
              error: { mic_denied: "The microphone is blocked: allow it in the browser, or type.",
                       mic_unavailable: "No microphone found: you can type instead.",
                       voice_busy: "Voice is busy: try again in a minute, or type.",
+                      voice_daily_cap: "Voice time for today is used up: you can type instead.",
                       session_busy: "Wait for the current answer, then try again." } },
   },
   ar: {
@@ -79,6 +80,7 @@ const TEXT = {
              error: { mic_denied: "الميكروفون محظور: اسمح به في المتصفح، أو اكتب.",
                       mic_unavailable: "لا يوجد ميكروفون: يمكنك الكتابة.",
                       voice_busy: "الصوت مشغول: حاول بعد دقيقة، أو اكتب.",
+                      voice_daily_cap: "انتهى وقت الصوت لليوم: يمكنك الكتابة بدلًا منه.",
                       session_busy: "انتظر انتهاء الرد الحالي ثم حاول مرة أخرى." } },
   },
 };

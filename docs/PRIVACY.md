@@ -14,6 +14,7 @@ stated time, and to be able to delete it.
 | conversation (session row: summary, page state, demo cart, offers) | `sessions` | visitor | idle expiry (`sessions.idle_ttl_s`, 30 min), moved by each turn | `vagent-prune`; delete-my-data; with its visitor |
 | messages not yet folded into the summary | `messages` | session | with their session | with their session |
 | preferences (key, short value, kind, confidence, source session) | `preferences` | visitor | stated: `memory.retention_days` (30) after last stated; inferred: `memory.inferred_days` (7), and only if `memory.store_inferred` | `vagent-prune`; `forget_preference`; delete-my-data; with its visitor |
+| voice time (seconds per UTC day, no content) | `voice_usage` | visitor | with its visitor (the daily limits read only today's rows) | delete-my-data; with its visitor |
 | turn records (ids, timings, tool names and validated arguments, token counts) | turn ledger file | deployment | `observability.retention_days` (30) | `vagent-prune` |
 | visitor text in traces (message, reply, tool arguments) | tracing backend | deployment | only with `observability.trace_visitor_content`, for the stated retention; the widget tells the visitor before the first message | the backend's own retention |
 | database dumps | `/var/backups/vagent-db` on the server | operator | 7 daily dumps; the dumps before the last 5 releases, at most 14 days | rotation by `vagent-db-backup` |
@@ -25,7 +26,7 @@ or headers in logs.
 
 `DELETE /api/v1/widget/visitor` with the visitor's token (the widget's "Delete my data",
 confirmed by a second click) deletes the visitor row; the foreign keys delete what it owns
-in the same statement: its sessions, their messages, its preferences. The browser forgets
+in the same statement: its sessions, their messages, its preferences, its voice time. The browser forgets
 the token and the conversation; the next page load starts a new visitor. A second delete
 answers the same (nothing left to delete).
 

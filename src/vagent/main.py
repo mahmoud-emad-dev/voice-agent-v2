@@ -32,7 +32,8 @@ from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenc
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
-from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
+from vagent.adapters.outbound.postgres.voice_usage import PostgresVoiceUsage
+from vagent.adapters.outbound.session.memory import InMemoryVisitorStore, InMemoryVoiceUsage
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
 from vagent.application.identity import VisitorTokens
@@ -128,6 +129,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             raise ValueError("a site with a commerce backend needs database.url (its catalog)")
         sessions, preferences = None, None
         app.state.visitors = InMemoryVisitorStore()
+        app.state.voice_usage = InMemoryVoiceUsage()
         if engine is not None:
             await register_sites(engine, sites)
             sessions = PostgresSessionStore(
@@ -137,6 +139,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             )
             app.state.visitors = PostgresVisitorStore(engine)
             preferences = PostgresPreferenceStore(engine)
+            app.state.voice_usage = PostgresVoiceUsage(engine)
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
         app.state.catalogs = catalogs  # each site's current catalog service
@@ -230,6 +233,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
     app.state.voice_port = None
+    app.state.voice_usage = InMemoryVoiceUsage()
     # The cascade lane's speech providers; None: that lane cannot start here.
     app.state.stt_port = None
     app.state.catalogs = {}

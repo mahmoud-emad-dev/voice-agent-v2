@@ -187,3 +187,28 @@ class InMemoryPreferenceStore:
 
     async def forget(self, scope: Scope, key: PreferenceKey) -> bool:
         return self._of(scope).pop(key, None) is not None
+
+
+class InMemoryVoiceUsage:
+    """Voice seconds per visitor and UTC day, in this process (development and tests)."""
+
+    def __init__(self) -> None:
+        self._seconds: dict[tuple[str, str, str, str], int] = {}
+
+    async def add(self, scope: Scope, seconds: int) -> None:
+        if scope.visitor_id is None or seconds <= 0:
+            return
+        key = (_today(), scope.tenant_id, scope.site_id, scope.visitor_id)
+        self._seconds[key] = self._seconds.get(key, 0) + seconds
+
+    async def today(self, scope: Scope) -> tuple[int, int]:
+        day, mine, site = _today(), 0, 0
+        for (d, tenant, site_id, visitor), seconds in self._seconds.items():
+            if (d, tenant, site_id) == (day, scope.tenant_id, scope.site_id):
+                site += seconds
+                mine += seconds if visitor == scope.visitor_id else 0
+        return mine, site
+
+
+def _today() -> str:
+    return datetime.now(UTC).date().isoformat()

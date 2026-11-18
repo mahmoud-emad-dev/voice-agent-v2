@@ -86,6 +86,14 @@ class VoiceProfile(BaseModel):
     )
     tts_voice: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{2,64}$")
 
+    @model_validator(mode="after")
+    def _cascade_has_a_language(self) -> Self:
+        # The text-to-speech needs a real language to speak in; "multi" is a speech-to-text
+        # mode only.
+        if "cascade" in (self.lane, self.fallback_lane) and self.language_code is None:
+            raise ValueError("a voice profile with a cascade lane needs language_code")
+        return self
+
 
 class Site(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

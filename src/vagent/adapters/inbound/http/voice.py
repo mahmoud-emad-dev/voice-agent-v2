@@ -37,7 +37,12 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vagent.adapters.inbound.http.limits import limit_turn
 from vagent.adapters.inbound.http.visitor import VisitorScope
 from vagent.application.cascade import CascadeSession, CascadeSetup
-from vagent.application.ports import StateUnavailable, UnknownSession, UnknownVisitor
+from vagent.application.ports import (
+    StateUnavailable,
+    UnknownSession,
+    UnknownVisitor,
+    VoiceUsageStore,
+)
 from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import SessionBusy, UnknownSite
 from vagent.application.voice import VoiceClient, VoiceSession
@@ -114,7 +119,7 @@ class TicketAnswer(BaseModel):
     responses={
         401: {"description": "missing, invalid or expired visitor token"},
         404: {"description": "voice is not offered on this site"},
-        429: {"description": "a rate limit or the daily turn cap"},
+        429: {"description": "a rate limit, the daily turn cap or the daily voice time"},
         503: {"description": "voice is busy or off"},
     },
 )
@@ -126,6 +131,11 @@ async def ticket(body: TicketBody, scope: VisitorScope, request: Request) -> Tic
     if voice_lane(site.voice, state) is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "voice_off"})
     limit_turn(request, scope.site_id)  # a voice connection counts as a turn for the limits
+    usage: VoiceUsageStore = state.voice_usage
+    mine, site_total = await usage.today(scope)
+    settings = state.settings.voice
+    if mine >= settings.visitor_daily_s or site_total >= settings.site_daily_s:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, {"code": "voice_daily_cap"})
     tickets: VoiceTickets = state.voice_tickets
     return TicketAnswer(
         ticket=tickets.issue(scope, body.session_id),
@@ -216,11 +226,14 @@ async def voice_socket(socket: WebSocket) -> None:
         earlier.stop("superseded")
     sessions[session_id] = voice
     runner = asyncio.create_task(voice.run())
+    opened = time.monotonic()
     try:
         await _pump(socket, voice, runner, state)
     finally:
         voice.stop("visitor")
         await runner
+        with contextlib.suppress(StateUnavailable):  # a lost count must not break the close
+            await state.voice_usage.add(found.scope, round(time.monotonic() - opened))
         if sessions.get(session_id) is voice:
             del sessions[session_id]
         with contextlib.suppress(RuntimeError):
@@ -241,7 +254,7 @@ def _session(
             pricing=state.voice_pricing,
             max_reconnects=state.settings.voice.max_reconnects,
         )
-    language = profile.language_code or "multi"
+    language = profile.language_code or "multi"  # set for cascade (VoiceProfile checks)
     # The site's catalog as it is now (a synchronized shop's swaps in at each sync).
     catalog = state.catalogs.get(request.site_id)
     keyterms = catalog_keyterms(catalog.catalog) if catalog else ()

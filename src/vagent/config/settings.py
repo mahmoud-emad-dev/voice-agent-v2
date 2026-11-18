@@ -320,6 +320,12 @@ class VoiceSettings(_Group):
     # Open voice connections this process serves at once (each holds a provider socket and
     # streams audio both ways); one more is refused with voice_busy.
     max_connections: int = Field(default=4, ge=1, le=50)
+    # Seconds of voice a visitor, and a whole site, may use per UTC day (both lanes; counted
+    # when a connection ends, checked before a ticket is issued, so one session can overrun
+    # by at most its own length). Voice is bounded by minutes, not by the daily turn cap
+    # (D-085): it uses provider time while the visitor only listens.
+    visitor_daily_s: int = Field(default=600, ge=60, le=86400)
+    site_daily_s: int = Field(default=7200, ge=60, le=864000)
     # Provider reconnects in a row without a finished turn before the connection gives up.
     max_reconnects: int = Field(default=2, ge=0, le=5)
     # List prices per million tokens by modality (gemini-4-live and 3.8-live, paid tier,
