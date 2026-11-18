@@ -61,6 +61,9 @@ logger = structlog.stdlib.get_logger("vagent.cascade")
 # Word evidence: speech long enough to take over waits at most this long for a transcript
 # that is not a backchannel; then it takes over anyway (never uninterruptible).
 WORDS_WAIT_S = 1.2
+# An utterance that begins this close to the end of a reply that asked a question answers
+# it: a turn, even when it is only "نعم" or "yes" (said over the agent's last words).
+ANSWER_TAIL_S = 1.0
 # Speech rate used to estimate a reply's length while its audio is still arriving.
 SPOKEN_CHARS_PER_S = 14.0
 
@@ -116,6 +119,9 @@ class CascadeSession:
         self._audible_spans: list[list[float]] = []  # [from, to] in stream seconds
         self._took_over = False
         self._awaiting_words: float | None = None  # long enough: its words decide (since)
+        self._words_from_s = 0.0  # where that speech began, in stream seconds
+        self._asking = False  # the reply being spoken ends with a question
+        self._reply_end_s: float | None = None  # where its audio ends, in stream seconds
         self._timed = False  # the last utterance came with its start time (judged by it)
         self._pending: list[tuple[str, float]] = []  # utterances not yet answered
         self._answering: asyncio.Task[None] | None = None
@@ -259,6 +265,7 @@ class CascadeSession:
     def _await_words(self) -> None:
         """Speech over the agent is long enough to take over: silent until its words come."""
         self._awaiting_words = time.monotonic()
+        self._words_from_s = self._sent_s - self._setup.barge_in_ms / 1000
         if self._paused_at is None:
             self._pause()
 
@@ -268,7 +275,7 @@ class CascadeSession:
         backchannel lets the agent go on. A partial backchannel decides nothing yet."""
         if self._awaiting_words is None or not text.strip():
             return
-        if not is_backchannel(text):
+        if not is_backchannel(text) or (final and self._answers_question(self._words_from_s)):
             self._take_over()
         elif final:
             self._backchannel_pauses.append(time.monotonic() - self._awaiting_words)
@@ -276,6 +283,15 @@ class CascadeSession:
             self._gate.reset()
             self.stats["backchannels"] += 1
             self._resume()
+
+    def _answers_question(self, start_s: float | None) -> bool:
+        """Whether an utterance over the agent is the answer to its question: the reply asked
+        something and the utterance began in its last ANSWER_TAIL_S. Then "نعم" or "yes" is a
+        turn, not a backchannel. Without the utterance's start, its arrival stands in."""
+        if not self._asking or self._reply_end_s is None:
+            return False
+        began = self._sent_s if start_s is None else start_s
+        return began >= self._reply_end_s - ANSWER_TAIL_S
 
     def _take_over(self) -> None:
         self._awaiting_words = None
@@ -298,7 +314,11 @@ class CascadeSession:
             self._words_heard(event.text, isinstance(event, Final))
             if not isinstance(event, Final) or not event.text.strip():
                 continue
-            if self._talked_over(event) and not self._took_over:
+            if (
+                self._talked_over(event)
+                and not self._took_over
+                and not self._answers_question(event.start_s)
+            ):
                 # Said over the agent and too short to take over: not a turn.
                 self.stats["dropped_utterances"] += 1
                 continue
@@ -365,6 +385,8 @@ class CascadeSession:
         played_from = time.monotonic()
         sent = 0
         self._paused_s = 0.0
+        self._asking = reply.rstrip().endswith(("?", "؟"))
+        self._reply_end_s = None
         try:
             async for pcm in self._tts.speak(self._speak_as(reply), self._setup.voice):
                 now = time.monotonic()
@@ -375,6 +397,8 @@ class CascadeSession:
                 sent += len(pcm)
                 self._playing_until = max(now, self._playing_until) + len(pcm) / bytes_per_s
                 await self._client.audio(pcm)
+            # All of it is on its way: where it ends, on the microphone stream's clock.
+            self._reply_end_s = self._sent_s + max(0.0, self._playing_until - time.monotonic())
         finally:
             heard_s = min(time.monotonic() - played_from - self._paused_s, sent / bytes_per_s)
             timing["heard_s"] = heard_s if sent else 0.0

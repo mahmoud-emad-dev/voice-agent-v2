@@ -284,3 +284,40 @@ async def test_with_word_evidence_long_speech_without_words_still_takes_over() -
         await asyncio.sleep(0.1)
     await w.browser.wait("interrupted")
     await w.stop()
+
+
+@pytest.mark.parametrize("setup", [SETUP, WORDS], ids=["level", "words"])
+async def test_a_short_answer_over_the_end_of_a_question_is_a_turn(setup: CascadeSetup) -> None:
+    """W1: "نعم" said over the last words of "…the black one?" answers it."""
+    w = World(tts=FakeTts(chunks=8, gap_s=0.0, chunk_s=0.1), setup=setup)
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("do you have it in black?")  # the fake model's reply repeats it: a question
+    await w.browser.wait("state")
+    await asyncio.sleep(0.6)  # 0.8 s of reply sent at once; its last second is playing
+    began = stream.sent_s
+    await w.session.audio(speech(400))  # long enough to take over (word mode: words decide)
+    stream.say("نعم", start_s=began)
+    first = await w.browser.wait("turn_done")
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    users = [m[2] for m in await w.stored() if m[0] == "user"]
+    assert users == ["do you have it in black?", "نعم"]
+    assert first["turn_id"]
+
+
+async def test_the_same_word_early_in_a_question_stays_a_backchannel() -> None:
+    w = World(tts=FakeTts(chunks=40, gap_s=0.05), setup=WORDS)
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("which of these do you want?")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.3)  # most of the reply is still to come
+    began = stream.sent_s
+    await w.session.audio(speech(400))
+    await w.browser.wait("hold")
+    stream.say("نعم", start_s=began)
+    await w.browser.wait("release")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert [m[2] for m in await w.stored() if m[0] == "user"] == ["which of these do you want?"]
