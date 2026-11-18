@@ -14,13 +14,14 @@ from tests.test_voice import Browser
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cascade import CascadeSession, CascadeSetup
-from vagent.application.ports import ModelError
+from vagent.application.ports import ModelError, ModelResponse, ToolCall
 from vagent.application.speech import SttConfig, TtsVoice
+from vagent.application.spoken import complete_sentences
 from vagent.application.turn_service import SessionBusy
 from vagent.bootstrap import build_turn_service, load_sites
 from vagent.config import Settings
 from vagent.domain.sessions import Scope
-from vagent.domain.turns import TurnRequest
+from vagent.domain.turns import ModelInfo, ModelTiming, TurnRequest, Usage
 
 pytestmark = pytest.mark.anyio
 
@@ -44,11 +45,12 @@ class World:
         tts: FakeTts | None = None,
         stt: FakeStt | None = None,
         setup: CascadeSetup = SETUP,
+        model: Any = None,
     ) -> None:
         self.setup = setup
         self.store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
         self.records: list[Any] = []
-        self.model = FakeTextModel()
+        self.model = model or FakeTextModel()
         self.service = build_turn_service(
             Settings(_env_file=None, model={"tools": True}),
             self.model,
@@ -321,3 +323,97 @@ async def test_the_same_word_early_in_a_question_stays_a_backchannel() -> None:
     await w.browser.wait("turn_done")
     await w.stop()
     assert [m[2] for m in await w.stored() if m[0] == "user"] == ["which of these do you want?"]
+
+
+class Writer:
+    """A model that writes its reply in steps: text, a pause (seconds) or a tool call."""
+
+    info = ModelInfo(route="fake", protocol="fake", model_id="writer")
+
+    def __init__(self, *steps: str | float | ToolCall) -> None:
+        self.steps = steps
+        self.log: list[str] = []  # what happened, in order
+
+    async def generate(
+        self, system: str, messages: Any, *, tools: Any = None, on_text: Any = None
+    ) -> ModelResponse:
+        text = ""
+        for step in self.steps:
+            if isinstance(step, float):
+                await asyncio.sleep(step)
+            elif isinstance(step, ToolCall):
+                await tools([step])
+                self.log.append("tool done")
+            else:
+                text += step
+                on_text(step)
+        timing = ModelTiming(ttft_ms=1.0, generation_ms=1.0, total_ms=1.0)
+        return ModelResponse(text, Usage(input_tokens=1, output_tokens=1), timing)
+
+
+class Ears(FakeTts):
+    def __init__(self, log: list[str]) -> None:
+        super().__init__()
+        self.log = log
+
+    async def speak(self, text: str, voice: TtsVoice) -> Any:
+        self.log.append(f"say {text}")
+        async for pcm in super().speak(text, voice):
+            yield pcm
+
+
+def test_sentences_are_cut_at_their_ends_never_inside_a_number() -> None:
+    assert complete_sentences("It costs 3.5 SAR. Want it? Yes") == (
+        ["It costs 3.5 SAR.", "Want it?"],
+        " Yes",
+    )
+    assert complete_sentences("عندنا سماعتين؟ الأولى") == (["عندنا سماعتين؟"], " الأولى")
+    assert complete_sentences("No end yet") == ([], "No end yet")
+
+
+async def test_the_reply_is_spoken_while_it_is_still_being_written() -> None:
+    model = Writer("Sure, one moment. ", 0.8, "The second sentence comes later.")
+    w = World(model=model)
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("hello")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    [turn] = [r for r in w.records if r.kind == "cascade_turn"]
+    assert turn.heard_to_first_audio_ms < turn.heard_to_reply_ms - 500
+    assert turn.heard_to_first_text_ms <= turn.heard_to_first_sentence_ms
+    assert w.tts.spoken == ["SURE, ONE MOMENT.", "THE SECOND SENTENCE COMES LATER."]
+    assert turn.stream_matches_reply
+    # Stored whole, as the turn wrote it: the same text a typed turn would store.
+    assert [m[2] for m in await w.stored() if m[0] == "assistant"] == [
+        "Sure, one moment. The second sentence comes later."
+    ]
+
+
+async def test_a_sentence_begun_before_a_tool_waits_for_its_result() -> None:
+    search = ToolCall("c1", "search_products", {"query": "Sony"})
+    model = Writer("Let me check. The cheapest", 0.2, search, " is 99 SAR.")
+    w = World(model=model, tts=Ears(model.log))
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("cheapest Sony?")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert model.log == ["say LET ME CHECK.", "tool done", "say THE CHEAPEST IS 99 SAR."]
+
+
+async def test_a_turn_that_fails_mid_reply_stores_nothing_and_says_no_more() -> None:
+    class Failing(Writer):
+        async def generate(self, *args: Any, **kwargs: Any) -> Any:
+            kwargs["on_text"]("Half of it. ")
+            await asyncio.sleep(0.3)
+            raise ModelError("unavailable", "dropped")
+
+    w = World(model=Failing())
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("hello")
+    done = await w.browser.wait("turn_done")
+    await w.stop()
+    assert done["failed"] == "unavailable"
+    assert [m for m in await w.stored() if m[0] == "assistant"] == []

@@ -312,8 +312,13 @@ class CascadeTurnRecord(BaseModel):
     tts_voice: str | None  # None: the provider's own voice for the language
     heard_chars: int
     said_chars: int
-    heard_to_reply_ms: float | None
-    reply_to_first_audio_ms: float | None
+    heard_to_reply_ms: float | None  # the whole reply written
+    # The reply is spoken sentence by sentence as it is written: its first text, and its
+    # first sentence released for speech (after any tool result it follows).
+    heard_to_first_text_ms: float | None = None
+    heard_to_first_sentence_ms: float | None = None
+    stream_matches_reply: bool = True  # what was spoken came from the stored reply's text
+    reply_to_first_audio_ms: float | None  # negative: speech began before the reply was whole
     heard_to_first_audio_ms: float | None
     audio_out_ms: float
     heard_ms: float  # of the reply's audio, played before the end or a takeover

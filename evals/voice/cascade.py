@@ -35,6 +35,7 @@ from evals.tools.checks import score
 from evals.voice.run import case_of, entities, load_clip, spoken_digits
 from evals.voice.synth import normalize
 from vagent.adapters.outbound.speech.groq import GroqWhisperStt
+from vagent.application.cascade import Sentences
 from vagent.application.speech import SttConfig, catalog_keyterms, keyterms_version
 from vagent.bootstrap import load_catalogs, load_sites
 
@@ -92,7 +93,10 @@ async def clip_row(
     catalog = catalogs.get(clip["site"])
     terms = catalog_keyterms(catalog.catalog) if catalog and args.keyterms == "on" else ()
     config = SttConfig(language=language if args.language == "pinned" else "multi", keyterms=terms)
-    heard, stt_s, utterances = await transcribe(stt, config, load_clip(args.clips, clip["id"]))
+    if args.transcripts:  # the transcript of an earlier run: no STT request
+        heard, stt_s, utterances = args.transcripts[clip["id"]], 0.0, 0
+    else:
+        heard, stt_s, utterances = await transcribe(stt, config, load_clip(args.clips, clip["id"]))
     said = tokens(clip["say"])
     row: dict[str, Any] = {
         "id": clip["id"],
@@ -116,7 +120,12 @@ async def clip_row(
         return row
     case = case_of(clip)
     message = heard or "…"
-    out = await call_api(message, {}, {"vars": case | {"message": message, "site_id": clip["site"]}})
+    timing: dict[str, float | None] = {}
+    reply = Sentences(timing)  # as the cascade speaks it: sentence by sentence
+    started = time.monotonic()
+    vars_ = case | {"message": message, "site_id": clip["site"]}
+    out = await call_api(message, {"emit": reply.feed}, {"vars": vars_})
+    done = time.monotonic()
     meta = out.get("metadata") or {}
     calls = meta.get("tool_calls") or []
     reply = out.get("output", "")
@@ -124,6 +133,10 @@ async def clip_row(
         "reply": reply,
         "tools": [(c["name"], c["status"], c.get("args")) for c in calls],
         "turn_ms": meta.get("turn_ms"),
+        "first_text_ms": _ms(started, timing.get("first_text")),
+        "first_sentence_ms": _ms(started, timing.get("first_sentence")),
+        "whole_reply_ms": _ms(started, done),
+        "text_model": meta.get("model_id"),
         "turn_cost_usd": meta.get("cost_usd"),
         "comparable": "page_context" not in case,
     }
@@ -137,12 +150,20 @@ async def clip_row(
     )
 
 
+def _ms(start: float, end: float | None) -> float | None:
+    return None if end is None else round((end - start) * 1000)
+
+
 def summary(rows: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, Any]:
     ents = [ok for r in rows for ok in r["entities"].values()]
     clean = [r for r in rows if r.get("condition") == "clean" and r.get("task")]
     scored = [r for r in clean if "pass" in r and r.get("comparable", True)]
     ms = sorted(r["stt_end_to_final_ms"] for r in rows)
     turn = sorted(r["turn_ms"] for r in rows if r.get("turn_ms") is not None)
+
+    def spread(key: str) -> dict[str, Any]:
+        values = sorted(r[key] for r in rows if r.get(key) is not None)
+        return {"p50": pct(values, 0.5), "p95": pct(values, 0.95), "n": len(values)}
 
     def pct(values: list[float], q: float) -> float | None:
         return values[min(len(values) - 1, int(len(values) * q))] if values else None
@@ -164,6 +185,10 @@ def summary(rows: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, A
         "all_answers": f"{sum(r.get('pass', False) for r in rows)}/{len(rows)}",
         "stt_end_to_final_ms": {"p50": pct(ms, 0.5), "p95": pct(ms, 0.95), "n": len(ms)},
         "turn_ms": {"p50": pct(turn, 0.5), "p95": pct(turn, 0.95), "n": len(turn)},
+        "first_text_ms": spread("first_text_ms"),
+        "first_sentence_ms": spread("first_sentence_ms"),
+        "whole_reply_ms": spread("whole_reply_ms"),
+        "text_model": next((r["text_model"] for r in rows if r.get("text_model")), None),
         "stt_requests": sum(r["stt_requests"] for r in rows),
         "stt_model": args.stt_model,
         "language_mode": args.language,
@@ -183,11 +208,15 @@ async def main() -> None:
     parser.add_argument("--language", choices=["pinned", "auto"], default="pinned")
     parser.add_argument("--keyterms", choices=["on", "off"], default="on")
     parser.add_argument("--turn", action="store_true", help="also run the text turn and score it")
+    parser.add_argument("--transcripts", type=Path, help="reuse the transcripts of a run's jsonl")
     parser.add_argument("--model-key-file", type=Path, help="the text model's key (with --turn)")
     parser.add_argument("--interval", type=float, default=3.5, help="seconds between clips")
     args = parser.parse_args()
     if args.model_key_file:  # the text model comes from VAGENT_MODEL__*, its key from a file
         os.environ["VAGENT_MODEL__API_KEY"] = args.model_key_file.read_text().strip()
+    if args.transcripts:
+        lines = args.transcripts.read_text(encoding="utf-8").splitlines()
+        args.transcripts = {r["id"]: r["heard"] for r in map(json.loads, filter(None, lines))}
     stt = GroqWhisperStt(api_key=args.stt_key_file.read_text().strip(), model=args.stt_model)
     sites = load_sites()
     catalogs = load_catalogs(sites)

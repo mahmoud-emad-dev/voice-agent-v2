@@ -58,3 +58,19 @@ def spoken_form(text: str) -> str:
     text = _AFTER.sub(lambda m: money(m[1], m[2]), text)
     text = _UNIT.sub(lambda m: f"{m[1]} {_UNITS[m[2]][pick]}", text)
     return _SEPARATED.sub(lambda m: m[0].replace(",", ""), text)
+
+
+# A sentence ends at . ! ? ؟ … or a line break followed by a space (a closing quote or
+# bracket stays with it): "3.5" and "e.g.," do not end one.
+_SENTENCE_END = re.compile(r"(?:[.!?؟…]+[\"'”)\]]*|\n)(?=\s)")
+
+
+def complete_sentences(text: str) -> tuple[list[str], str]:
+    """The finished sentences at the start of a reply still being written, and the rest."""
+    done: list[str] = []
+    start = 0
+    for end in _SENTENCE_END.finditer(text):
+        if sentence := text[start : end.end()].strip():
+            done.append(sentence)
+        start = end.end()
+    return done, text[start:]
