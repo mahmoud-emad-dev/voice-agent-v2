@@ -33,7 +33,12 @@ from typing import Any
 
 import structlog
 
-from vagent.application.interruption import BargeInGate, heard_part
+from vagent.application.interruption import (
+    BACKCHANNELS_VERSION,
+    BargeInGate,
+    heard_part,
+    is_backchannel,
+)
 from vagent.application.ports import ModelError
 from vagent.application.speech import (
     Final,
@@ -53,6 +58,9 @@ from vagent.observability.measurement import CascadeTurnRecord
 
 logger = structlog.stdlib.get_logger("vagent.cascade")
 
+# Word evidence: speech long enough to take over waits at most this long for a transcript
+# that is not a backchannel; then it takes over anyway (never uninterruptible).
+WORDS_WAIT_S = 1.2
 # Speech rate used to estimate a reply's length while its audio is still arriving.
 SPOKEN_CHARS_PER_S = 14.0
 
@@ -64,6 +72,9 @@ class CascadeSetup:
     barge_in_ms: int = 500
     barge_in_dbfs: float = -40.0
     pause_on_speech: bool = True  # as VoiceProfile.pause_on_speech
+    # As VoiceProfile.barge_in_words: speech long enough to take over pauses the agent, and
+    # its transcript decides: only a backchannel lets it go on, any other word takes over.
+    barge_in_words: bool = False
     max_session_s: int = 600
 
 
@@ -104,6 +115,7 @@ class CascadeSession:
         self._sent_s = 0.0  # seconds of audio sent to the STT stream
         self._audible_spans: list[list[float]] = []  # [from, to] in stream seconds
         self._took_over = False
+        self._awaiting_words: float | None = None  # long enough: its words decide (since)
         self._timed = False  # the last utterance came with its start time (judged by it)
         self._pending: list[tuple[str, float]] = []  # utterances not yet answered
         self._answering: asyncio.Task[None] | None = None
@@ -111,7 +123,14 @@ class CascadeSession:
         self._stopped = asyncio.Event()
         self._notes: set[asyncio.Future[None]] = set()  # browser messages sent from sync code
         self._end: EndReason = "visitor"
-        self.stats: dict[str, int] = {"turns": 0, "interruptions": 0, "dropped_utterances": 0}
+        self.stats: dict[str, int] = {
+            "turns": 0,
+            "interruptions": 0,
+            "dropped_utterances": 0,
+            "backchannels": 0,
+        }
+        # Seconds the agent stayed paused, from "long enough" to a finished backchannel.
+        self._backchannel_pauses: list[float] = []
 
     async def begin(self) -> VoiceStart:
         """Resolve the session (TurnService.voice_start); raises like it. Optional: `run`
@@ -187,8 +206,14 @@ class CascadeSession:
                 spans.append([self._sent_s, self._sent_s + seconds])
                 del spans[:-20]
             was_hearing = self._gate.hearing
-            if self._gate.push(pcm):
-                self._take_over()
+            if self._awaiting_words is not None:
+                if time.monotonic() - self._awaiting_words > WORDS_WAIT_S:
+                    self._take_over()  # long speech the STT has no words for yet
+            elif self._gate.push(pcm):
+                if self._setup.barge_in_words:
+                    self._await_words()
+                else:
+                    self._take_over()
             elif self._setup.pause_on_speech and self._gate.hearing != was_hearing:
                 if self._gate.hearing:
                     self._pause()
@@ -231,7 +256,29 @@ class CascadeSession:
             self._paused_s += paused
             self._paused_at = None
 
+    def _await_words(self) -> None:
+        """Speech over the agent is long enough to take over: silent until its words come."""
+        self._awaiting_words = time.monotonic()
+        if self._paused_at is None:
+            self._pause()
+
+    def _words_heard(self, text: str, final: bool) -> None:
+        """A transcript of speech awaiting its words. Judged on the whole utterance: any word
+        that is not a backchannel takes over at once; a finished utterance that is only a
+        backchannel lets the agent go on. A partial backchannel decides nothing yet."""
+        if self._awaiting_words is None or not text.strip():
+            return
+        if not is_backchannel(text):
+            self._take_over()
+        elif final:
+            self._backchannel_pauses.append(time.monotonic() - self._awaiting_words)
+            self._awaiting_words = None
+            self._gate.reset()
+            self.stats["backchannels"] += 1
+            self._resume()
+
     def _take_over(self) -> None:
+        self._awaiting_words = None
         self._unpause()
         self._took_over = True
         self._playing_until = 0.0
@@ -248,6 +295,7 @@ class CascadeSession:
 
     async def _read(self, stream: SttStream) -> None:
         async for event in stream.events():
+            self._words_heard(event.text, isinstance(event, Final))
             if not isinstance(event, Final) or not event.text.strip():
                 continue
             if self._talked_over(event) and not self._took_over:
@@ -386,5 +434,9 @@ class CascadeSession:
                 audio_out_ms=round((timing.get("audio_s") or 0.0) * 1000, 1),
                 heard_ms=round((timing.get("heard_s") or 0.0) * 1000, 1),
                 interrupted=interrupted,
+                barge_in_words=self._setup.barge_in_words,
+                backchannels_version=BACKCHANNELS_VERSION if self._setup.barge_in_words else None,
+                backchannel_pause_ms=[round(s * 1000, 1) for s in self._backchannel_pauses],
             )
         )
+        self._backchannel_pauses.clear()

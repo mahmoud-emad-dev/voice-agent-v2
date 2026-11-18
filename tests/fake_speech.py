@@ -9,7 +9,7 @@ import asyncio
 from collections.abc import AsyncIterator
 
 from vagent.application.ports import ModelError
-from vagent.application.speech import Final, SttConfig, SttEvent, TtsVoice
+from vagent.application.speech import Final, Partial, SttConfig, SttEvent, TtsVoice
 
 
 class FakeSttStream:
@@ -23,6 +23,10 @@ class FakeSttStream:
 
     def say(self, text: str, start_s: float | None = None) -> None:
         self._events.put_nowait(Final(text, start_s=start_s))
+
+    def hear(self, text: str) -> None:
+        """Words so far in the utterance in progress (a partial transcript)."""
+        self._events.put_nowait(Partial(text))
 
     @property
     def sent_s(self) -> float:

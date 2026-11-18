@@ -71,6 +71,9 @@ class VoiceProfile(BaseModel):
     # App mode: pause the agent's audio as soon as speech starts, resume it if the speech
     # is rejected; so the agent falls silent at once while the takeover is still undecided.
     pause_on_speech: bool = True
+    # Cascade only (it has the transcript): speech that lasts `barge_in_ms` pauses the agent
+    # and its words decide; only a backchannel ("آه", "تمام", "uh-huh") lets the agent go on.
+    barge_in_words: bool = False
     # Which voice lane serves the site, and the one used instead when this deployment cannot
     # start it (its provider is not configured). "native": one realtime speech model
     # (`model`, `voice`). "cascade": speech-to-text -> the typed turn -> text-to-speech,

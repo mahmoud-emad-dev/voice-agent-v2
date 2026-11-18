@@ -269,6 +269,7 @@ def _session(
             barge_in_ms=profile.barge_in_ms,
             barge_in_dbfs=profile.barge_in_dbfs,
             pause_on_speech=profile.pause_on_speech,
+            barge_in_words=profile.barge_in_words,
             max_session_s=profile.max_session_s,
         ),
         client=client,

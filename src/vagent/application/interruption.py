@@ -19,6 +19,8 @@ knob P9 tunes against the turn-taking clips, and a model-based detector replaces
 it measurably wins there.
 """
 
+import hashlib
+import re
 from collections import deque
 
 import numpy as np
@@ -106,3 +108,30 @@ def heard_part(text: str, fraction: float) -> str:
     if cut < len(text) and not text[cut].isspace():
         cut = max(text.rfind(" ", 0, cut), 0)  # a word half heard is not kept
     return text[:cut].rstrip()
+
+
+# Words that acknowledge without taking the turn, in the visitor's languages (normalized as
+# by `_words`). Written before any P9 measurement of it; a word joins only with evidence.
+_ARABIC = "اه ااه ايوه ايوا ايو اي ايه ه هه مم م امم هم اها همم تمام طيب طب ماشي اوكي اوك صح صحيح زين نعم اكيد حلو كويس مظبوط بالظبط يب يس"  # noqa: E501, RUF001
+_ENGLISH = "uh huh uhhuh uh-huh mhm mm hmm hm yeah yes yep yup ok okay right sure alright cool"
+BACKCHANNELS = frozenset(_ARABIC.split() + _ENGLISH.split())
+# Recorded with each cascade turn, so a result names the exact list it was measured with.
+BACKCHANNELS_VERSION = hashlib.sha256("\n".join(sorted(BACKCHANNELS)).encode()).hexdigest()[:12]
+# More words than this is a sentence, whatever they are.
+MAX_BACKCHANNEL_WORDS = 3
+_ARABIC_MARKS = re.compile(r"[\u064b-\u065f\u0670\u0640]")  # diacritics, dagger alef, tatweel
+_REPEATS = re.compile(r"(.)\1{2,}")  # "ممممم", "ahhh": one sound held
+
+
+def is_backchannel(text: str) -> bool:
+    """Whether a transcript is only an acknowledgement ("آه", "تمام", "uh-huh"): heard over
+    the agent, it lets the agent go on; any other word is a takeover."""
+    words = _words(text)
+    return 0 < len(words) <= MAX_BACKCHANNEL_WORDS and all(w in BACKCHANNELS for w in words)
+
+
+def _words(text: str) -> list[str]:
+    text = _ARABIC_MARKS.sub("", text.casefold())
+    text = text.translate(str.maketrans("أإآٱىةؤئ", "اااايهوي"))
+    text = re.sub(r"[^\w\s-]", " ", text)
+    return [_REPEATS.sub(r"\1\1", w).strip("-") for w in text.split() if w.strip("-")]

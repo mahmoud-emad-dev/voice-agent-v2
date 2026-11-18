@@ -3,6 +3,7 @@ providers. These tests prove what the application does (one business path, stora
 voice channel, session ownership, turn-taking, failures), not the providers."""
 
 import asyncio
+import dataclasses
 from typing import Any
 
 import numpy as np
@@ -38,7 +39,13 @@ def speech(ms: int) -> bytes:
 
 
 class World:
-    def __init__(self, tts: FakeTts | None = None, stt: FakeStt | None = None) -> None:
+    def __init__(
+        self,
+        tts: FakeTts | None = None,
+        stt: FakeStt | None = None,
+        setup: CascadeSetup = SETUP,
+    ) -> None:
+        self.setup = setup
         self.store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
         self.records: list[Any] = []
         self.model = FakeTextModel()
@@ -59,7 +66,7 @@ class World:
             tts=self.tts,
             service=self.service,
             request=TurnRequest(site_id=SITE, message="voice"),
-            setup=SETUP,
+            setup=self.setup,
             client=self.browser,
             record=self.records.append,
             speak_as=lambda text: text.upper(),
@@ -221,3 +228,59 @@ async def test_audio_faster_than_speech_closes_the_cascade_too() -> None:
         await w.session.audio(second)
     assert await asyncio.wait_for(w.task, 5) == "audio_flood"
     assert stream.sent_s < 7
+
+
+WORDS = dataclasses.replace(SETUP, barge_in_words=True)
+
+
+async def test_with_word_evidence_a_backchannel_lets_the_agent_go_on() -> None:
+    w = World(tts=FakeTts(chunks=30, gap_s=0.05), setup=WORDS)
+    stream = await w.start()
+    stream.say("first question")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.3)
+    await w.session.audio(speech(400))  # long enough to take over: paused, words decide
+    await w.browser.wait("hold")
+    stream.hear("تمام")  # a partial backchannel decides nothing yet
+    await asyncio.sleep(0.1)
+    assert not w.browser.of("release") and not w.browser.of("interrupted")
+    stream.say("تمام")  # the whole utterance was only that
+    await w.browser.wait("release")
+    first = await w.browser.wait("turn_done")
+    await w.stop()
+    assert not first["interrupted"] and not w.browser.of("interrupted")
+    assert [m[2] for m in await w.stored() if m[0] == "user"] == ["first question"]
+    [turn] = [r for r in w.records if r.kind == "cascade_turn"]
+    assert turn.barge_in_words and turn.backchannels_version
+    assert len(turn.backchannel_pause_ms) == 1 and turn.backchannel_pause_ms[0] >= 100
+
+
+@pytest.mark.parametrize("words", ["تمام، أضفها", "لا استنى"])
+async def test_with_word_evidence_any_other_word_takes_over(words: str) -> None:
+    w = World(tts=FakeTts(chunks=40, gap_s=0.05), setup=WORDS)
+    stream = await w.start()
+    stream.say("first question")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.3)
+    await w.session.audio(speech(400))
+    await w.browser.wait("hold")
+    stream.hear(words)  # the first word may be a backchannel; the utterance is not
+    await w.browser.wait("interrupted")
+    stream.say(words)
+    await w.browser.wait("turn_done")
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    assert [m[2] for m in await w.stored() if m[0] == "user"] == ["first question", words]
+
+
+async def test_with_word_evidence_long_speech_without_words_still_takes_over() -> None:
+    w = World(tts=FakeTts(chunks=60, gap_s=0.05), setup=WORDS)
+    stream = await w.start()
+    stream.say("first question")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.3)
+    for _ in range(16):  # 1.6 s of speech, and the STT says nothing
+        await w.session.audio(speech(100))
+        await asyncio.sleep(0.1)
+    await w.browser.wait("interrupted")
+    await w.stop()

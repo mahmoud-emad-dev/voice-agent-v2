@@ -17,7 +17,7 @@ from tests.fake_voice import FakeConnection, FakeVoice
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice, parse
-from vagent.application.interruption import BargeInGate, heard_part
+from vagent.application.interruption import BargeInGate, heard_part, is_backchannel
 from vagent.application.ports import ModelError, ToolCall, ToolDeclaration
 from vagent.application.realtime import (
     AudioOut,
@@ -628,3 +628,22 @@ async def test_without_pause_on_speech_the_agent_plays_on_until_decided() -> Non
     await session.audio(quiet(500))
     await w.stop()
     assert not w.browser.of("hold") and not w.browser.of("release")
+
+
+@pytest.mark.parametrize(
+    ("text", "backchannel"),
+    [
+        ("آه", True),
+        ("أيوَه.", True),
+        ("ممممم", True),
+        ("Uh-huh.", True),
+        ("تمام تمام", True),
+        ("تمام، أضفها", False),  # starts like one; the utterance is a request
+        ("لا استنى", False),
+        ("stop", False),
+        ("٣ قطع", False),
+        ("", False),
+    ],
+)
+def test_only_an_acknowledgement_counts_as_a_backchannel(text: str, backchannel: bool) -> None:
+    assert is_backchannel(text) is backchannel

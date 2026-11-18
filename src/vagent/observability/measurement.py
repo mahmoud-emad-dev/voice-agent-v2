@@ -318,6 +318,11 @@ class CascadeTurnRecord(BaseModel):
     audio_out_ms: float
     heard_ms: float  # of the reply's audio, played before the end or a takeover
     interrupted: bool
+    # Word evidence for barge-in (interruption.is_backchannel), the lexicon it used, and how
+    # long each backchannel over this reply kept the agent paused before it went on.
+    barge_in_words: bool = False
+    backchannels_version: str | None = None
+    backchannel_pause_ms: list[float] = []
 
 
 class VoiceSessionRecord(BaseModel):
