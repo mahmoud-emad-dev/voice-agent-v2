@@ -22,6 +22,12 @@ stated time, and to be able to delete it.
 Not kept: audio, account data, the quote a preference was checked against, request bodies
 or headers in logs.
 
+Who hears the visitor's voice: the speech providers of the site's voice lane, while a voice
+connection is open, and nothing is kept on our side. Native lane: the realtime model's
+provider. Cascade lane: the configured speech-to-text and text-to-speech providers, plus the
+text model as for typed turns. The Groq speech adapters are used for evaluation with test
+clips only and are not configured for visitors' audio.
+
 ## Delete my data
 
 `DELETE /api/v1/widget/visitor` with the visitor's token (the widget's "Delete my data",
