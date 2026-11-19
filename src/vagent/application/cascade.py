@@ -127,6 +127,7 @@ class CascadeSession:
         self._sent_s = 0.0  # seconds of audio sent to the STT stream
         self._audible_spans: list[list[float]] = []  # [from, to] in stream seconds
         self._took_over = False
+        self._took_over_at: float | None = None  # the last takeover, for the next turn's timing
         self._awaiting_words: float | None = None  # long enough: its words decide (since)
         self._words_from_s = 0.0  # where that speech began, in stream seconds
         self._asking = False  # the reply being spoken ends with a question
@@ -306,6 +307,7 @@ class CascadeSession:
         self._awaiting_words = None
         self._unpause()
         self._took_over = True
+        self._took_over_at = time.monotonic()
         self._playing_until = 0.0
         self._gate.reset()
         self.stats["interruptions"] += 1
@@ -354,7 +356,8 @@ class CascadeSession:
                 "shop_cart": self.shop_cart,
             }
         )
-        timing: dict[str, float | None] = {"heard": heard_at}
+        timing: dict[str, float | None] = {"heard": heard_at, "took_over": self._took_over_at}
+        self._took_over_at = None
         reply = Sentences(timing)
         # The reply is spoken sentence by sentence while the turn is still writing it.
         handling = asyncio.create_task(
@@ -365,6 +368,19 @@ class CascadeSession:
         speaking = self._speaking = asyncio.create_task(self._speak(reply, timing))
         failure: BaseException | None = None
         try:
+            await asyncio.wait({handling, speaking}, return_when=asyncio.FIRST_COMPLETED)
+            if speaking.cancelled() and not handling.done():
+                # Taken over while the reply was still being written: the visitor has moved
+                # on, so the rest is not written. Their words and what they heard are kept
+                # (the turn stores nothing until the model is done; its tools only read or
+                # propose).
+                handling.cancel()
+                await asyncio.gather(handling, return_exceptions=True)
+                await self._store_reply(reply.text, timing, interrupted=True, words=words)
+                self.stats["turns"] += 1
+                await self._client.message("turn_done", turn_id=reply.turn_id, interrupted=True)
+                self._record_turn(reply.turn_id or "", words, reply.text, timing, True, True)
+                return
             result = await handling
         except (ModelError, SessionBusy) as error:
             speaking.cancel()  # nothing of a failed turn is stored, so nothing more is said
@@ -429,8 +445,14 @@ class CascadeSession:
             timing["audio_s"] = sent / bytes_per_s
 
     async def _store_reply(
-        self, reply: str, timing: dict[str, float | None], interrupted: bool
+        self,
+        reply: str,
+        timing: dict[str, float | None],
+        interrupted: bool,
+        words: str | None = None,
     ) -> None:
+        """Store the reply as far as it was heard; with `words`, the visitor's message too
+        (a turn cut before the service stored it)."""
         said = reply
         if interrupted:
             # The share of the reply's audio that played. While the speech engine was still
@@ -438,13 +460,16 @@ class CascadeSession:
             audio_s = max(timing.get("audio_s") or 0.0, len(reply) / SPOKEN_CHARS_PER_S)
             said = heard_part(reply, (timing.get("heard_s") or 0.0) / audio_s)
             said = f"{said} …" if said else ""
-        if not said or self._key is None:
+        now = datetime.now(UTC)
+        messages = []
+        if words:
+            messages.append(SessionMessage(role="user", content=words, channel="voice", at=now))
+        if said:
+            messages.append(SessionMessage(role="assistant", content=said, channel="voice", at=now))
+        if not messages or self._key is None:
             return
-        message = SessionMessage(
-            role="assistant", content=said, channel="voice", at=datetime.now(UTC)
-        )
         try:
-            await self._service.voice_append(self._key, [message])
+            await self._service.voice_append(self._key, messages)
         except Exception as error:  # the next turns are still served and stored
             logger.warning("cascade reply not stored", error=type(error).__name__)
 
@@ -483,6 +508,7 @@ class CascadeSession:
                 stream_matches_reply=stream_matches,
                 reply_to_first_audio_ms=ms("reply", "first_audio"),
                 heard_to_first_audio_ms=ms("heard", "first_audio"),
+                takeover_to_first_audio_ms=ms("took_over", "first_audio"),
                 audio_out_ms=round((timing.get("audio_s") or 0.0) * 1000, 1),
                 heard_ms=round((timing.get("heard_s") or 0.0) * 1000, 1),
                 interrupted=interrupted,

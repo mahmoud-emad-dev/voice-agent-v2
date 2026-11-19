@@ -320,6 +320,8 @@ class CascadeTurnRecord(BaseModel):
     stream_matches_reply: bool = True  # what was spoken came from the stored reply's text
     reply_to_first_audio_ms: float | None  # negative: speech began before the reply was whole
     heard_to_first_audio_ms: float | None
+    # From the takeover that led to this turn to its first audio (None: no takeover).
+    takeover_to_first_audio_ms: float | None = None
     audio_out_ms: float
     heard_ms: float  # of the reply's audio, played before the end or a takeover
     interrupted: bool

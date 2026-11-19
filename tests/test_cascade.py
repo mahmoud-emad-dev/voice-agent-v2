@@ -333,12 +333,14 @@ class Writer:
     def __init__(self, *steps: str | float | ToolCall) -> None:
         self.steps = steps
         self.log: list[str] = []  # what happened, in order
+        self.calls = 0
 
     async def generate(
         self, system: str, messages: Any, *, tools: Any = None, on_text: Any = None
     ) -> ModelResponse:
         text = ""
-        for step in self.steps:
+        self.calls += 1
+        for step in self.steps if self.calls == 1 else ("Sure.",):  # later turns: short
             if isinstance(step, float):
                 await asyncio.sleep(step)
             elif isinstance(step, ToolCall):
@@ -417,3 +419,31 @@ async def test_a_turn_that_fails_mid_reply_stores_nothing_and_says_no_more() -> 
     await w.stop()
     assert done["failed"] == "unavailable"
     assert [m for m in await w.stored() if m[0] == "assistant"] == []
+
+
+async def test_a_takeover_while_the_reply_is_written_answers_at_once() -> None:
+    """The visitor moved on: the old reply is not finished first."""
+    model = Writer("Here is the first part of a long answer. ", 4.0, "This is never written.")
+    w = World(model=model, tts=FakeTts(chunks=40, gap_s=0.05))
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("tell me everything")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.5)
+    await w.session.audio(speech(400))
+    await w.browser.wait("interrupted")
+    first = await w.browser.wait("turn_done", within=1)
+    assert first["interrupted"]
+    stream.say("just the price")
+    await w.browser.wait("turn_done", 2, within=3.5)  # the old turn alone needed 4 s more
+    await w.stop()
+    assert [m[1:] for m in await w.stored()] == [
+        ("voice", "tell me everything"),
+        ("voice", next(m[2] for m in await w.stored() if m[0] == "assistant")),
+        ("voice", "just the price"),
+        ("voice", "Sure."),
+    ]
+    cut = next(m[2] for m in await w.stored() if m[0] == "assistant")
+    assert cut.startswith("Here is") and cut.endswith(" …")
+    cut_turn, next_turn = [r for r in w.records if r.kind == "cascade_turn"]
+    assert cut_turn.interrupted and next_turn.takeover_to_first_audio_ms < 2000
