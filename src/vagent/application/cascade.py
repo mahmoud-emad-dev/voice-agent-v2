@@ -133,7 +133,9 @@ class CascadeSession:
         self._asking = False  # the reply being spoken ends with a question
         self._reply_end_s: float | None = None  # where its audio ends, in stream seconds
         self._timed = False  # the last utterance came with its start time (judged by it)
-        self._pending: list[tuple[str, float]] = []  # utterances not yet answered
+        # Utterances not yet answered: text, when its final came, and when its speech ended
+        # (from the final's end in the stream; None when the STT gives no times).
+        self._pending: list[tuple[str, float, float | None]] = []
         self._answering: asyncio.Task[None] | None = None
         self._speaking: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
@@ -335,18 +337,20 @@ class CascadeSession:
                 continue
             self._took_over = False
             self._timed = event.start_s is not None
-            self._pending.append((event.text.strip(), time.monotonic()))
+            now = time.monotonic()
+            ended = None if event.end_s is None else now - max(0.0, self._sent_s - event.end_s)
+            self._pending.append((event.text.strip(), now, ended))
             if self._answering is None or self._answering.done():
                 self._answering = asyncio.create_task(self._answer())
 
     async def _answer(self) -> None:
         while self._pending:
-            words = " ".join(text for text, _ in self._pending)[:MAX_MESSAGE_CHARS]
-            heard_at = self._pending[-1][1]
+            words = " ".join(text for text, _, _ in self._pending)[:MAX_MESSAGE_CHARS]
+            _, heard_at, ended_at = self._pending[-1]
             self._pending.clear()
-            await self._turn(words, heard_at)
+            await self._turn(words, heard_at, ended_at)
 
-    async def _turn(self, words: str, heard_at: float) -> None:
+    async def _turn(self, words: str, heard_at: float, ended_at: float | None = None) -> None:
         await self._client.message("heard", text=words)
         request = self._request.model_copy(
             update={
@@ -356,7 +360,11 @@ class CascadeSession:
                 "shop_cart": self.shop_cart,
             }
         )
-        timing: dict[str, float | None] = {"heard": heard_at, "took_over": self._took_over_at}
+        timing: dict[str, float | None] = {
+            "speech_end": ended_at,
+            "heard": heard_at,
+            "took_over": self._took_over_at,
+        }
         self._took_over_at = None
         reply = Sentences(timing)
         # The reply is spoken sentence by sentence while the turn is still writing it.
@@ -502,6 +510,7 @@ class CascadeSession:
                 tts_voice=self._setup.voice.voice,
                 heard_chars=len(words),
                 said_chars=len(reply),
+                speech_end_to_heard_ms=ms("speech_end", "heard"),
                 heard_to_reply_ms=ms("heard", "reply"),
                 heard_to_first_text_ms=ms("heard", "first_text"),
                 heard_to_first_sentence_ms=ms("heard", "first_sentence"),

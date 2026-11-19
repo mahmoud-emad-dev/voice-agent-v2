@@ -48,14 +48,18 @@ from evals.voice.synth import normalize
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.adapters.outbound.speech.groq import GroqOrpheusTts, GroqWhisperStt, tts_parts
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
+from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.catalog_sync import build_catalog
-from vagent.application.ports import CatalogSnapshot
+from vagent.application.ports import CatalogSnapshot, ModelError
 from vagent.application.services.catalog import CatalogService
+from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import TurnService
 from vagent.application.voice import VoiceClient, VoicePricing, VoiceSession
 from vagent.bootstrap import (
     build_commerce,
+    build_model,
     build_turn_service,
     load_catalogs,
     load_sites,
@@ -82,6 +86,17 @@ OFFSETS_S = (0.6, 1.4, 2.2)  # after the answer's first audio
 # cancellation (about -30 dB) by default; 0.3 is a speaker with no cancellation at all
 # (the widget then mutes the microphone while the agent speaks).
 ECHO_GAIN = 0.03
+CASCADE_FIELDS = {
+    "speech_end_to_heard_ms",
+    "heard_to_first_text_ms",
+    "heard_to_first_sentence_ms",
+    "heard_to_reply_ms",
+    "heard_to_first_audio_ms",
+    "takeover_to_first_audio_ms",
+    "audio_out_ms",
+    "interrupted",
+    "stream_matches_reply",
+}
 
 
 class Ear(VoiceClient):
@@ -182,7 +197,11 @@ class World:
         commerce: dict[str, Any] = (
             {"secrets_dir": args.commerce_secrets} if args.commerce_secrets else {}
         )
-        self.settings = Settings(_env_file=None, model={"tools": True}, commerce=commerce)
+        self.lane: str = args.lane
+        if self.lane == "cascade":  # the text model the cascade's turns call: VAGENT_MODEL__*
+            self.settings = Settings(_env_file=None, commerce=commerce)
+        else:  # native voice turns never call the text model
+            self.settings = Settings(_env_file=None, model={"tools": True}, commerce=commerce)
         self.sites = load_sites(extra=args.sites_extra)
         self.store = InMemorySessionStore(idle_ttl_s=3600, max_sessions=500)
         self.records: list[Any] = []
@@ -207,6 +226,13 @@ class World:
             self.vad[name] = int(value) if value.isdigit() else value
         self.shop_carts: dict[str, str] = {}
         self.service: TurnService | None = None
+        self.catalogs: dict[str, CatalogService] = {}
+        if self.lane == "cascade":
+            stt_key = args.stt_key_file.read_text().strip()
+            self.stt = GroqWhisperStt(api_key=stt_key, model=args.stt_model)
+            self.tts = BudgetedTts(GroqOrpheusTts(api_key=stt_key), args.tts_budget)
+            self.stt_language: str = args.stt_language
+            self.tts_voice: str | None = args.tts_voice
 
     async def start(self) -> None:
         catalogs = load_catalogs(self.sites)
@@ -217,9 +243,11 @@ class World:
             await source.aclose()
             catalogs[site_id] = CatalogService(build_catalog(snapshot, self.sites[site_id]))
             self.shop_carts[site_id] = (await shop.read_cart(None)).handle
+        self.catalogs = catalogs
+        text_model = build_model(self.settings.model) if self.lane == "cascade" else FakeTextModel()
         self.service = build_turn_service(
             self.settings,
-            FakeTextModel(),  # voice turns never call the text model
+            text_model,
             sessions=self.store,
             record=self.records.append,
             sites=self.sites,
@@ -233,7 +261,7 @@ class World:
         update = {"model": self.model, "thinking": thinking} | self.vad
         return VoiceProfile.model_validate(base.model_dump() | update)
 
-    async def session(self, site_id: str, case: dict[str, Any]) -> tuple[VoiceSession, Ear]:
+    async def session(self, site_id: str, case: dict[str, Any]) -> tuple[Any, Ear]:
         assert self.service is not None
         site = self.sites[site_id]
         session_id = None
@@ -255,6 +283,8 @@ class World:
             page=page,
             shop_cart=self.shop_carts.get(site_id),
         )
+        if self.lane == "cascade":
+            return self.cascade(site, request, ear), ear
         voice = VoiceSession(
             port=self.port,
             service=self.service,
@@ -265,6 +295,60 @@ class World:
             pricing=self.pricing,
         )
         return voice, ear
+
+    def cascade(self, site: Site, request: TurnRequest, ear: Ear) -> CascadeSession:
+        """As the voice socket builds it (adapters/inbound/http/voice.py), on the challenger
+        providers."""
+        profile = self.profile(site)
+        language = profile.language_code or "multi"
+        catalog = self.catalogs.get(site.site_id)
+        keyterms = catalog_keyterms(catalog.catalog) if catalog else ()
+        stt_language = language if self.stt_language == "pinned" else "multi"
+        return CascadeSession(
+            stt=self.stt,
+            tts=self.tts,
+            service=self.service,  # type: ignore[arg-type]
+            request=request,
+            setup=CascadeSetup(
+                stt=SttConfig(language=stt_language, keyterms=keyterms),
+                voice=TtsVoice(voice=self.tts_voice, language=language),
+                barge_in_ms=profile.barge_in_ms,
+                barge_in_dbfs=profile.barge_in_dbfs,
+                pause_on_speech=profile.pause_on_speech,
+                barge_in_words=profile.barge_in_words,
+            ),
+            client=ear,
+            record=self.records.append,
+        )
+
+
+class BudgetedTts:
+    """The speech engine within the free tier: at most one request per `gap_s` (10 a
+    minute) and `budget` requests in the run; past the budget, or at the provider's first
+    rate limit, every request fails at once and the run is stopped."""
+
+    def __init__(self, tts: GroqOrpheusTts, budget: int, gap_s: float = 6.5) -> None:
+        self._tts, self.budget, self._gap_s = tts, budget, gap_s
+        self.model, self.rate = tts.model, tts.rate
+        self.requests = 0
+        self.stopped: str | None = None
+        self._last = 0.0
+
+    async def speak(self, text: str, voice: TtsVoice) -> Any:
+        for part in tts_parts(text):
+            if self.stopped or self.requests >= self.budget:
+                self.stopped = self.stopped or "budget"
+                raise ModelError("rate_limited", f"stopped: {self.stopped}")
+            await asyncio.sleep(max(0.0, self._last + self._gap_s - time.monotonic()))
+            self._last = time.monotonic()
+            self.requests += 1
+            try:
+                async for pcm in self._tts.speak(part, voice):
+                    yield pcm
+            except ModelError as error:
+                if error.kind == "rate_limited":
+                    self.stopped = f"provider 429: {error}"
+                raise
 
 
 _UNITS = (
@@ -357,11 +441,16 @@ async def answer(world: World, clips: Path, clip: dict[str, Any]) -> dict[str, A
         voice.stop()
         await task
         feeder.cancel()
-    turns = [
-        r
-        for r in world.records[seen:]
-        if r.kind == "voice_turn" and r.connection_id == voice.connection_id
-    ]
+    if world.lane == "cascade":  # the text turns of this voice session: tools, events, cost
+        turns = [
+            r for r in world.records[seen:] if r.kind == "turn" and r.session_id == voice.session_id
+        ]
+    else:
+        turns = [
+            r
+            for r in world.records[seen:]
+            if r.kind == "voice_turn" and r.connection_id == voice.connection_id
+        ]
     heard = "".join(f["text"] for _, f in ear.of("heard", start))
     reply = "".join(f["text"] for _, f in ear.of("said", start))
     calls = [c.model_dump() for t in turns for c in t.tool_calls]
@@ -383,9 +472,16 @@ async def answer(world: World, clips: Path, clip: dict[str, Any]) -> dict[str, A
         "answered_before_speech_end": early is not None and early < end,
         "turns": len(turns),
         "cost_usd": round(sum(t.cost_usd or 0 for t in turns), 6),
-        "tool_silence_ms": [t.tool_silence_ms for t in turns if t.tool_silence_ms is not None],
+        "tool_silence_ms": [
+            t.tool_silence_ms for t in turns if getattr(t, "tool_silence_ms", None) is not None
+        ],
         "spoke_before_tool": [
-            t.spoke_before_tool for t in turns if t.spoke_before_tool is not None
+            t.spoke_before_tool for t in turns if getattr(t, "spoke_before_tool", None) is not None
+        ],
+        "cascade": [
+            r.model_dump(include=CASCADE_FIELDS)
+            for r in world.records[seen:]
+            if r.kind == "cascade_turn" and r.connection_id == voice.connection_id
         ],
     }
     row["entities"] = entities(clip.get("entities", []), heard, calls)
@@ -579,6 +675,12 @@ async def main() -> None:
     parser.add_argument("--split", choices=["dev", "held"], help="voice_v1: only this split")
     parser.add_argument("--base-clips", type=Path, help="voice_v0 clips (the long question)")
     parser.add_argument("--commerce-secrets", type=Path)
+    parser.add_argument("--lane", choices=["native", "cascade"], default="native")
+    parser.add_argument("--stt-key-file", type=Path, help="cascade: the challenger's key")
+    parser.add_argument("--stt-model", default="whisper-large-v3")
+    parser.add_argument("--stt-language", choices=["auto", "pinned"], default="auto")
+    parser.add_argument("--tts-voice", help="cascade: the speech voice (default: the adapter's)")
+    parser.add_argument("--tts-budget", type=int, default=60, help="cascade: speech requests")
     args = parser.parse_args()
 
     manifest = yaml.safe_load(args.manifest.read_text(encoding="utf-8"))
@@ -611,6 +713,8 @@ async def main() -> None:
 
     async def one(clip: dict[str, Any], offset: float | None) -> None:
         async with gate:
+            if world.lane == "cascade" and world.tts.stopped:
+                return  # the free tier's limit or the run's budget: no more clips
             try:
                 if offset is None:
                     row = await answer(world, args.clips, clip)
@@ -638,6 +742,14 @@ async def main() -> None:
     result["set"] = manifest["version"] + (f"/{args.split}" if args.split else "")
     result["set_sha256"] = hashlib.sha256(args.manifest.read_bytes()).hexdigest()[:16]
     result["parallel"] = args.parallel
+    result["lane"] = args.lane
+    if args.lane == "cascade":
+        result["lane"] = (
+            "cascade: challenger providers (Groq Whisper batch + Orpheus, no streaming TTS)"
+        )
+        result["text_model"] = world.settings.model.model_id
+        result["tts_requests"] = world.tts.requests
+        result["tts_stopped"] = world.tts.stopped
     print(json.dumps(result, ensure_ascii=False, indent=1))
     with args.out.open("a", encoding="utf-8") as out:
         out.write(json.dumps({"summary": result}, ensure_ascii=False) + "\n")

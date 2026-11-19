@@ -21,8 +21,8 @@ class FakeSttStream:
         self.ends = 0
         self._events: asyncio.Queue[SttEvent | None] = asyncio.Queue()
 
-    def say(self, text: str, start_s: float | None = None) -> None:
-        self._events.put_nowait(Final(text, start_s=start_s))
+    def say(self, text: str, start_s: float | None = None, end_s: float | None = None) -> None:
+        self._events.put_nowait(Final(text, start_s=start_s, end_s=end_s))
 
     def hear(self, text: str) -> None:
         """Words so far in the utterance in progress (a partial transcript)."""

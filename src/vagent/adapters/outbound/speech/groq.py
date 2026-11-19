@@ -39,6 +39,9 @@ MAX_PROMPT_CHARS = 600  # well inside Whisper's 224-token prompt for short terms
 DEFAULT_VOICE = "fahad"
 
 
+_LIMIT = re.compile(r"\(([A-Z]{2,5})\)")
+
+
 class _Http:
     def __init__(self, api_key: str, base_url: str, timeout_s: float) -> None:
         self._client = httpx2.AsyncClient(
@@ -56,9 +59,12 @@ class _Http:
             raise ModelError("unavailable", type(error).__name__) from error
         if response.status_code != 200:
             retry = response.headers.get("retry-after")
+            # Which limit refused it ("... requests per day (RPD) ..."): its short name only;
+            # the provider's message also names the organization.
+            limit = _LIMIT.search(response.text)
             raise ModelError(
                 error_kind_for_status(response.status_code),
-                f"{path} {response.status_code}",
+                f"{path} {response.status_code}" + (f" {limit.group(1)}" if limit else ""),
                 status=response.status_code,
                 retry_after_s=float(retry) if retry and retry.replace(".", "").isdigit() else None,
             )

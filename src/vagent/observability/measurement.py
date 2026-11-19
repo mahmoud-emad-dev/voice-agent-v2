@@ -312,6 +312,9 @@ class CascadeTurnRecord(BaseModel):
     tts_voice: str | None  # None: the provider's own voice for the language
     heard_chars: int
     said_chars: int
+    # End of the visitor's speech (the STT final's end time) to that final: endpointing and
+    # transcription. None when the STT gives no times.
+    speech_end_to_heard_ms: float | None = None
     heard_to_reply_ms: float | None  # the whole reply written
     # The reply is spoken sentence by sentence as it is written: its first text, and its
     # first sentence released for speech (after any tool result it follows).

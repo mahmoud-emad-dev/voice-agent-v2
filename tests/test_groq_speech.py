@@ -70,3 +70,29 @@ def test_keyterms_become_a_bounded_prompt_and_wav_round_trips() -> None:
     pcm = tone(100)
     assert pcm_of(wav(pcm, 24000), 24000) == pcm
     assert len(pcm_of(wav(pcm, 48000), 24000)) == len(pcm) // 2  # resampled to the port's rate
+
+
+def test_a_streamed_wav_with_placeholder_sizes_is_read_to_its_end() -> None:
+    """The speech engine answers with a streamed WAV: its RIFF and data sizes are 0xFFFFFFFF."""
+    pcm = tone(300)
+    data = bytearray(wav(pcm, 24000))
+    data[4:8] = data[40:44] = b"\xff\xff\xff\xff"
+    assert pcm_of(bytes(data), 24000) == pcm
+
+
+async def test_a_refusal_names_the_limit_and_never_the_organization() -> None:
+    import httpx2
+
+    from vagent.adapters.outbound.speech.groq import _Http
+    from vagent.application.ports import ModelError
+
+    body = '{"error":{"message":"Limit reached in organization `org_X`: requests per day (RPD)"}}'
+    http = _Http("unused", "https://example.invalid", 5.0)
+    http._client = httpx2.AsyncClient(
+        transport=httpx2.MockTransport(lambda request: httpx2.Response(429, text=body)),
+        base_url="https://example.invalid",
+    )
+    with pytest.raises(ModelError) as refused:
+        await http.post("/audio/speech", json={})
+    assert refused.value.kind == "rate_limited"
+    assert "RPD" in str(refused.value) and "org_X" not in str(refused.value)

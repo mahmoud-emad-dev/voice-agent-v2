@@ -447,3 +447,15 @@ async def test_a_takeover_while_the_reply_is_written_answers_at_once() -> None:
     assert cut.startswith("Here is") and cut.endswith(" …")
     cut_turn, next_turn = [r for r in w.records if r.kind == "cascade_turn"]
     assert cut_turn.interrupted and next_turn.takeover_to_first_audio_ms < 2000
+
+
+async def test_each_turn_records_the_time_from_the_end_of_speech_to_its_transcript() -> None:
+    w = World()
+    stream = await w.start()
+    await w.session.audio(speech(1000))  # 1 s of audio sent; the speech ended at 0.6 s
+    stream.say("hello", start_s=0.1, end_s=0.6)
+    await w.browser.wait("turn_done")
+    await w.stop()
+    [turn] = [r for r in w.records if r.kind == "cascade_turn"]
+    assert turn.speech_end_to_heard_ms == pytest.approx(400, abs=60)
+    assert turn.heard_to_first_audio_ms is not None

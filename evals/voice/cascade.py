@@ -233,6 +233,9 @@ async def main() -> None:
             rows.append(row)
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             print(row["id"], row["wer"], row.get("pass"), row["heard"][:60], flush=True)
+            if any("rate_limited" in str(r) for r in row.get("reasons", [])):
+                print("stopped: the provider's rate limit (free tier)", flush=True)
+                break  # never retry into a limit: the run is rerun later, paced
             await asyncio.sleep(args.interval)  # the free tier's requests per minute
     print(json.dumps(summary(rows, args), ensure_ascii=False, indent=1))
 
