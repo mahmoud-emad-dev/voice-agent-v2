@@ -25,7 +25,8 @@ or headers in logs.
 Who hears the visitor's voice: the speech providers of the site's voice lane, while a voice
 connection is open, and nothing is kept on our side. Native lane: the realtime model's
 provider. Cascade lane: the configured speech-to-text and text-to-speech providers, plus the
-text model as for typed turns. The Groq speech adapters are used for evaluation with test
+text model as for typed turns. With word evidence on the native lane, the configured
+speech-to-text provider also hears the speech held while the agent talks (only that). The Groq speech adapters are used for evaluation with test
 clips only and are not configured for visitors' audio.
 
 ## Delete my data

@@ -344,6 +344,8 @@ class VoiceSessionRecord(BaseModel):
         "stored",
         "interruptions",
         "barge_ins_rejected",
+        "backchannels",
+        "side_stt_s",
         "cancelled_calls",
         "provider_connections",
         "resumed",
@@ -375,6 +377,11 @@ class VoiceSessionRecord(BaseModel):
     interruptions: int
     # App-owned barge-in: speech over the agent that was too short to take over.
     barge_ins_rejected: int = 0
+    # Word evidence (barge_in_words): held speech its words showed to be a backchannel, and
+    # the seconds of held speech sent to the side speech-to-text.
+    backchannels: int = 0
+    side_stt_s: float = 0.0
+    backchannels_version: str | None = None
     cancelled_calls: int
     provider_connections: int
     resumed: int

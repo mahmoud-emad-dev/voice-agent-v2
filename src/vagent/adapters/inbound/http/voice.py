@@ -243,6 +243,11 @@ async def voice_socket(socket: WebSocket) -> None:
 def _session(
     lane: Lane, profile: VoiceProfile, request: TurnRequest, client: VoiceClient, state: Any
 ) -> Session:
+    language = profile.language_code or "multi"  # set for cascade (VoiceProfile checks)
+    # The site's catalog as it is now (a synchronized shop's swaps in at each sync).
+    catalog = state.catalogs.get(request.site_id)
+    keyterms = catalog_keyterms(catalog.catalog) if catalog else ()
+    stt = SttConfig(language=profile.stt_language or language, keyterms=keyterms)
     if lane == "native":
         return VoiceSession(
             port=state.voice_port,
@@ -253,18 +258,18 @@ def _session(
             record=state.voice_recorder,
             pricing=state.voice_pricing,
             max_reconnects=state.settings.voice.max_reconnects,
+            # Word evidence on the native lane: the configured speech-to-text hears only
+            # the speech held over the agent (none configured: the length rule decides).
+            words=state.stt_port,
+            words_config=stt,
         )
-    language = profile.language_code or "multi"  # set for cascade (VoiceProfile checks)
-    # The site's catalog as it is now (a synchronized shop's swaps in at each sync).
-    catalog = state.catalogs.get(request.site_id)
-    keyterms = catalog_keyterms(catalog.catalog) if catalog else ()
     return CascadeSession(
         stt=state.stt_port,
         tts=state.tts_port,
         service=state.turn_service,
         request=request,
         setup=CascadeSetup(
-            stt=SttConfig(language=profile.stt_language or language, keyterms=keyterms),
+            stt=stt,
             voice=TtsVoice(voice=profile.tts_voice, language=language),
             barge_in_ms=profile.barge_in_ms,
             barge_in_dbfs=profile.barge_in_dbfs,

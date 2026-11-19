@@ -52,6 +52,7 @@ from vagent.adapters.outbound.speech.groq import GroqOrpheusTts, GroqWhisperStt,
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.catalog_sync import build_catalog
+from vagent.application.interruption import WORDS_WAIT_S
 from vagent.application.ports import CatalogSnapshot, ModelError
 from vagent.application.services.catalog import CatalogService
 from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
@@ -227,6 +228,12 @@ class World:
         self.shop_carts: dict[str, str] = {}
         self.service: TurnService | None = None
         self.catalogs: dict[str, CatalogService] = {}
+        # Native lane + barge_in_words: the side speech-to-text that hears held speech.
+        self.words: GroqWhisperStt | None = None
+        self.words_wait_s: float = args.words_wait or WORDS_WAIT_S
+        if self.lane == "native" and args.stt_key_file:
+            key = args.stt_key_file.read_text().strip()
+            self.words = GroqWhisperStt(api_key=key, model=args.stt_model)
         if self.lane == "cascade":
             stt_key = args.stt_key_file.read_text().strip()
             self.stt = GroqWhisperStt(api_key=stt_key, model=args.stt_model)
@@ -293,8 +300,20 @@ class World:
             client=ear,
             record=self.records.append,
             pricing=self.pricing,
+            words=self.words,
+            words_config=self.words_config(site),
+            words_wait_s=self.words_wait_s,
         )
         return voice, ear
+
+    def words_config(self, site: Site) -> SttConfig:
+        """As the voice socket gives it: the site's language, pinned (auto detection fails on
+        one-word utterances: "زين زين" came back as German)."""
+        profile = self.profile(site)
+        catalog = self.catalogs.get(site.site_id)
+        keyterms = catalog_keyterms(catalog.catalog) if catalog else ()
+        language = profile.stt_language or profile.language_code or "multi"
+        return SttConfig(language=language, keyterms=keyterms)
 
     def cascade(self, site: Site, request: TurnRequest, ear: Ear) -> CascadeSession:
         """As the voice socket builds it (adapters/inbound/http/voice.py), on the challenger
@@ -680,6 +699,9 @@ async def main() -> None:
     parser.add_argument("--stt-model", default="whisper-large-v3")
     parser.add_argument("--stt-language", choices=["auto", "pinned"], default="auto")
     parser.add_argument("--tts-voice", help="cascade: the speech voice (default: the adapter's)")
+    parser.add_argument(
+        "--words-wait", type=float, help="native words: seconds to wait for words (eval knob)"
+    )
     parser.add_argument("--tts-budget", type=int, default=60, help="cascade: speech requests")
     args = parser.parse_args()
 
@@ -743,6 +765,12 @@ async def main() -> None:
     result["set_sha256"] = hashlib.sha256(args.manifest.read_bytes()).hexdigest()[:16]
     result["parallel"] = args.parallel
     result["lane"] = args.lane
+    if world.words is not None:
+        sessions = [r for r in world.records if r.kind == "voice_session"]
+        result["words"] = "batch side-STT (Groq Whisper, no partials): not production's figures"
+        result["backchannels"] = sum(r.backchannels for r in sessions)
+        result["side_stt_s"] = round(sum(r.side_stt_s for r in sessions), 1)
+        result["words_wait_s"] = world.words_wait_s
     if args.lane == "cascade":
         result["lane"] = (
             "cascade: challenger providers (Groq Whisper batch + Orpheus, no streaming TTS)"

@@ -81,7 +81,9 @@ class World:
         profile: VoiceProfile = PROFILE,
         service: TurnService | None = None,
         store: InMemorySessionStore | None = None,
+        words: Any = None,
     ) -> None:
+        self.words = words
         self.store = store or InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
         self.records: list[Any] = []
         self.service: TurnService = service or build_turn_service(
@@ -113,6 +115,7 @@ class World:
             client=self.browser,
             record=self.records.append,
             pricing=PRICING,
+            words=self.words,
         )
 
     async def start(
@@ -647,3 +650,67 @@ async def test_without_pause_on_speech_the_agent_plays_on_until_decided() -> Non
 )
 def test_only_an_acknowledgement_counts_as_a_backchannel(text: str, backchannel: bool) -> None:
     assert is_backchannel(text) is backchannel
+
+
+# --- word evidence on the native lane (D-086) ---------------------------------------------
+
+WORDS = APP.model_copy(update={"barge_in_words": True})
+
+
+async def test_held_speech_whose_words_are_a_backchannel_never_reaches_the_provider() -> None:
+    from tests.fake_speech import FakeStt
+
+    stt = FakeStt()
+    w = World(profile=WORDS, words=stt)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(500))  # long enough to take over: its words decide
+    side = await stt.stream()
+    await session.audio(speech(200))
+    side.say("طيب")
+    await w.browser.wait("release")
+    await w.stop()
+    assert all(chunk == bytes(len(chunk)) for chunk in conn.audio)  # silence only
+    assert not w.browser.of("interrupted")
+    assert sum(map(len, side.audio)) >= len(speech(600))  # the side STT heard the held speech
+    [record] = [r for r in w.records if r.kind == "voice_session"]
+    assert record.backchannels == 1 and record.side_stt_s >= 0.6 and record.interruptions == 0
+
+
+async def test_held_speech_whose_words_take_over_reaches_the_provider_whole() -> None:
+    from tests.fake_speech import FakeStt
+
+    stt = FakeStt()
+    w = World(profile=WORDS, words=stt)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    said = [speech(500), speech(300), speech(200)]
+    await session.audio(said[0])
+    side = await stt.stream()
+    await session.audio(said[1])
+    await session.audio(said[2])
+    side.say("لا استنى، الأرخص")
+    await w.browser.wait("interrupted")
+    await asyncio.sleep(0.05)
+    await w.stop()
+    sent = b"".join(conn.audio)
+    held = b"".join(said)
+    assert sent.endswith(held)  # replayed from its start: nothing of the request is cut
+
+
+async def test_held_speech_without_words_takes_over_after_the_wait() -> None:
+    from tests.fake_speech import FakeStt
+
+    stt = FakeStt()
+    w = World(profile=WORDS, words=stt)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(500))
+    for _ in range(14):  # 1.4 s more of speech; the side STT says nothing
+        await session.audio(speech(100))
+        await asyncio.sleep(0.1)
+    await w.browser.wait("interrupted")
+    await w.stop()
