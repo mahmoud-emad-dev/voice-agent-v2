@@ -171,3 +171,49 @@ async def test_tool_calls_are_answered_on_the_same_socket(turn_closes_at_call: b
     (declaration,) = seen[0]["setup"]["tools"][0]["functionDeclarations"]
     assert declaration["behavior"] == "BLOCKING"
     assert declaration["parameters"] == {"type": "OBJECT", "properties": {}}
+
+
+@pytest.mark.anyio
+async def test_a_reply_still_arriving_never_times_out_but_a_silent_model_does() -> None:
+    """The bound is on silence: a Live model writes at about speaking pace."""
+
+    async def slow(session: ServerConnection, *_: Any) -> None:
+        for word in ("one ", "two ", "three "):
+            await session.send(
+                json.dumps({"serverContent": {"outputTranscription": {"text": word}}})
+            )
+            await asyncio.sleep(0.4)  # 1.2 s in all, beyond the 0.6 s bound
+        await reply(session)
+
+    async def silent(session: ServerConnection, *_: Any) -> None:
+        await session.send(json.dumps({"serverContent": {"outputTranscription": {"text": "Hm"}}}))
+        await asyncio.sleep(2)
+
+    async with live_server(slow) as (url, _):
+        model = make_model(url)
+        model._timeout_s = 0.6
+        assert (await model.generate("s", MESSAGES)).text == "one two three"
+    async with live_server(silent) as (url, _):
+        model = make_model(url)
+        model._timeout_s = 0.6
+        with pytest.raises(ModelError) as stalled:
+            await model.generate("s", MESSAGES)
+        assert stalled.value.kind == "timeout"
+
+
+@pytest.mark.anyio
+async def test_a_reply_that_never_ends_is_cut_at_the_hard_total() -> None:
+    async def endless(session: ServerConnection, *_: Any) -> None:
+        while True:
+            await session.send(
+                json.dumps({"serverContent": {"outputTranscription": {"text": "a "}}})
+            )
+            await asyncio.sleep(0.1)
+
+    async with live_server(endless) as (url, _):
+        model = make_model(url)
+        model._max_reply_s = 0.8
+        started = time.perf_counter()
+        with pytest.raises(ModelError) as cut:
+            await model.generate("s", MESSAGES)
+        assert cut.value.kind == "timeout" and time.perf_counter() - started < 2
