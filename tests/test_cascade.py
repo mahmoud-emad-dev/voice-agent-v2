@@ -16,7 +16,7 @@ from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.ports import ModelError, ModelResponse, ToolCall
 from vagent.application.speech import SttConfig, TtsVoice
-from vagent.application.spoken import complete_sentences
+from vagent.application.spoken import complete_sentences, first_chunk
 from vagent.application.turn_service import SessionBusy
 from vagent.bootstrap import build_turn_service, load_sites
 from vagent.config import Settings
@@ -459,3 +459,26 @@ async def test_each_turn_records_the_time_from_the_end_of_speech_to_its_transcri
     [turn] = [r for r in w.records if r.kind == "cascade_turn"]
     assert turn.speech_end_to_heard_ms == pytest.approx(400, abs=60)
     assert turn.heard_to_first_audio_ms is not None
+
+
+def test_the_first_chunk_may_end_at_a_clause_once_it_is_a_phrase() -> None:
+    assert first_chunk("عندنا سماعة سوني بسعر حلو جداً، وكمان في بوز") == (
+        "عندنا سماعة سوني بسعر حلو جداً،",
+        " وكمان في بوز",
+    )
+    assert first_chunk("Yes, we do") == (None, "Yes, we do")  # too short to stand alone
+    assert first_chunk("The price is 1,299 SAR for the") == (None, "The price is 1,299 SAR for the")
+    assert first_chunk("Sure. And then, more words here") == ("Sure.", " And then, more words here")
+
+
+async def test_the_first_clause_is_spoken_before_its_sentence_ends() -> None:
+    model = Writer("We have two Sony headphones in stock, ", 0.8, "the cheaper one is 299 SAR.")
+    w = World(model=model)
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("which Sony?")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    [turn] = [r for r in w.records if r.kind == "cascade_turn"]
+    assert w.tts.spoken == ["WE HAVE TWO SONY HEADPHONES IN STOCK,", "THE CHEAPER ONE IS 299 SAR."]
+    assert turn.heard_to_first_audio_ms < turn.heard_to_reply_ms - 500

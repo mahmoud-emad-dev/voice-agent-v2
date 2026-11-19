@@ -74,3 +74,21 @@ def complete_sentences(text: str) -> tuple[list[str], str]:
             done.append(sentence)
         start = end.end()
     return done, text[start:]
+
+
+# The first chunk of a reply may end at a clause (، , ; :) rather than a sentence, once it is
+# long enough to sound like a phrase: the visitor hears the agent seconds sooner, since a
+# model writes its first sentence at about speaking pace. "1,299" is not a clause end.
+_CLAUSE_END = re.compile(r"[،,;:](?=\s)")
+MIN_FIRST_CHUNK_CHARS = 25
+
+
+def first_chunk(text: str) -> tuple[str | None, str]:
+    """The reply's first speakable chunk, if one is finished, and the rest."""
+    done, _ = complete_sentences(text)
+    if done:  # a whole first sentence: that is the chunk
+        return done[0], text[text.index(done[0]) + len(done[0]) :]
+    for end in _CLAUSE_END.finditer(text):
+        if end.end() >= MIN_FIRST_CHUNK_CHARS:
+            return text[: end.end()].strip(), text[end.end() :]
+    return None, text

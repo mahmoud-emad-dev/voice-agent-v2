@@ -28,6 +28,31 @@ import numpy as np
 FRAME_MS = 20
 
 
+# Speech over the agent long enough to take over waits this long at most for its words; then
+# it takes over anyway (a long takeover is not transcribed before it ends).
+WORDS_WAIT_S = 1.2
+# An utterance that begins this close to the end of a reply that asked a question answers
+# it: a turn, even when it is only "نعم" or "yes" (said over the agent's last words).
+ANSWER_TAIL_S = 1.0
+
+
+def asks(reply: str) -> bool:
+    """Whether a reply ends with a question (its answer may be one backchannel word)."""
+    return reply.rstrip().endswith(("?", "؟"))
+
+
+def word_decision(text: str, final: bool, answers_question: bool) -> str | None:
+    """What the words of speech over the agent decide, judged on the whole utterance (both
+    voice lanes, D-086): any word that is not a backchannel takes over ("take_over"); a
+    finished utterance of backchannels only lets the agent go on ("go_on"), unless it
+    answers the agent's question; a partial backchannel decides nothing yet (None)."""
+    if not text.strip():
+        return None
+    if not is_backchannel(text) or (final and answers_question):
+        return "take_over"
+    return "go_on" if final else None
+
+
 class BargeInGate:
     """One playback's decision. Feed it the held microphone audio with `push`; it answers
     True once the speech is long enough to take over, and `held()` then returns the audio

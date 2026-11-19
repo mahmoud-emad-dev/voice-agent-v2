@@ -35,10 +35,13 @@ from typing import Any
 import structlog
 
 from vagent.application.interruption import (
+    ANSWER_TAIL_S,
     BACKCHANNELS_VERSION,
+    WORDS_WAIT_S,
     BargeInGate,
+    asks,
     heard_part,
-    is_backchannel,
+    word_decision,
 )
 from vagent.application.ports import ModelError
 from vagent.application.speech import (
@@ -50,7 +53,7 @@ from vagent.application.speech import (
     TtsVoice,
     keyterms_version,
 )
-from vagent.application.spoken import complete_sentences, spoken_form
+from vagent.application.spoken import complete_sentences, first_chunk, spoken_form
 from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart
 from vagent.application.voice import PLAYBACK_TAIL_S, AudioBudget, EndReason, VoiceClient
 from vagent.domain.sessions import SessionKey, SessionMessage
@@ -67,12 +70,6 @@ from vagent.observability.measurement import CascadeTurnRecord
 
 logger = structlog.stdlib.get_logger("vagent.cascade")
 
-# Word evidence: speech long enough to take over waits at most this long for a transcript
-# that is not a backchannel; then it takes over anyway (never uninterruptible).
-WORDS_WAIT_S = 1.2
-# An utterance that begins this close to the end of a reply that asked a question answers
-# it: a turn, even when it is only "نعم" or "yes" (said over the agent's last words).
-ANSWER_TAIL_S = 1.0
 # Speech rate used to estimate a reply's length while its audio is still arriving.
 SPOKEN_CHARS_PER_S = 14.0
 
@@ -285,11 +282,12 @@ class CascadeSession:
         """A transcript of speech awaiting its words. Judged on the whole utterance: any word
         that is not a backchannel takes over at once; a finished utterance that is only a
         backchannel lets the agent go on. A partial backchannel decides nothing yet."""
-        if self._awaiting_words is None or not text.strip():
+        if self._awaiting_words is None:
             return
-        if not is_backchannel(text) or (final and self._answers_question(self._words_from_s)):
+        decision = word_decision(text, final, self._answers_question(self._words_from_s))
+        if decision == "take_over":
             self._take_over()
-        elif final:
+        elif decision == "go_on":
             self._backchannel_pauses.append(time.monotonic() - self._awaiting_words)
             self._awaiting_words = None
             self._gate.reset()
@@ -435,7 +433,7 @@ class CascadeSession:
         self._reply_end_s = None
         try:
             async for sentence in reply:
-                self._asking = sentence.endswith(("?", "؟"))  # the last one decides
+                self._asking = asks(sentence)  # the last one decides
                 async for pcm in self._tts.speak(self._speak_as(sentence), self._setup.voice):
                     now = time.monotonic()
                     if first:
@@ -530,7 +528,8 @@ class CascadeSession:
 
 
 class Sentences:
-    """A turn's reply as it is written, released sentence by sentence for speech.
+    """A turn's reply as it is written, released sentence by sentence for speech (the first
+    chunk may end at a clause: spoken.first_chunk).
 
     Fed the turn's events. A sentence is released only while no tool is running: what the
     model writes after a tool call comes after its verified result, and a sentence it began
@@ -543,6 +542,7 @@ class Sentences:
         self._timing = timing
         self._rest = ""
         self._tools = 0
+        self._first = True  # nothing released yet
         self._ready: asyncio.Queue[str | None] = asyncio.Queue()
 
     def feed(self, event: TurnEvent) -> None:
@@ -571,6 +571,12 @@ class Sentences:
     def _release(self) -> None:
         if self._tools:
             return
+        if self._first:  # the first chunk may end at a clause, to be heard sooner
+            chunk, self._rest = first_chunk(self._rest)
+            if chunk is None:
+                return
+            self._first = False
+            self._put(chunk)
         done, self._rest = complete_sentences(self._rest)
         for sentence in done:
             self._put(sentence)

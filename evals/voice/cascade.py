@@ -124,7 +124,10 @@ async def clip_row(
     reply = Sentences(timing)  # as the cascade speaks it: sentence by sentence
     started = time.monotonic()
     vars_ = case | {"message": message, "site_id": clip["site"]}
-    out = await call_api(message, {"emit": reply.feed}, {"vars": vars_})
+    options: dict[str, Any] = {"emit": reply.feed}
+    if args.spoken:  # the cascade's voice rules, as its turns are answered
+        options["spoken_by"] = "eval-voice"
+    out = await call_api(message, options, {"vars": vars_})
     done = time.monotonic()
     meta = out.get("metadata") or {}
     calls = meta.get("tool_calls") or []
@@ -193,6 +196,7 @@ def summary(rows: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, A
         "stt_model": args.stt_model,
         "language_mode": args.language,
         "keyterms": args.keyterms,
+        "voice_rules": args.spoken,
         "set": f"{args.manifest.name}",
     }
 
@@ -208,6 +212,7 @@ async def main() -> None:
     parser.add_argument("--language", choices=["pinned", "auto"], default="pinned")
     parser.add_argument("--keyterms", choices=["on", "off"], default="on")
     parser.add_argument("--turn", action="store_true", help="also run the text turn and score it")
+    parser.add_argument("--spoken", action="store_true", help="--turn under the voice rules")
     parser.add_argument("--transcripts", type=Path, help="reuse the transcripts of a run's jsonl")
     parser.add_argument("--model-key-file", type=Path, help="the text model's key (with --turn)")
     parser.add_argument("--interval", type=float, default=3.5, help="seconds between clips")
