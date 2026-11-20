@@ -372,6 +372,10 @@ class CascadeSession:
         handling.add_done_callback(lambda _: reply.close())
         self._gate.reset()
         speaking = self._speaking = asyncio.create_task(self._speak(reply, timing))
+        # A speech failure (a rate limit) is handled by how the turn ends: below when the
+        # reply is stored, or not at all when the turn fails or the visitor leaves. It is
+        # marked read here so that no path leaves it for the event loop to report.
+        speaking.add_done_callback(_read_error)
         failure: BaseException | None = None
         try:
             await asyncio.wait({handling, speaking}, return_when=asyncio.FIRST_COMPLETED)
@@ -525,6 +529,11 @@ class CascadeSession:
             )
         )
         self._backchannel_pauses.clear()
+
+
+def _read_error(task: asyncio.Task[None]) -> None:
+    if not task.cancelled():
+        task.exception()
 
 
 class Sentences:

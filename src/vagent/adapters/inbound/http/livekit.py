@@ -145,7 +145,21 @@ async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> 
         cart = start.get("shop_cart") if isinstance(start.get("shop_cart"), str) else None
         refused = await serve(client, client.inbound(), found, page, cart, state)
     except TimeoutError:
-        refused = "no_visitor"
+        # Which step never came, for whoever reads the log: the visitor never joined; joined
+        # but its data never reached the agent (start is resent, so this means the media
+        # path, UDP or TCP to the LiveKit server, does not work from here); or the agent
+        # itself never connected.
+        joined = any(p.identity == visitor for p in room.remote_participants.values())
+        refused = "no_start" if joined else "no_visitor"
+        if not room.isconnected():
+            refused = "agent_not_connected"
+        logger.warning(
+            "livekit room gave up waiting",
+            room=room_name,
+            refused=refused,
+            visitor_track=client.heard_track,
+            any_data=client.any_data,
+        )
     except Exception:
         logger.exception("livekit room failed", room=room_name)
         refused = "error"
@@ -174,6 +188,8 @@ class RoomClient(VoiceClient):
         self._visitor = visitor
         self.bytes_in = 0
         self.bytes_out = 0
+        self.heard_track = False  # the visitor's microphone track reached the agent
+        self.any_data = False  # any data packet from the visitor reached the agent
         loop = asyncio.get_running_loop()
         self.started: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._ready: asyncio.Future[tuple[int, int]] = loop.create_future()
@@ -199,6 +215,7 @@ class RoomClient(VoiceClient):
     def _data(self, packet: rtc.DataPacket) -> None:
         if packet.participant is None or packet.participant.identity != self._visitor:
             return  # only the visitor this room was made for is heard
+        self.any_data = True
         if packet.topic != TOPIC or len(packet.data) > _MAX_PACKET:
             return
         # A bound per room, so one tab cannot grow the API's memory through the queue.
@@ -227,6 +244,7 @@ class RoomClient(VoiceClient):
         self, track: rtc.Track, _: rtc.RemoteTrackPublication, who: rtc.RemoteParticipant
     ) -> None:
         if who.identity == self._visitor and track.kind == rtc.TrackKind.KIND_AUDIO:
+            self.heard_track = True
             self._spawn(self._listen(track))
 
     def _left(self, who: rtc.RemoteParticipant) -> None:

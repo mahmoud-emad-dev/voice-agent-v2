@@ -12,9 +12,6 @@ node_modules/
 
 # Local only: working notes, plans, handoffs, experiments
 /local/
-/CLAUDE.md
-/AGENTS.md
-/.claude/
 
 # Benchmark ledgers are measured per machine and kept out of the repo
 /benchmarks/*.jsonl

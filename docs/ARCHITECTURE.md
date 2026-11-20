@@ -228,6 +228,7 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 - Records: `voice_turn` (latency to first audio, interruption, tool calls and the silence they caused, tokens by modality, list price), `voice_session` (end reason, reconnects, bytes, cost) and `voice_client` (what the browser measured: end of speech to first sound, interruption to silence).
 
 ## Cascade voice and app-owned barge-in (P9)
+- Which lane where, and why public defaults to text: [ADR 0013](adr/0013-voice-lanes.md).
 - Voice is an opt-in beta (D-089): offered only on the sites the deployment names in `VAGENT_VOICE__SITES`, with a "Beta" label on the microphone; the server refuses tickets elsewhere. Public defaults to text.
 - A site's `VoiceProfile.lane` picks `native` or `cascade` and an optional `fallback_lane`; a connection starts on the first lane whose providers are configured. A fallback is a configuration switch, never a mid-call failover (D-084).
 - Cascade: `CascadeSession` (`application/cascade.py`) speaks the same browser protocol as `VoiceSession`. Browser audio goes to an `STTPort` stream; each finished utterance is a typed turn through `TurnService.handle(spoken_by=...)` (same context, tools, authority and storage, voice rules); the reply is spoken while it is written, first clause then sentence by sentence, never while a tool runs (`Sentences`, D-087); `TTSPort` turns each piece into audio. The user message is stored by the turn, the reply as far as it was heard.

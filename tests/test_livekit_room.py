@@ -76,3 +76,48 @@ async def test_visitor_data_beyond_the_rate_or_size_bound_is_dropped() -> None:
     room.handlers["participant_disconnected"](SimpleNamespace(identity="v-me"))
     heard = [item async for item in client.inbound()]
     assert heard == [{"type": "mic_pause"}] * 50 + [{"type": "mic_resume"}]
+
+
+class JoinedRoom(FakeRoom):
+    """A room the agent connects to and the visitor joins, but no data of theirs arrives
+    (as when the media path to the LiveKit server is blocked)."""
+
+    def __init__(self, visitor: str | None) -> None:
+        super().__init__()
+        who = {"p": SimpleNamespace(identity=visitor)} if visitor else {}
+        self.remote_participants = who
+
+    async def connect(self, url: str, token: str) -> None:
+        pass
+
+    def isconnected(self) -> bool:
+        return True
+
+    async def disconnect(self) -> None:
+        pass
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("visitor", "reason"), [("v-me", "no_start"), (None, "no_visitor")])
+async def test_a_room_that_never_hears_start_says_which_step_was_missing(
+    monkeypatch: pytest.MonkeyPatch, visitor: str | None, reason: str
+) -> None:
+    from livekit import rtc
+
+    from vagent.adapters.inbound.http import livekit
+
+    logged: list[dict[str, Any]] = []
+    monkeypatch.setattr(rtc, "Room", lambda: JoinedRoom(visitor))
+    monkeypatch.setattr(livekit.logger, "warning", lambda event, **f: logged.append(f))
+    monkeypatch.setattr(livekit.logger, "info", lambda event, **f: logged.append(f))
+    settings = SimpleNamespace(
+        livekit=SimpleNamespace(
+            url="ws://lk",
+            api_key=SimpleNamespace(get_secret_value=lambda: "k"),
+            api_secret=SimpleNamespace(get_secret_value=lambda: "s"),
+            join_timeout_s=0.2,
+        )
+    )
+    await livekit.host_room("dev-x", "v-me", None, SimpleNamespace(settings=settings))  # type: ignore[arg-type]
+    assert logged[0]["refused"] == reason and logged[0]["any_data"] is False
+    assert logged[-1]["refused"] == reason  # the room's closing record says it too

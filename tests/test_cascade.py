@@ -4,6 +4,7 @@ voice channel, session ownership, turn-taking, failures), not the providers."""
 
 import asyncio
 import dataclasses
+import gc
 from typing import Any
 
 import numpy as np
@@ -419,6 +420,30 @@ async def test_a_turn_that_fails_mid_reply_stores_nothing_and_says_no_more() -> 
     await w.stop()
     assert done["failed"] == "unavailable"
     assert [m for m in await w.stored() if m[0] == "assistant"] == []
+
+
+async def test_speech_that_fails_while_the_turn_is_written_leaves_no_error_unread() -> None:
+    """The speech engine gives up (a rate limit) while the model is still writing, then the
+    visitor leaves: the speech failure is read, not left for the event loop to report."""
+
+    class Slow(Writer):
+        async def generate(self, *args: Any, **kwargs: Any) -> Any:
+            kwargs["on_text"]("This first sentence is long enough to be spoken. ")
+            await asyncio.sleep(5)
+            raise AssertionError("never reached: the visitor leaves first")
+
+    unread: list[dict[str, Any]] = []
+    asyncio.get_running_loop().set_exception_handler(lambda _, context: unread.append(context))
+    w = World(model=Slow(), tts=FakeTts(fail_after=0))
+    stream = await w.start()
+    await w.session.audio(speech(20))
+    stream.say("hello")
+    await w.browser.wait("heard")
+    await asyncio.sleep(0.3)  # the first sentence was spoken, and its speech failed
+    await w.stop()
+    del w, stream  # an unread task exception is reported when the task is collected
+    gc.collect()
+    assert unread == []
 
 
 async def test_a_takeover_while_the_reply_is_written_answers_at_once() -> None:
