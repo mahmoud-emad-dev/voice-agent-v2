@@ -27,7 +27,8 @@ connection is open, and nothing is kept on our side. Native lane: the realtime m
 provider. Cascade lane: the configured speech-to-text and text-to-speech providers, plus the
 text model as for typed turns. With word evidence on the native lane, the configured
 speech-to-text provider also hears the speech held while the agent talks (only that). The Groq speech adapters are used for evaluation with test
-clips only and are not configured for visitors' audio.
+clips only and are not configured for visitors' audio. Over WebRTC, the audio also passes
+through the deployment's own LiveKit server, which relays it and keeps nothing.
 
 ## Delete my data
 

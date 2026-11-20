@@ -62,7 +62,7 @@ def shop(
         model={"tools": True},
         http={"widget_dir": ROOT / "web" / "widget", "docs_dir": ROOT / "web" / "docs-site"},
         limits=limits or {},
-        voice={"enabled": voice is not None, "api_key": "test-key"},
+        voice={"enabled": voice is not None, "api_key": "test-key", "sites": ["demo-electronics"]},
     )
     app = create_app(settings, model)
     app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))

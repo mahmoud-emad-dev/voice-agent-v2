@@ -79,7 +79,12 @@ def test_a_visitor_over_the_daily_voice_time_gets_no_ticket(tmp_path: Path) -> N
     settings = Settings(
         _env_file=None,
         observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
-        voice={"enabled": True, "api_key": "voice-key-0123456789", "visitor_daily_s": 60},
+        voice={
+            "enabled": True,
+            "api_key": "voice-key-0123456789",
+            "visitor_daily_s": 60,
+            "sites": ["demo-electronics"],
+        },
     )
     with TestClient(create_app(settings, FakeTextModel())) as client:
         client.app.state.voice_port = FakeVoice()  # type: ignore[attr-defined]

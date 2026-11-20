@@ -48,7 +48,7 @@ def app_client(tmp_path: Path) -> Iterator[tuple[TestClient, FakeVoice]]:
     settings = Settings(
         _env_file=None,
         observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
-        voice={"enabled": True, "api_key": KEY},
+        voice={"enabled": True, "api_key": KEY, "sites": ["demo-electronics", "shop-x"]},
         sites={"extra_file": extra},
     )
     with TestClient(create_app(settings, FakeTextModel())) as client:
@@ -200,3 +200,21 @@ def test_at_the_cap_a_reconnecting_browser_gets_in_and_a_new_one_waits(
                 new.send_text(json.dumps({"type": "start", "ticket": ticket(other)}))
                 assert first(new) == {"type": "error", "code": "voice_busy", "retryable": True}
             again.send_text(json.dumps({"type": "stop"}))
+
+
+def test_a_site_with_a_voice_profile_offers_none_unless_the_deployment_names_it(
+    tmp_path: Path,
+) -> None:
+    """Voice is an opt-in beta (D-089): enabled, but named only for another site, the demo
+    store shows no microphone and its tickets are refused."""
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
+        voice={"enabled": True, "api_key": KEY, "sites": ["woo-test"]},
+    )
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        client.app.state.voice_port = FakeVoice()  # type: ignore[attr-defined]
+        bootstrap = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-electronics"})
+        assert bootstrap.json()["voice"] is False
+        answer = Visitor(client, "demo-electronics").post("/api/v1/voice/tickets", json={})
+        assert (answer.status_code, answer.json()["detail"]["code"]) == (404, "voice_unavailable")

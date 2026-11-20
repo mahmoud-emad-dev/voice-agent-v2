@@ -45,7 +45,7 @@ def make_client(tmp_path: Path) -> Iterator[Any]:
         settings = Settings(
             _env_file=None,
             observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
-            voice={"enabled": True, "api_key": "voice-key-0123456789"},
+            voice={"enabled": True, "api_key": "voice-key-0123456789", "sites": ["talk"]},
             sites={"extra_file": extra},
         )
         context = TestClient(create_app(settings, FakeTextModel()))
@@ -121,3 +121,15 @@ def test_a_site_whose_lanes_cannot_start_offers_no_voice(make_client: Any) -> No
     assert bootstrap.json()["voice"] is False  # no microphone button
     answer = Visitor(client, "talk").post("/api/v1/voice/tickets", json={})
     assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "voice_off")
+
+
+def test_voice_is_a_labelled_beta_and_only_on_sites_that_ask_for_it(make_client: Any) -> None:
+    """Public defaults to text (D-089): a site without a voice profile offers no voice even
+    on a deployment where voice is on, and the server refuses its tickets."""
+    client = make_client()
+    talk = client.post("/api/v1/widget/bootstrap", json={"site_id": "talk"}).json()
+    assert talk["voice"] is True and talk["voice_beta"] is True  # the mic says "Beta"
+    quiet = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-perfume"}).json()
+    assert quiet["voice"] is False and quiet["voice_beta"] is False
+    answer = Visitor(client, "demo-perfume").post("/api/v1/voice/tickets", json={})
+    assert (answer.status_code, answer.json()["detail"]["code"]) == (404, "voice_unavailable")

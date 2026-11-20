@@ -308,6 +308,10 @@ class VoiceSettings(_Group):
     """
 
     enabled: bool = False
+    # The sites that offer voice here, by id (a JSON list in the environment). None unless
+    # named: voice is an opt-in beta (D-089), so a deployment can serve it on one demo site
+    # while every other site, its voice profile or not, stays text only.
+    sites: list[str] = []
     protocol: Literal["gemini_live"] = "gemini_live"
     url: str = (
         "wss://generativelanguage.googleapis.com/ws/"
@@ -334,6 +338,29 @@ class VoiceSettings(_Group):
     price_audio_in_per_m: float = Field(default=3.0, ge=0)
     price_text_out_per_m: float = Field(default=4.5, ge=0)
     price_audio_out_per_m: float = Field(default=12.0, ge=0)
+
+
+class LiveKitSettings(_Group):
+    """Voice over a self-hosted LiveKit server (WebRTC), beside the voice WebSocket. The API
+    joins each room itself as the agent; off unless the URL, key and secret are all set."""
+
+    # The server as the API reaches it, and as the browser does (they differ when the API
+    # is on a private network and the browser reaches the server through a forward).
+    url: str | None = Field(default=None, pattern=r"^wss?://")
+    browser_url: str | None = Field(default=None, pattern=r"^wss?://")
+    api_key: SecretStr | None = None
+    api_secret: SecretStr | None = None
+    # Rooms this deployment makes carry this prefix, so deployments sharing one server and
+    # key never take each other's rooms for their own.
+    room_prefix: str = Field(default="dev-", pattern=r"^[a-z0-9]{1,12}-$")
+    # A browser token only joins: once in, the server keeps the participant connected.
+    token_ttl_s: int = Field(default=60, ge=10, le=600)
+    # How long the agent waits for the visitor to join and say start.
+    join_timeout_s: float = Field(default=20, gt=0, le=120)
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.url and self.api_key and self.api_secret)
 
 
 class Settings(BaseSettings):
@@ -365,6 +392,7 @@ class Settings(BaseSettings):
     sites: SitesSettings = SitesSettings()
     commerce: CommerceSettings = CommerceSettings()
     voice: VoiceSettings = VoiceSettings()
+    livekit: LiveKitSettings = LiveKitSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

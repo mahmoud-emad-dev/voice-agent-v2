@@ -85,6 +85,8 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 .send:disabled { opacity: 0.5; cursor: default; }
 .mic { border: 1px solid #d0d7de; border-radius: 12px; width: 42px; background: transparent; cursor: pointer; font-size: 18px; }
 .mic[hidden] { display: none; }
+.mic[data-beta] { position: relative; }
+.mic[data-beta]::after { content: attr(data-beta); position: absolute; top: -8px; inset-inline-end: -6px; font-size: 9px; line-height: 1; padding: 2px 4px; border-radius: 6px; background: #fff3cd; color: #664d03; border: 1px solid #e0c36b; }
 .mic[aria-pressed="true"] { background: var(--va-accent); border-color: var(--va-accent); }
 :host([data-voice="listening"]) .mic { animation: listening 1.6s ease-in-out infinite; }
 :host([dir="rtl"]) .send { transform: scaleX(-1); }

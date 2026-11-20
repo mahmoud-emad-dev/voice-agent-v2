@@ -203,6 +203,11 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             loaded.clear()
             for session in list(app.state.voice_sessions.values()):
                 session.stop("shutdown")
+            # LiveKit rooms end with their sessions; the agent leaves each before exit.
+            if rooms := list(app.state.livekit_rooms.values()):
+                for room in rooms:
+                    room.cancel()
+                await asyncio.wait(rooms, timeout=5)
             if refresher is not None:
                 refresher.cancel()
             await inbox.aclose()
@@ -241,6 +246,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
     app.state.voice_sessions = {}
+    app.state.livekit_rooms = {}  # room name -> the task hosting it
     app.state.voice_pricing = VoicePricing(
         text_in=settings.voice.price_text_in_per_m,
         audio_in=settings.voice.price_audio_in_per_m,

@@ -54,7 +54,7 @@ def trial(key: str, wav: Path, ledger: Path, listen_s: float) -> list[dict[str, 
         observability={"turn_ledger_path": ledger},
         model={"tools": True},
         http={"widget_dir": ROOT / "web" / "widget"},
-        voice={"enabled": True, "api_key": key},
+        voice={"enabled": True, "api_key": key, "sites": ["demo-electronics"]},
     )
     app = create_app(settings, FakeTextModel())
     app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))

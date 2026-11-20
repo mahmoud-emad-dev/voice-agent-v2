@@ -69,6 +69,7 @@ class VisitorToken(BaseModel):
     # Whether the widget offers voice: the site has a voice profile and this deployment can
     # start one of its lanes.
     voice: bool = False
+    voice_beta: bool = False  # the microphone carries a "Beta" label
 
 
 @router.post(
@@ -95,8 +96,11 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     issued = tokens.issue(scope)
     response.headers["Cache-Control"] = "no-store"
     shop = site.commerce.provider if site.commerce else None
-    voice = voice_lane(site.voice, request.app.state) is not None
-    return VisitorToken(token=issued.token, expires_at=issued.expires_at, shop=shop, voice=voice)
+    voice = voice_lane(site, request.app.state) is not None
+    beta = voice and site.voice is not None and site.voice.beta
+    return VisitorToken(
+        token=issued.token, expires_at=issued.expires_at, shop=shop, voice=voice, voice_beta=beta
+    )
 
 
 async def _returning(

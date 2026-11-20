@@ -18,6 +18,7 @@ export class AgentApi {
     this.pending = null;
     this.shop = null; // "woocommerce" when the shop owns the cart
     this.voice = false; // whether this site offers voice here
+    this.voiceBeta = false; // shown as a beta (a "Beta" label on the microphone)
     this.cartToken = null;
   }
 
@@ -42,6 +43,7 @@ export class AgentApi {
       this.token = issued.token;
       this.shop = issued.shop || null;
       this.voice = issued.voice === true;
+      this.voiceBeta = issued.voice_beta === true;
       try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
       return this.token;
     } catch {

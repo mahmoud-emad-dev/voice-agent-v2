@@ -37,7 +37,7 @@ const TEXT = {
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
-    voice: { start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…",
+    voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…",
              speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…",
              typing: "Voice is on: stop it to type",
              ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
@@ -70,7 +70,7 @@ const TEXT = {
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
-    voice: { start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…",
+    voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…",
              speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…",
              typing: "الصوت يعمل: أوقفه لتكتب",
              ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
@@ -103,7 +103,10 @@ class AgentWidget extends HTMLElement {
       this.noticeDays = config.visitor_text_days ?? null;
       this.applyLanguage();
     });
-    this.api.visitorToken().then(() => { this.ui.mic.hidden = !this.api.voice; });
+    this.api.visitorToken().then(() => {
+      this.ui.mic.hidden = !this.api.voice;
+      if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
+    });
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
     // Arrived through go_to_page: show the section asked for, with the conversation open.

@@ -74,6 +74,9 @@ class VoiceProfile(BaseModel):
     # Cascade only (it has the transcript): speech that lasts `barge_in_ms` pauses the agent
     # and its words decide; only a backchannel ("آه", "تمام", "uh-huh") lets the agent go on.
     barge_in_words: bool = False
+    # Shown on the microphone as "Beta" (D-089): voice is an opt-in beta until a lane meets
+    # the turn-taking gate. A site offers voice only with this profile; without it, none.
+    beta: bool = True
     # Which voice lane serves the site, and the one used instead when this deployment cannot
     # start it (its provider is not configured). "native": one realtime speech model
     # (`model`, `voice`). "cascade": speech-to-text -> the typed turn -> text-to-speech,
