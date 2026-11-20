@@ -253,6 +253,20 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** reported as a failed gate (D-081); P9 measures an application-owned barge-in and the cascade's endpointing on the same clips.
 **How we test against recurrence:** `evals/voice/run.py` turn-taking clips, with per-setting runs.
 
+### 2026-11-18 — a Live model writes text at speaking pace
+**What we expected:** the cascade's reply would be written in a second or two, as text models write.
+**What happened:** the Live model used as the text model streamed its text at about 12.5 characters a second after a first token of about 1.8 s; a spoken-length reply took 10–14 s to be whole, and some ran past the 20 s request bound while already being spoken.
+**Root cause / mental model:** a Live model produces speech and its transcript together, so its text arrives as fast as it would be said.
+**What changed:** the cascade speaks the reply as it is written (first clause, then sentences: D-087); the Live adapter's bound is on silence (no new text) within a hard total, not on the whole reply.
+**How we test against recurrence:** `evals/voice/cascade.py --turn` records first text, first chunk and whole reply per case; adapter tests for a slow reply and a silent model.
+
+### 2026-11-19 — automatic language detection fails on one-word speech
+**What we expected:** a speech-to-text left to detect the language would get "زين زين" or "إيه" right, as it does whole sentences.
+**What happened:** one-word utterances came back in other languages ("Sehen, sehen", "и", "Ja!"), so a backchannel read as a takeover.
+**Root cause / mental model:** detection needs more speech than a backchannel gives; on full requests automatic detection was the better choice (code-switching).
+**What changed:** the side speech-to-text that judges speech over the agent is pinned to the site's language (D-088).
+**How we test against recurrence:** the voice_v1 dev turn-taking clips with word evidence, per language setting.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

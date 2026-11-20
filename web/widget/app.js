@@ -37,7 +37,7 @@ const TEXT = {
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
-    voice: { start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…",
+    voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…",
              speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…",
              typing: "Voice is on: stop it to type",
              ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
@@ -47,7 +47,9 @@ const TEXT = {
              error: { mic_denied: "The microphone is blocked: allow it in the browser, or type.",
                       mic_unavailable: "No microphone found: you can type instead.",
                       voice_busy: "Voice is busy: try again in a minute, or type.",
-                      session_busy: "Wait for the current answer, then try again." } },
+                      voice_daily_cap: "Voice time for today is used up: you can type instead.",
+                      session_busy: "Wait for the current answer, then try again.",
+                      voice_unavailable: "Voice could not start here: you can type instead." } },
   },
   ar: {
     title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
@@ -69,7 +71,7 @@ const TEXT = {
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
-    voice: { start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…",
+    voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…",
              speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…",
              typing: "الصوت يعمل: أوقفه لتكتب",
              ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
@@ -79,7 +81,9 @@ const TEXT = {
              error: { mic_denied: "الميكروفون محظور: اسمح به في المتصفح، أو اكتب.",
                       mic_unavailable: "لا يوجد ميكروفون: يمكنك الكتابة.",
                       voice_busy: "الصوت مشغول: حاول بعد دقيقة، أو اكتب.",
-                      session_busy: "انتظر انتهاء الرد الحالي ثم حاول مرة أخرى." } },
+                      voice_daily_cap: "انتهى وقت الصوت لليوم: يمكنك الكتابة بدلًا منه.",
+                      session_busy: "انتظر انتهاء الرد الحالي ثم حاول مرة أخرى.",
+                      voice_unavailable: "تعذّر تشغيل الصوت هنا: يمكنك الكتابة." } },
   },
 };
 
@@ -101,7 +105,10 @@ class AgentWidget extends HTMLElement {
       this.noticeDays = config.visitor_text_days ?? null;
       this.applyLanguage();
     });
-    this.api.visitorToken().then(() => { this.ui.mic.hidden = !this.api.voice; });
+    this.api.visitorToken().then(() => {
+      this.ui.mic.hidden = !this.api.voice;
+      if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
+    });
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
     // Arrived through go_to_page: show the section asked for, with the conversation open.
@@ -296,7 +303,19 @@ class AgentWidget extends HTMLElement {
   // ---- voice -----------------------------------------------------------------------------
 
   async toggleVoice() {
-    this.voice ??= new VoiceLink(this.api, BASE, this.voiceEvents());
+    if (!this.voice) {
+      if (this.voiceLoading) return; // a second click while the link loads
+      this.voiceLoading = true;
+      try {
+        // WebRTC's client is loaded only when a visitor starts voice on such a deployment.
+        const Link = this.api.voiceTransport === "livekit" ? (await import("./voice-livekit.js")).LiveKitLink : VoiceLink;
+        this.voice = new Link(this.api, BASE, this.voiceEvents());
+      } catch {
+        return this.setStatus(this.t.voice.error.voice_unavailable, "error");
+      } finally {
+        this.voiceLoading = false;
+      }
+    }
     if (this.voice.active) return this.voice.stop();
     if (this.busy) return;
     this.effects.clear();

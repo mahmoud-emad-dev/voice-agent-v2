@@ -206,6 +206,18 @@ class UnknownVisitor(Exception):
     widget asks for a new token."""
 
 
+class VoiceUsageStore(Protocol):
+    """Seconds of voice per visitor and site, per UTC day: the daily voice limits."""
+
+    async def add(self, scope: Scope, seconds: int) -> None:
+        """Count a finished voice connection of the scope's visitor for today."""
+        ...
+
+    async def today(self, scope: Scope) -> tuple[int, int]:
+        """Today's seconds of (the scope's visitor, its whole site)."""
+        ...
+
+
 class VisitorStore(Protocol):
     """Anonymous visitors of a site: the stable identity before any login."""
 

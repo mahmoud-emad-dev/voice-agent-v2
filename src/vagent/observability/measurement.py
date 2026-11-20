@@ -284,6 +284,57 @@ class VoiceTurnRecord(BaseModel):
     ui_commands: list[UICommandRecord] = []
 
 
+class CascadeTurnRecord(BaseModel):
+    """One spoken turn of the cascade lane: its components and stage timings, no words.
+
+    The text turn inside it has its own TurnRecord (model, tools, tokens, cost). Timings are
+    the server's view: `heard` is when the STT finished the utterance, `reply` when the turn
+    had its answer, `first_audio` when the first speech was sent to the browser.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["cascade_turn"] = "cascade_turn"
+    at: datetime
+    turn_id: str
+    connection_id: str
+    session_id: str
+    site_id: str
+    stt_model: str
+    stt_language: str
+    keyterms: int
+    keyterms_version: str | None = None  # speech.keyterms_version of the list sent
+    # The STT gave the utterance's start time: talk over the agent was judged by it, not
+    # by when the utterance arrived.
+    stt_start_times: bool = False
+    tts_model: str
+    tts_voice: str | None  # None: the provider's own voice for the language
+    heard_chars: int
+    said_chars: int
+    # End of the visitor's speech (the STT final's end time) to that final: endpointing and
+    # transcription. None when the STT gives no times.
+    speech_end_to_heard_ms: float | None = None
+    heard_to_reply_ms: float | None  # the whole reply written
+    # The reply is spoken sentence by sentence as it is written: its first text, and its
+    # first sentence released for speech (after any tool result it follows).
+    heard_to_first_text_ms: float | None = None
+    heard_to_first_sentence_ms: float | None = None
+    stream_matches_reply: bool = True  # what was spoken came from the stored reply's text
+    reply_to_first_audio_ms: float | None  # negative: speech began before the reply was whole
+    heard_to_first_audio_ms: float | None
+    # From the takeover that led to this turn to its first audio (None: no takeover).
+    takeover_to_first_audio_ms: float | None = None
+    audio_out_ms: float
+    heard_ms: float  # of the reply's audio, played before the end or a takeover
+    interrupted: bool
+    # Word evidence for barge-in (interruption.is_backchannel), the lexicon it used, and how
+    # long each backchannel over this reply kept the agent paused before it went on.
+    barge_in_words: bool = False
+    backchannels_version: str | None = None
+    backchannel_pause_ms: list[float] = []
+
+
 class VoiceSessionRecord(BaseModel):
     """One voice connection from the browser, from open to close."""
 
@@ -292,6 +343,9 @@ class VoiceSessionRecord(BaseModel):
         "turns",
         "stored",
         "interruptions",
+        "barge_ins_rejected",
+        "backchannels",
+        "side_stt_s",
         "cancelled_calls",
         "provider_connections",
         "resumed",
@@ -314,11 +368,20 @@ class VoiceSessionRecord(BaseModel):
     site_id: str
     model_id: str
     voice: str
+    # Who decided interruptions: "provider" (its turn detection) or "app" (the barge-in gate).
+    interruption: str = "provider"
     end: str
     seconds: float
     turns: int
     stored: int
     interruptions: int
+    # App-owned barge-in: speech over the agent that was too short to take over.
+    barge_ins_rejected: int = 0
+    # Word evidence (barge_in_words): held speech its words showed to be a backchannel, and
+    # the seconds of held speech sent to the side speech-to-text.
+    backchannels: int = 0
+    side_stt_s: float = 0.0
+    backchannels_version: str | None = None
     cancelled_calls: int
     provider_connections: int
     resumed: int

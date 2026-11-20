@@ -1,0 +1,333 @@
+"""Voice over WebRTC through a self-hosted LiveKit server, beside the voice WebSocket.
+
+POST /api/v1/voice/livekit  (visitor token)  -> {url, token, room}
+
+The visitor passes the same checks as for a voice ticket (`admit`, the Origin as for the
+socket). The API then makes an opaque room, gives the browser a token for that room only
+(join, publish its microphone, subscribe, send data; nothing that creates, lists or
+administers rooms), and joins the room itself as the agent. The visitor's tenant, site and
+session never travel through LiveKit: they stay with the task that hosts the room, so no
+room metadata or participant attribute can claim them.
+
+In the room the session is the same `VoiceSession` or `CascadeSession` as on the socket
+(`serve`): the visitor's microphone track is its audio in, the agent's track its audio out,
+and the socket's JSON messages ride as text on the topic "vagent" (browser -> agent: data
+packets; agent -> browser: text streams, which carry messages of any size). Playback is the
+agent's here, not the browser's: "hold" stops the agent's track, "release" goes on, and
+"interrupted" drops what was not played yet.
+
+The agent leaves when the visitor does, so the connection's slot is free at once.
+"""
+
+import asyncio
+import base64
+import contextlib
+import hashlib
+import hmac
+import json
+import math
+import secrets
+import time
+from collections import deque
+from collections.abc import AsyncIterator
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, HTTPException, Request, status
+from livekit import rtc
+from pydantic import BaseModel, ValidationError
+
+from vagent.adapters.inbound.http.visitor import VisitorScope
+from vagent.adapters.inbound.http.voice import Ticket, TicketBody, admit, serve
+from vagent.application.voice import VoiceClient
+from vagent.config.settings import LiveKitSettings
+from vagent.domain.page import PageState
+from vagent.domain.sites import Site
+
+logger = structlog.stdlib.get_logger("vagent.voice")
+
+router = APIRouter(prefix="/api/v1/voice", tags=["voice"])
+
+TOPIC = "vagent"
+_FRAME_MS = 20  # the agent's audio goes out in 20 ms frames
+_QUEUE_MS = 100  # audio LiveKit holds before sending: the most a hold or cut lets through
+_MAX_DATA_PER_S = 50  # visitor data packets per second; WebRTC paces audio, not data
+_MAX_PACKET = 16 * 1024  # bytes; control messages are far smaller
+
+
+class RoomAnswer(BaseModel):
+    url: str
+    token: str
+    room: str
+
+
+def access_token(key: str, secret: str, *, identity: str, room: str, ttl_s: int) -> str:
+    """A LiveKit access token (a JWT signed with the API secret) for one room. A visitor
+    publishes its microphone only; the agent publishes the reply's audio."""
+    now = int(time.time())
+    grant: dict[str, Any] = {
+        "room": room,
+        "roomJoin": True,
+        "canPublish": True,
+        "canSubscribe": True,
+        "canPublishData": True,
+        "canPublishSources": ["microphone"],
+    }
+    claims = {"iss": key, "sub": identity, "nbf": now - 5, "exp": now + ttl_s, "video": grant}
+
+    def part(value: dict[str, Any]) -> str:
+        raw = json.dumps(value, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    signed = f"{part({'alg': 'HS256', 'typ': 'JWT'})}.{part(claims)}"
+    signature = hmac.new(secret.encode(), signed.encode(), hashlib.sha256).digest()
+    return f"{signed}.{base64.urlsafe_b64encode(signature).rstrip(b'=').decode()}"
+
+
+@router.post(
+    "/livekit",
+    responses={
+        401: {"description": "missing, invalid or expired visitor token"},
+        403: {"description": "the page's origin is not one of the site's"},
+        404: {"description": "voice is not offered on this site"},
+        429: {"description": "a rate limit, the daily turn cap or the daily voice time"},
+        503: {"description": "voice is busy or off, or this deployment has no LiveKit"},
+    },
+)
+async def livekit_room(body: TicketBody, scope: VisitorScope, request: Request) -> RoomAnswer:
+    state = request.app.state
+    settings: LiveKitSettings = state.settings.livekit
+    if not settings.ready:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "voice_off"})
+    await admit(scope, request)
+    site: Site = state.sites[scope.site_id]
+    if site.allowed_origins and request.headers.get("origin") not in site.allowed_origins:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "origin_not_allowed"})
+    rooms: dict[str, asyncio.Task[None]] = state.livekit_rooms
+    # Rooms still waiting for their visitor hold a slot too, so a burst cannot pass the cap.
+    if len(state.voice_sessions) + len(rooms) >= state.settings.voice.max_connections:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "voice_busy"})
+    room = settings.room_prefix + secrets.token_urlsafe(16)
+    visitor = "v-" + secrets.token_urlsafe(9)
+    key, secret = _keys(settings)
+    task = asyncio.create_task(
+        host_room(room, visitor, Ticket(scope, body.session_id, time.monotonic()), state)
+    )
+    rooms[room] = task
+    task.add_done_callback(lambda _: rooms.pop(room, None))
+    token = access_token(key, secret, identity=visitor, room=room, ttl_s=settings.token_ttl_s)
+    assert settings.browser_url  # ready
+    return RoomAnswer(url=settings.browser_url, token=token, room=room)
+
+
+def _keys(settings: LiveKitSettings) -> tuple[str, str]:
+    assert settings.api_key and settings.api_secret  # ready
+    return settings.api_key.get_secret_value(), settings.api_secret.get_secret_value()
+
+
+async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> None:
+    """Join the room as the agent and serve the visitor's voice session there."""
+    settings: LiveKitSettings = state.settings.livekit
+    key, secret = _keys(settings)
+    room = rtc.Room()
+    client = RoomClient(room, visitor)
+    opened = time.time()
+    refused: str | None = None
+    try:
+        async with asyncio.timeout(settings.join_timeout_s):
+            agent = access_token(key, secret, identity="agent", room=room_name, ttl_s=60)
+            await room.connect(settings.url or "", agent)
+            start = await client.started
+        try:
+            page = PageState.model_validate(start["page"]) if start.get("page") else None
+        except ValidationError:
+            page = None
+        cart = start.get("shop_cart") if isinstance(start.get("shop_cart"), str) else None
+        refused = await serve(client, client.inbound(), found, page, cart, state)
+    except TimeoutError:
+        refused = "no_visitor"
+    except Exception:
+        logger.exception("livekit room failed", room=room_name)
+        refused = "error"
+    finally:
+        await client.close()
+        with contextlib.suppress(Exception):
+            await room.disconnect()
+        # Per-room counters, to join with a resource sampler by time.
+        logger.info(
+            "livekit room closed",
+            room=room_name,
+            opened_at=round(opened, 3),
+            closed_at=round(time.time(), 3),
+            bytes_in=client.bytes_in,
+            bytes_out=client.bytes_out,
+            refused=refused,
+        )
+
+
+class RoomClient(VoiceClient):
+    """The session's browser, as a LiveKit room: audio in from the visitor's microphone
+    track, audio out on the agent's own track, messages over the room's data channel."""
+
+    def __init__(self, room: rtc.Room, visitor: str) -> None:
+        self._room = room
+        self._visitor = visitor
+        self.bytes_in = 0
+        self.bytes_out = 0
+        loop = asyncio.get_running_loop()
+        self.started: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._ready: asyncio.Future[tuple[int, int]] = loop.create_future()
+        self._inbound: asyncio.Queue[bytes | dict[str, Any] | None] = asyncio.Queue()
+        self._pending = bytearray()  # reply audio not yet given to LiveKit
+        # The last frames given to LiveKit, at most what its queue holds: a hold clears that
+        # queue, so the ones still queued go back to `_pending` and "release" resumes where
+        # the visitor was instead of ~100 ms later.
+        self._recent: deque[bytes] = deque(maxlen=_QUEUE_MS // _FRAME_MS)
+        self._data_window = 0.0  # start of the current second of visitor data
+        self._data_count = 0
+        self._flooded = False
+        self._held = False
+        self._more = asyncio.Event()
+        self._source: rtc.AudioSource | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
+        room.on("data_received", self._data)
+        room.on("track_subscribed", self._track)
+        room.on("participant_disconnected", self._left)
+        room.on("disconnected", lambda *_: self._inbound.put_nowait(None))
+
+    # ---- from the visitor -------------------------------------------------------------
+    def _data(self, packet: rtc.DataPacket) -> None:
+        if packet.participant is None or packet.participant.identity != self._visitor:
+            return  # only the visitor this room was made for is heard
+        if packet.topic != TOPIC or len(packet.data) > _MAX_PACKET:
+            return
+        # A bound per room, so one tab cannot grow the API's memory through the queue.
+        now = time.monotonic()
+        if now - self._data_window >= 1.0:
+            self._data_window, self._data_count = now, 0
+        self._data_count += 1
+        if self._data_count > _MAX_DATA_PER_S:
+            if not self._flooded:
+                self._flooded = True
+                logger.warning("livekit data dropped over the rate", visitor=self._visitor)
+            return
+        try:
+            message = json.loads(packet.data)
+        except ValueError:
+            return
+        if not isinstance(message, dict):
+            return
+        if message.get("type") == "start":
+            if not self.started.done():
+                self.started.set_result(message)
+        else:
+            self._inbound.put_nowait(message)
+
+    def _track(
+        self, track: rtc.Track, _: rtc.RemoteTrackPublication, who: rtc.RemoteParticipant
+    ) -> None:
+        if who.identity == self._visitor and track.kind == rtc.TrackKind.KIND_AUDIO:
+            self._spawn(self._listen(track))
+
+    def _left(self, who: rtc.RemoteParticipant) -> None:
+        if who.identity == self._visitor:
+            self._inbound.put_nowait(None)  # the session ends now, not when the room empties
+
+    async def _listen(self, track: rtc.Track) -> None:
+        rate, _ = await self._ready  # the session says which rate it hears at
+        stream = rtc.AudioStream(track, sample_rate=rate, num_channels=1, frame_size_ms=100)
+        try:
+            async for event in stream:
+                pcm = bytes(event.frame.data)
+                self.bytes_in += len(pcm)
+                self._inbound.put_nowait(pcm)
+        finally:
+            await stream.aclose()
+
+    async def inbound(self) -> AsyncIterator[bytes | dict[str, Any]]:
+        while (item := await self._inbound.get()) is not None:
+            yield item
+
+    # ---- to the visitor (VoiceClient) ---------------------------------------------------
+    async def audio(self, pcm: bytes) -> None:
+        self._pending += pcm
+        self._more.set()
+
+    async def message(self, kind: str, **fields: Any) -> None:
+        if kind == "ready":
+            await self._open(int(fields["input_rate"]), int(fields["output_rate"]))
+        elif kind == "hold":
+            self._held = True
+            self._requeue_unplayed()
+            self._cut_queue()
+        elif kind == "release":
+            self._held = False
+            self._more.set()
+        elif kind in ("interrupted", "closed"):
+            self._pending.clear()
+            self._recent.clear()
+            self._cut_queue()
+        text = json.dumps({"type": kind, **fields}, ensure_ascii=False)
+        self.bytes_out += len(text)
+        with contextlib.suppress(Exception):  # the visitor may have left
+            await self._room.local_participant.send_text(
+                text, topic=TOPIC, destination_identities=[self._visitor]
+            )
+
+    async def _open(self, input_rate: int, output_rate: int) -> None:
+        self._source = rtc.AudioSource(output_rate, 1, queue_size_ms=_QUEUE_MS)
+        track = rtc.LocalAudioTrack.create_audio_track("agent", self._source)
+        options = rtc.TrackPublishOptions(source=rtc.TrackSource.SOURCE_MICROPHONE)
+        await self._room.local_participant.publish_track(track, options)
+        self._spawn(self._play(output_rate))
+        if not self._ready.done():
+            self._ready.set_result((input_rate, output_rate))
+
+    def _requeue_unplayed(self) -> None:
+        if self._source is not None:
+            queued = math.ceil(self._source.queued_duration * 1000 / _FRAME_MS)
+            unplayed = list(self._recent)[-queued:] if queued > 0 else []
+            self._pending[:0] = b"".join(unplayed)
+        self._recent.clear()
+
+    def _cut_queue(self) -> None:
+        if self._source is not None:
+            self._source.clear_queue()
+
+    async def _play(self, rate: int) -> None:
+        """The reply's audio to the agent's track in real time; LiveKit paces it."""
+        size = rate * 2 * _FRAME_MS // 1000
+        assert self._source is not None
+        while True:
+            if self._held or not self._pending:
+                self._more.clear()
+                await self._more.wait()
+                continue
+            if len(self._pending) < size:
+                # The rest of a reply: wait briefly for more, then pad the last frame.
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(0.06):
+                        self._more.clear()
+                        await self._more.wait()
+                if len(self._pending) < size:
+                    self._pending += bytes(size - len(self._pending))
+                continue
+            frame = bytes(self._pending[:size])
+            del self._pending[:size]
+            self.bytes_out += size
+            self._recent.append(frame)
+            samples = size // 2
+            await self._source.capture_frame(rtc.AudioFrame(frame, rate, 1, samples))
+
+    def _spawn(self, work: Any) -> None:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def close(self) -> None:
+        for task in list(self._tasks):
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        if self._source is not None:
+            with contextlib.suppress(Exception):
+                await self._source.aclose()

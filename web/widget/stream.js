@@ -18,6 +18,8 @@ export class AgentApi {
     this.pending = null;
     this.shop = null; // "woocommerce" when the shop owns the cart
     this.voice = false; // whether this site offers voice here
+    this.voiceBeta = false; // shown as a beta (a "Beta" label on the microphone)
+    this.voiceTransport = "socket"; // or "livekit": WebRTC through the deployment's LiveKit
     this.cartToken = null;
   }
 
@@ -42,6 +44,8 @@ export class AgentApi {
       this.token = issued.token;
       this.shop = issued.shop || null;
       this.voice = issued.voice === true;
+      this.voiceBeta = issued.voice_beta === true;
+      this.voiceTransport = issued.voice_transport === "livekit" ? "livekit" : "socket";
       try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
       return this.token;
     } catch {
@@ -122,6 +126,21 @@ export class AgentApi {
       const url = new URL(`${this.base}${body.path}`);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       return { ticket: body.ticket, url: url.href };
+    } catch {
+      return { code: "network", retryable: true };
+    }
+  }
+
+  /** A LiveKit room for voice over WebRTC (the same checks as a ticket). */
+  async voiceRoom(sessionId) {
+    try {
+      const response = await this.post("/api/v1/voice/livekit", sessionId ? { session_id: sessionId } : {});
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const code = body.detail?.code || "voice_unavailable";
+        return { code, retryable: response.status >= 500 && code !== "voice_off" };
+      }
+      return { url: body.url, token: body.token };
     } catch {
       return { code: "network", retryable: true };
     }

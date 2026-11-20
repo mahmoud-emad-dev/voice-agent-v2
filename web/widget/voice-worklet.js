@@ -5,7 +5,9 @@
 //
 // "vagent-player": the model's 24 kHz 16-bit PCM, resampled to the device rate and played
 // from a queue. "flush" empties the queue at once (barge-in): the next render quantum
-// (about 3 ms) is silent, and the player says when that happened.
+// (about 3 ms) is silent, and the player says when that happened. "hold" pauses it the same
+// way but keeps the queue (speech started, the server has not decided yet); "release" goes
+// on from where it stopped.
 //
 // Linear resampling is enough for speech here: the provider's own models are robust to it
 // and it costs nothing on a phone.
@@ -56,12 +58,19 @@ class Player extends AudioWorkletProcessor {
     this.offset = 0; // position in chunks[0]
     this.playing = false;
     this.flushAsked = null;
+    this.held = false;
     this.port.onmessage = ({ data }) => {
       if (data.type === "pcm") this.chunks.push(this.resample(new Int16Array(data.pcm), data.rate));
       else if (data.type === "flush") {
         this.chunks = [];
         this.offset = 0;
+        this.held = false;
         this.flushAsked = data.at;
+      } else if (data.type === "hold") {
+        this.held = true;
+        this.flushAsked = data.at;
+      } else if (data.type === "release") {
+        this.held = false;
       }
     };
   }
@@ -83,7 +92,7 @@ class Player extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     const out = outputs[0][0];
     let written = 0;
-    while (written < out.length && this.chunks.length) {
+    while (!this.held && written < out.length && this.chunks.length) {
       const chunk = this.chunks[0];
       const take = Math.min(out.length - written, chunk.length - this.offset);
       out.set(chunk.subarray(this.offset, this.offset + take), written);

@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.limits import limit_bootstrap
 from vagent.adapters.inbound.http.visitor import VisitorScope
+from vagent.adapters.inbound.http.voice import voice_lane
 from vagent.application.identity import InvalidToken, VisitorTokens
 from vagent.application.ports import VisitorStore
 from vagent.domain.sessions import Scope
@@ -65,9 +66,12 @@ class VisitorToken(BaseModel):
     # The site's shop, when it has one: the widget then sends the storefront's cart token
     # with its calls (docs/adr/0009-shop-cart.md).
     shop: Literal["woocommerce"] | None = None
-    # Whether the widget offers voice: the site has a voice profile and this deployment
-    # has voice on.
+    # Whether the widget offers voice: the site has a voice profile and this deployment can
+    # start one of its lanes.
     voice: bool = False
+    voice_beta: bool = False  # the microphone carries a "Beta" label
+    # How the widget reaches voice: the voice socket, or WebRTC through LiveKit.
+    voice_transport: Literal["socket", "livekit"] = "socket"
 
 
 @router.post(
@@ -94,8 +98,17 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     issued = tokens.issue(scope)
     response.headers["Cache-Control"] = "no-store"
     shop = site.commerce.provider if site.commerce else None
-    voice = site.voice is not None and request.app.state.voice_port is not None
-    return VisitorToken(token=issued.token, expires_at=issued.expires_at, shop=shop, voice=voice)
+    voice = voice_lane(site, request.app.state) is not None
+    beta = voice and site.voice is not None and site.voice.beta
+    transport = "livekit" if request.app.state.settings.livekit.ready else "socket"
+    return VisitorToken(
+        token=issued.token,
+        expires_at=issued.expires_at,
+        shop=shop,
+        voice=voice,
+        voice_beta=beta,
+        voice_transport=transport,
+    )
 
 
 async def _returning(

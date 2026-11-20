@@ -19,6 +19,7 @@ from sqlalchemy import (
     Boolean,
     CheckConstraint,
     Column,
+    Date,
     DateTime,
     Float,
     ForeignKeyConstraint,
@@ -202,6 +203,23 @@ preferences = Table(
     ),
     # Retention: expired preferences are deleted.
     Index(None, "expires_at"),
+)
+
+# Seconds of voice per visitor, site and UTC day (migration 0006): the daily voice limits.
+voice_usage = Table(
+    "voice_usage",
+    metadata,
+    Column("tenant_id", Text, primary_key=True),
+    Column("site_id", Text, primary_key=True),
+    Column("day", Date, primary_key=True),
+    Column("visitor_id", Uuid, primary_key=True),
+    Column("seconds", Integer, nullable=False),
+    CheckConstraint("seconds >= 0", name="seconds_positive"),
+    ForeignKeyConstraint(
+        ["tenant_id", "site_id", "visitor_id"],
+        ["visitors.tenant_id", "visitors.site_id", "visitors.id"],
+        ondelete="CASCADE",
+    ),
 )
 
 

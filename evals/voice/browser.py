@@ -1,6 +1,7 @@
 """What a visitor hears, measured in a real browser on the real voice provider.
 
   uv run python -m evals.voice.browser --clips DIR --key-file KEY --out browser.jsonl [--repeats 3]
+      [--livekit DIR]   # over WebRTC: DIR holds the LiveKit server's url, api-key, api-secret
 
 Each trial starts the service (real realtime provider, demo shop), opens the test host page
 in headless Google Chrome and turns voice on. Chrome's fake microphone plays a WAV built for
@@ -48,13 +49,16 @@ def wav_for(clips: Path, parts: list[tuple[str | None, float]], out: Path) -> No
     audio.write_wav(out, np.concatenate(pieces).astype(np.float32), RATE)
 
 
-def trial(key: str, wav: Path, ledger: Path, listen_s: float) -> list[dict[str, Any]]:
+def trial(
+    key: str, wav: Path, ledger: Path, listen_s: float, livekit: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
     settings = Settings(
         _env_file=None,
         observability={"turn_ledger_path": ledger},
         model={"tools": True},
         http={"widget_dir": ROOT / "web" / "widget"},
-        voice={"enabled": True, "api_key": key},
+        voice={"enabled": True, "api_key": key, "sites": ["demo-electronics"]},
+        livekit=livekit or {},
     )
     app = create_app(settings, FakeTextModel())
     app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))
@@ -105,8 +109,20 @@ def main() -> None:
     parser.add_argument("--key-file", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--livekit", type=Path, help="folder with url, api-key, api-secret")
     args = parser.parse_args()
     key = args.key_file.read_text().strip()
+    livekit = (
+        {
+            "url": (args.livekit / "url").read_text().strip(),
+            "browser_url": (args.livekit / "url").read_text().strip(),  # same host here
+            "api_key": (args.livekit / "api-key").read_text().strip(),
+            "api_secret": (args.livekit / "api-secret").read_text().strip(),
+            "room_prefix": "eval-",
+        }
+        if args.livekit
+        else None
+    )
     trials: list[tuple[str, list[tuple[str | None, float]], float]] = []
     for _ in range(args.repeats):
         trials += [(f"answer:{c}", [(None, 1.5), (c, 0), (None, 14)], 14) for c in ANSWERS]
@@ -119,7 +135,7 @@ def main() -> None:
         for i, (name, parts, listen) in enumerate(trials):
             wav = Path(work) / f"t{i}.wav"
             wav_for(args.clips, parts, wav)
-            rows = trial(key, wav, Path(work) / f"ledger{i}.jsonl", listen)
+            rows = trial(key, wav, Path(work) / f"ledger{i}.jsonl", listen, livekit)
             metrics = [r for r in rows if r["kind"] == "voice_client"]
             turns = [r for r in rows if r["kind"] == "voice_turn"]
             row = {

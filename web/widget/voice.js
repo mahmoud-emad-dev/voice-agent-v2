@@ -8,8 +8,10 @@
 // cannot cancel echo (the track says so), the microphone is muted while the agent speaks
 // (half duplex): the agent then cannot be interrupted by voice, but never by itself either.
 //
-// Barge-in. The provider decides that the visitor interrupted (its own turn detection) and
-// says so; the player then drops everything queued at once. Timings measured here, on the
+// Barge-in. The server says when the visitor interrupted (the provider's turn detection, or
+// the application's own when the site sets it); the player then drops everything queued at
+// once. With the application's, "hold" pauses the agent as soon as speech starts and
+// "release" resumes it if that speech was not a takeover. Timings measured here, on the
 // visitor's side, are sent back once per turn ("metric"): end of speech to first sound,
 // interruption to silence. "Speech" here is a simple level detector: enough for timing,
 // not a turn detector.
@@ -71,17 +73,26 @@ export class VoiceLink {
 
   // ---- connection ------------------------------------------------------------------------
 
+  /** What opens a connection: a ticket for the voice socket. */
+  issue(sessionId) {
+    return this.api.voiceTicket(sessionId);
+  }
+
   async connect(sessionId) {
-    let issued = await this.api.voiceTicket(sessionId);
+    let issued = await this.issue(sessionId);
     const until = Date.now() + RECONNECT_FOR_MS;
     for (let wait = 1000; this.state === "reconnecting" && issued.retryable; wait = Math.min(wait * 2, 5000)) {
       if (Date.now() + wait > until) break;
       await new Promise((resolve) => setTimeout(resolve, wait));
       if (this.state !== "reconnecting") return; // the visitor stopped meanwhile
-      issued = await this.api.voiceTicket(sessionId);
+      issued = await this.issue(sessionId);
     }
     if (!this.active) return;
-    if (!issued.ticket) return this.fail(issued.code);
+    if (issued.code) return this.fail(issued.code);
+    await this.open(issued);
+  }
+
+  open(issued) {
     const socket = new WebSocket(issued.url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
@@ -139,6 +150,14 @@ export class VoiceLink {
       case "interrupted":
         this.interrupted();
         this.on.interrupted?.(msg);
+        break;
+      case "hold":
+        this.timing.interruptedAt = performance.now();
+        this.player?.port.postMessage({ type: "hold", at: this.timing.interruptedAt });
+        break;
+      case "release":
+        this.timing.interruptedAt = this.timing.silentAt = undefined; // not an interruption
+        this.player?.port.postMessage({ type: "release" });
         break;
       case "turn_done":
         this.endCue();
@@ -237,7 +256,8 @@ export class VoiceLink {
   }
 
   interrupted() {
-    this.timing.interruptedAt = performance.now();
+    // Already silent since "hold": the interruption began there.
+    if (this.timing.interruptedAt === undefined) this.timing.interruptedAt = performance.now();
     this.player?.port.postMessage({ type: "flush", at: this.timing.interruptedAt });
   }
 
@@ -261,7 +281,8 @@ export class VoiceLink {
       this.playing = false;
       if (this.state === "speaking") this.setState("listening");
     } else if (data.type === "flushed") {
-      this.timing.silentAt = this.heardAt(data.at);
+      // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.
+      if (this.timing.silentAt === undefined) this.timing.silentAt = this.heardAt(data.at);
       this.playing = false;
       this.setState("listening");
       if (this.pendingReport) this.flushReport();

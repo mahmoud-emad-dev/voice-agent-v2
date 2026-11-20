@@ -61,6 +61,44 @@ class VoiceProfile(BaseModel):
     # Speech needed before the visitor counts as speaking (the provider's prefix padding).
     # Measured in P8: 500 ms did not stop short backchannels ("mm", "okay") interrupting.
     start_padding_ms: int | None = Field(default=None, ge=0, le=2000)
+    # Who decides that speech over the agent is an interruption. "provider": its turn
+    # detection, as in P8 (the frozen reference lane). "app": the application holds the
+    # microphone back while the agent plays and lets through only speech that lasts
+    # `barge_in_ms` above `barge_in_dbfs` (application/interruption.py).
+    interruption: Literal["provider", "app"] = "provider"
+    barge_in_ms: int = Field(default=500, ge=100, le=2000)
+    barge_in_dbfs: float = Field(default=-40.0, ge=-70.0, le=-10.0)
+    # App mode: pause the agent's audio as soon as speech starts, resume it if the speech
+    # is rejected; so the agent falls silent at once while the takeover is still undecided.
+    pause_on_speech: bool = True
+    # Cascade only (it has the transcript): speech that lasts `barge_in_ms` pauses the agent
+    # and its words decide; only a backchannel ("آه", "تمام", "uh-huh") lets the agent go on.
+    barge_in_words: bool = False
+    # Shown on the microphone as "Beta" (D-089): voice is an opt-in beta until a lane meets
+    # the turn-taking gate. A site offers voice only with this profile; without it, none.
+    beta: bool = True
+    # Which voice lane serves the site, and the one used instead when this deployment cannot
+    # start it (its provider is not configured). "native": one realtime speech model
+    # (`model`, `voice`). "cascade": speech-to-text -> the typed turn -> text-to-speech,
+    # with the provider's own endpointing and the same app-owned barge-in settings above.
+    # Chosen per session at its start, never switched inside a session (D-084).
+    lane: Literal["native", "cascade"] = "native"
+    fallback_lane: Literal["native", "cascade"] | None = None
+    # Cascade only. What the speech-to-text listens for (BCP-47, or "multi" for its language
+    # detection); default: `language_code`, else "multi". The text-to-speech voice (provider
+    # voice id); default: the provider's own voice for the language.
+    stt_language: str | None = Field(
+        default=None, pattern=r"^([a-z]{2,3}(-[A-Za-z0-9]{2,4})?|multi)$"
+    )
+    tts_voice: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{2,64}$")
+
+    @model_validator(mode="after")
+    def _cascade_has_a_language(self) -> Self:
+        # The text-to-speech needs a real language to speak in; "multi" is a speech-to-text
+        # mode only.
+        if "cascade" in (self.lane, self.fallback_lane) and self.language_code is None:
+            raise ValueError("a voice profile with a cascade lane needs language_code")
+        return self
 
 
 class Site(BaseModel):

@@ -63,6 +63,7 @@ class GeminiLiveTextModel:
         max_output_tokens: int,
         timeout_s: float,
         usage_wait_s: float = 12.0,
+        max_reply_s: float = 60.0,
     ) -> None:
         self.info = ModelInfo(route=route, protocol="gemini_live", model_id=model_id, lane="live")
         self._url = url
@@ -71,6 +72,7 @@ class GeminiLiveTextModel:
         self._max_output_tokens = max_output_tokens
         self._timeout_s = timeout_s
         self._usage_wait_s = usage_wait_s
+        self._max_reply_s = max(max_reply_s, timeout_s)  # the hard total, whatever arrives
 
     async def aclose(self) -> None:
         return None  # a session per turn: nothing stays open between turns
@@ -87,7 +89,20 @@ class GeminiLiveTextModel:
         started = time.perf_counter()
         session: ClientConnection | None = None
         try:
-            async with asyncio.timeout(self._timeout_s):
+            # The bound is on silence, not on the whole reply: a Live model writes about as
+            # fast as it would speak, so a long spoken reply outlasts any fixed total while
+            # it is still arriving (and the cascade is already speaking it). Each piece of
+            # text gives it another `timeout_s`, within a hard total of `max_reply_s`.
+            async with (
+                asyncio.timeout(self._max_reply_s),
+                asyncio.timeout(self._timeout_s) as deadline,
+            ):
+
+                def progress(delta: str) -> None:
+                    deadline.reschedule(asyncio.get_running_loop().time() + self._timeout_s)
+                    if on_text is not None:
+                        on_text(delta)
+
                 session = await connect(
                     self._url,
                     additional_headers=self._headers,
@@ -98,11 +113,13 @@ class GeminiLiveTextModel:
                 connected = time.perf_counter()
                 await session.send(json.dumps(_client_content(messages), ensure_ascii=False))
                 response = await self._read_reply(
-                    session, model_id, started, connected, tools, on_text
+                    session, model_id, started, connected, tools, progress
                 )
         except TimeoutError as error:
             await _close(session)
-            raise ModelError("timeout", f"no complete answer in {self._timeout_s}s") from error
+            raise ModelError(
+                "timeout", f"no new text in {self._timeout_s}s or over {self._max_reply_s}s"
+            ) from error
         except ConnectionClosed as error:
             code = error.rcvd.code if error.rcvd else None
             reason = error.rcvd.reason if error.rcvd else ""

@@ -308,6 +308,10 @@ class VoiceSettings(_Group):
     """
 
     enabled: bool = False
+    # The sites that offer voice here, by id (a JSON list in the environment). None unless
+    # named: voice is an opt-in beta (D-089), so a deployment can serve it on one demo site
+    # while every other site, its voice profile or not, stays text only.
+    sites: list[str] = []
     protocol: Literal["gemini_live"] = "gemini_live"
     url: str = (
         "wss://generativelanguage.googleapis.com/ws/"
@@ -320,6 +324,12 @@ class VoiceSettings(_Group):
     # Open voice connections this process serves at once (each holds a provider socket and
     # streams audio both ways); one more is refused with voice_busy.
     max_connections: int = Field(default=4, ge=1, le=50)
+    # Seconds of voice a visitor, and a whole site, may use per UTC day (both lanes; counted
+    # when a connection ends, checked before a ticket is issued, so one session can overrun
+    # by at most its own length). Voice is bounded by minutes, not by the daily turn cap
+    # (D-085): it uses provider time while the visitor only listens.
+    visitor_daily_s: int = Field(default=600, ge=60, le=86400)
+    site_daily_s: int = Field(default=7200, ge=60, le=864000)
     # Provider reconnects in a row without a finished turn before the connection gives up.
     max_reconnects: int = Field(default=2, ge=0, le=5)
     # List prices per million tokens by modality (gemini-4-live and 3.8-live, paid tier,
@@ -328,6 +338,29 @@ class VoiceSettings(_Group):
     price_audio_in_per_m: float = Field(default=3.0, ge=0)
     price_text_out_per_m: float = Field(default=4.5, ge=0)
     price_audio_out_per_m: float = Field(default=12.0, ge=0)
+
+
+class LiveKitSettings(_Group):
+    """Voice over a self-hosted LiveKit server (WebRTC), beside the voice WebSocket. The API
+    joins each room itself as the agent; off unless both URLs, key and secret are set."""
+
+    # The server as the API reaches it, and as the browser does. Both are set, even when
+    # equal: the API's address may be private and is never handed to a browser by default.
+    url: str | None = Field(default=None, pattern=r"^wss?://")
+    browser_url: str | None = Field(default=None, pattern=r"^wss?://")
+    api_key: SecretStr | None = None
+    api_secret: SecretStr | None = None
+    # Rooms this deployment makes carry this prefix, so deployments sharing one server and
+    # key never take each other's rooms for their own.
+    room_prefix: str = Field(default="dev-", pattern=r"^[a-z0-9]{1,12}-$")
+    # A browser token only joins: once in, the server keeps the participant connected.
+    token_ttl_s: int = Field(default=60, ge=10, le=600)
+    # How long the agent waits for the visitor to join and say start.
+    join_timeout_s: float = Field(default=20, gt=0, le=120)
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.url and self.browser_url and self.api_key and self.api_secret)
 
 
 class Settings(BaseSettings):
@@ -359,6 +392,7 @@ class Settings(BaseSettings):
     sites: SitesSettings = SitesSettings()
     commerce: CommerceSettings = CommerceSettings()
     voice: VoiceSettings = VoiceSettings()
+    livekit: LiveKitSettings = LiveKitSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
 

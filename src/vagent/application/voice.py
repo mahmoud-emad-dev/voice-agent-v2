@@ -19,7 +19,9 @@ Interruptions. When the provider says the visitor spoke over the model, the brow
 its queued audio at once and the reply is stored as far as it was transcribed, marked
 interrupted. A tool call the provider then cancels is only no longer wanted: an effect the
 application already committed stays committed (tools never undo, and cart effects need the
-visitor's click anyway).
+visitor's click anyway). With `interruption = "app"` in the profile the application makes
+that call instead (application/interruption.py): audio is held back while the agent is
+audible, and a reply cut that way is stored as far as it was played.
 
 Reconnects. Provider connections end: after ~10 minutes (GoAway first), on network errors,
 on provider errors. The session resumes the provider session with its last handle when it
@@ -40,6 +42,15 @@ from typing import Any, Literal
 import structlog
 
 from vagent.application.interaction import InteractionDispatcher
+from vagent.application.interruption import (
+    ANSWER_TAIL_S,
+    BACKCHANNELS_VERSION,
+    WORDS_WAIT_S,
+    BargeInGate,
+    asks,
+    heard_part,
+    word_decision,
+)
 from vagent.application.ports import ModelError, StateUnavailable, ToolCall, UnknownSession
 from vagent.application.realtime import (
     AudioOut,
@@ -57,6 +68,7 @@ from vagent.application.realtime import (
     VoiceSetup,
     VoiceUsage,
 )
+from vagent.application.speech import Final, SttConfig, STTPort, SttStream
 from vagent.application.tools.runner import ToolExecution, TurnTools
 from vagent.application.turn_service import (
     SessionBusy,
@@ -103,6 +115,25 @@ EndReason = Literal[
 REBUILD_LEASE_WAIT_S = 10.0
 AUDIO_BURST_S = 4.0  # seconds of audio the bucket holds
 AUDIO_PACE = 1.5  # refill, in seconds of audio per second
+# App-owned barge-in: the agent counts as audible this long after its last audio is due to
+# have played (the browser's output buffer and the room's echo).
+PLAYBACK_TAIL_S = 0.3
+
+
+class AudioBudget:
+    """The microphone's token bucket (AUDIO_BURST_S, AUDIO_PACE), shared by both lanes."""
+
+    def __init__(self) -> None:
+        self._bytes = AUDIO_BURST_S * 32000
+        self._at = time.monotonic()
+
+    def spend(self, size: int, bytes_per_s: int) -> bool:
+        """Take `size` bytes of audio; False once audio came faster than speech allows."""
+        now = time.monotonic()
+        refill = (now - self._at) * AUDIO_PACE * bytes_per_s
+        self._bytes = min(AUDIO_BURST_S * bytes_per_s, self._bytes + refill) - size
+        self._at = now
+        return self._bytes >= 0
 
 
 @dataclass(frozen=True)
@@ -148,6 +179,8 @@ class _Turn:
     last_heard: float | None = None
     audio_out_bytes: int = 0
     interrupted: bool = False
+    # App-owned barge-in only: bytes of the reply's audio played before the visitor took over.
+    heard_bytes: int | None = None
     generation_done: float | None = None
     tools: TurnTools | None = None
     dispatcher: InteractionDispatcher | None = None
@@ -177,6 +210,9 @@ class VoiceSession:
         record: Callable[[Any], None],
         pricing: VoicePricing,
         max_reconnects: int = 2,
+        words: STTPort | None = None,
+        words_config: SttConfig | None = None,
+        words_wait_s: float = WORDS_WAIT_S,
     ) -> None:
         self._port = port
         self._service = service
@@ -196,15 +232,38 @@ class VoiceSession:
         self._stopped = asyncio.Event()
         self._end: EndReason = "visitor"
         self._store: asyncio.Queue[_Turn | None] = asyncio.Queue()
-        self._audio_budget = AUDIO_BURST_S * 32000  # bytes; refilled in audio()
-        self._audio_at = time.monotonic()
+        self._audio_budget = AudioBudget()
         self._opened = time.monotonic()
         self._go_away_pending = False  # the provider will close soon: reconnect between turns
         self._turn_finished_since_open = False
+        self._gate: BargeInGate | None = None
+        if profile.interruption == "app":
+            self._gate = BargeInGate(
+                rate=16000, min_speech_ms=profile.barge_in_ms, level_dbfs=profile.barge_in_dbfs
+            )
+        # Word evidence (profile.barge_in_words, app interruption): a side speech-to-text
+        # hears only the speech held over the agent, and its words decide (D-086).
+        self._words = words if profile.interruption == "app" and profile.barge_in_words else None
+        self._words_config = words_config or SttConfig(language=profile.language_code or "multi")
+        # How long held speech waits for its words: a streaming STT gives them while the
+        # visitor speaks, a batch one only after the speech ends.
+        self._words_wait_s = words_wait_s
+        self._held_words: list[bytes] | None = None  # held speech its words now decide
+        self._words_since = 0.0
+        self._words_stream: SttStream | None = None
+        self._playing: _Turn | None = None  # the turn whose audio the browser plays last
+        self._playing_until = 0.0  # when the agent's audio sent so far ends playing
+        self._paused_at: float | None = None  # the agent's audio is paused (pause_on_speech)
+        self._paused_s = 0.0  # how long the playing turn's audio was paused before
+        self._queued: asyncio.Task[None] | None = None  # the last finished turn not yet queued
+        self._silenced = asyncio.Event()  # the agent's audio was stopped or ended early
         self.stats: dict[str, Any] = {
             "turns": 0,
             "stored": 0,
             "interruptions": 0,
+            "barge_ins_rejected": 0,
+            "backchannels": 0,
+            "side_stt_s": 0.0,
             "cancelled_calls": 0,
             "provider_connections": 0,
             "resumed": 0,
@@ -248,8 +307,15 @@ class VoiceSession:
         finally:
             if active.get(session_id) == self.connection_id:
                 del active[session_id]
+            if self._words_stream is not None:
+                await _close_words(self._words_stream)
+                self._words_stream = None
             await self._close_connection()
             await self._finish_turn(final=True)
+            self._playing_until = 0.0  # nothing plays any more: queue held turns now
+            self._paused_at = None
+            self._silenced.set()
+            await self._queued_turns()
             self._store.put_nowait(None)
             await storer
             self._record_session()
@@ -266,20 +332,148 @@ class VoiceSession:
         """Visitor audio from the browser, at the connection's input rate. Dropped while
         no provider connection is open (the browser shows "reconnecting")."""
         self.stats["audio_in_bytes"] += len(pcm)
-        now = time.monotonic()
         rate = 2 * (self._conn.input_rate if self._conn else 16000)  # bytes per second
-        self._audio_budget = min(
-            AUDIO_BURST_S * rate, self._audio_budget + (now - self._audio_at) * AUDIO_PACE * rate
-        )
-        self._audio_at = now
-        self._audio_budget -= len(pcm)
-        if self._audio_budget < 0:
+        if not self._audio_budget.spend(len(pcm), rate):
             logger.warning("voice audio faster than speech: closing", connection=self.connection_id)
             self.stop("audio_flood")
             return
-        if self._conn is not None:
+        if self._conn is None:
+            return
+        if self._held_words is not None:  # long enough to take over: its words decide
+            self._held_words.append(pcm)
+            await self._feed_words(pcm)
+            if time.monotonic() - self._words_since > self._words_wait_s:
+                pcm = self._words_decide("take_over")  # no words yet: never uninterruptible
+            else:
+                pcm = bytes(len(pcm))
+        elif self._gate is not None and self._agent_audible():
+            # Held back: only a takeover reaches the provider (application/interruption.py).
+            # The provider still gets the same length of silence: its stream must never stop
+            # (a gap in the microphone stream left the next turn unanswered in P8).
+            was_hearing = self._gate.hearing
+            accepted = self._gate.push(pcm)
+            self.stats["barge_ins_rejected"] = self._gate.rejected
+            if self._profile.pause_on_speech and not accepted:
+                if self._gate.hearing and not was_hearing:
+                    self._pause()
+                elif was_hearing and not self._gate.hearing:
+                    self._resume()
+            # On a takeover the held speech follows the silence that stood in for it: the
+            # provider's timeline runs a little behind the visitor's, nothing is heard twice.
+            if accepted and self._words is not None:
+                pcm = await self._await_words(len(pcm))
+            else:
+                pcm = self._take_over() if accepted else bytes(len(pcm))
+        with contextlib.suppress(ModelError):
+            await self._conn.send_audio(pcm)
+
+    def _agent_audible(self) -> bool:
+        return self._audible_s() > 0
+
+    def _audible_s(self) -> float:
+        """How much longer the agent is heard. Playback outlives the provider's turn: a
+        reply is generated faster than it plays."""
+        turn = self._playing
+        if turn is None or turn.interrupted:
+            return 0.0
+        if self._paused_at is not None:  # the rest waits in the browser until decided
+            return PLAYBACK_TAIL_S
+        return self._playing_until + PLAYBACK_TAIL_S - time.monotonic()
+
+    def _pause(self) -> None:
+        """Speech started over the agent: silence it in the browser until it is decided."""
+        self._paused_at = time.monotonic()
+        self._spawn(self._client.message("hold"))
+
+    def _resume(self) -> None:
+        """The speech was not a takeover: the agent goes on from where it was paused."""
+        if self._paused_at is not None:
+            paused = time.monotonic() - self._paused_at
+            self._playing_until += paused  # it did not play meanwhile
+            self._paused_s += paused
+            self._paused_at = None
+        self._spawn(self._client.message("release"))
+
+    async def _await_words(self, size: int) -> bytes:
+        """Speech over the agent is long enough to take over: keep holding it, silent, and
+        let a side speech-to-text hear it. Returns what the provider gets now: silence, or
+        the held speech when the side STT cannot be opened (the length rule decides then)."""
+        assert self._gate is not None and self._words is not None
+        held = self._gate.held()
+        self._gate.reset()
+        self._held_words = [held]
+        self._words_since = time.monotonic()
+        if self._paused_at is None:
+            self._pause()
+        try:
+            self._words_stream = await self._words.open(self._words_config)
+        except ModelError as error:
+            logger.warning("side speech-to-text unavailable", error_kind=error.kind)
+            return self._words_decide("take_over")
+        stream = self._words_stream
+        self._spawn(self._read_words(stream))
+        await self._feed_words(held)
+        return bytes(size)
+
+    async def _feed_words(self, pcm: bytes) -> None:
+        if self._words_stream is not None:
+            self.stats["side_stt_s"] += len(pcm) / (2 * 16000)
             with contextlib.suppress(ModelError):
-                await self._conn.send_audio(pcm)
+                await self._words_stream.send_audio(pcm)
+
+    async def _read_words(self, stream: SttStream) -> None:
+        async for event in stream.events():
+            if self._words_stream is not stream or self._held_words is None:
+                return  # decided already (or the next hold has its own stream)
+            decision = word_decision(event.text, isinstance(event, Final), self._answers())
+            if decision is not None:
+                pcm = self._words_decide(decision)
+                if pcm and self._conn is not None:
+                    with contextlib.suppress(ModelError):
+                        await self._conn.send_audio(pcm)
+
+    def _answers(self) -> bool:
+        """The held speech began in the last ANSWER_TAIL_S of a reply ending in a question:
+        its answer, a turn even if it is only "نعم" (W1)."""
+        turn = self._playing
+        if turn is None or turn.generation_done is None or not asks(turn.reply_text):
+            return False
+        began = self._words_since - self._profile.barge_in_ms / 1000
+        return self._playing_until - began <= ANSWER_TAIL_S
+
+    def _words_decide(self, decision: str) -> bytes:
+        """End the hold: on a takeover return all the held speech for the provider; on a
+        backchannel the agent goes on and the speech is dropped."""
+        held = b"".join(self._held_words or [])
+        self._held_words = None
+        stream, self._words_stream = self._words_stream, None
+        if stream is not None:
+            self._spawn(_close_words(stream))
+        if decision == "take_over":
+            return self._take_over(held) if self._playing is not None else held
+        self.stats["backchannels"] += 1
+        self._resume()
+        return b""
+
+    def _take_over(self, held: bytes | None = None) -> bytes:
+        """The visitor took over: stop the agent's audio in the browser now and return the
+        held speech for the provider, whose turn detection then interrupts the model."""
+        gate, turn, conn = self._gate, self._playing, self._conn
+        assert gate is not None and turn is not None and conn is not None
+        now = time.monotonic()
+        paused = self._paused_s + (now - self._paused_at if self._paused_at is not None else 0.0)
+        self._paused_at = None
+        played = int((now - (turn.first_audio or now) - paused) * 2 * conn.output_rate)
+        turn.heard_bytes = min(played, turn.audio_out_bytes)
+        turn.interrupted = True
+        self._playing_until = 0.0
+        self._silenced.set()
+        self.stats["interruptions"] += 1
+        self._spawn(self._client.message("interrupted", turn_id=turn.turn_id))
+        if held is None:
+            held = gate.held()
+        gate.reset()
+        return held
 
     async def mic_paused(self) -> None:
         if self._conn is not None:
@@ -359,6 +553,7 @@ class VoiceSession:
         if self.stats["provider_connections"]:
             # Everything stored since this connection began is in the new context: first let
             # the storer finish the turns it holds (it takes the session's lease for each).
+            await self._queued_turns()
             await self._store.join()
             try:
                 start = self._start = await self._service.voice_start(
@@ -394,13 +589,23 @@ class VoiceSession:
             match event:
                 case AudioOut(pcm=pcm):
                     turn = self._current()
+                    now = time.monotonic()
                     if turn.tool_called is not None and turn.audio_after_tool is None:
-                        turn.audio_after_tool = time.monotonic()
-                    if turn.first_audio is None:
-                        turn.first_audio = time.monotonic()
-                        await self._client.message("state", state="speaking", turn_id=turn.turn_id)
+                        turn.audio_after_tool = now
                     turn.audio_out_bytes += len(pcm)
                     self.stats["audio_out_bytes"] += len(pcm)
+                    if turn.interrupted:
+                        continue  # cut off by the visitor: the rest is never played
+                    if turn.first_audio is None:
+                        turn.first_audio = now
+                        if self._gate is not None:
+                            self._gate.reset()
+                            self._silenced.clear()
+                            self._paused_s = 0.0
+                        await self._client.message("state", state="speaking", turn_id=turn.turn_id)
+                    self._playing = turn
+                    seconds = len(pcm) / (2 * conn.output_rate)
+                    self._playing_until = max(now, self._playing_until) + seconds
                     await self._client.audio(pcm)
                 case InputText(text=text):
                     if self._turn is not None and self._turn.interrupted:
@@ -423,6 +628,8 @@ class VoiceSession:
                     self.stats["cancelled_calls"] += len(ids)
                 case Interrupted():
                     turn = self._current()
+                    if turn.interrupted:
+                        continue  # the application already stopped this reply
                     turn.interrupted = True
                     self.stats["interruptions"] += 1
                     await self._client.message("interrupted", turn_id=turn.turn_id)
@@ -510,7 +717,35 @@ class VoiceSession:
             self._send_ui(turn, turn.dispatcher.on_reply(turn.reply_text))
         self.stats["turns"] += 1
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
-        self._store.put_nowait(turn)
+        self._queue(turn)
+
+    def _queue(self, turn: _Turn) -> None:
+        """Hand a finished turn to the storer, in order. With app-owned barge-in a turn whose
+        audio is still playing waits until it has played or been cut, so that what is
+        stored is what the visitor heard."""
+        earlier = self._queued
+
+        async def queue() -> None:
+            if earlier is not None:
+                await earlier
+            while (
+                self._playing is turn
+                and not self._silenced.is_set()
+                and (left := self._audible_s()) > 0
+            ):
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._silenced.wait(), left)
+            self._store.put_nowait(turn)
+
+        if earlier is None and not (self._gate is not None and self._playing is turn):
+            self._store.put_nowait(turn)
+            return
+        self._queued = asyncio.create_task(queue())
+
+    async def _queued_turns(self) -> None:
+        if self._queued is not None:
+            await self._queued
+            self._queued = None
 
     def _add_usage(self, usage: VoiceUsage) -> None:
         # Usage comes with turn-complete or just after it: it counts for the session and,
@@ -541,8 +776,13 @@ class VoiceSession:
             messages.append(
                 SessionMessage(role="user", content=turn.user_text, channel="voice", at=now)
             )
-        if turn.reply_text:
-            reply = turn.reply_text + (" …" if turn.interrupted else "")
+        said = turn.reply_text
+        if turn.heard_bytes is not None and turn.audio_out_bytes:
+            # Store what the visitor heard, not what the model went on to generate (the
+            # transcript cut at the share of the generated audio that was played).
+            said = heard_part(said, turn.heard_bytes / turn.audio_out_bytes)
+        if said:
+            reply = said + (" …" if turn.interrupted else "")
             messages.append(
                 SessionMessage(role="assistant", content=reply, channel="voice", at=now)
             )
@@ -626,12 +866,19 @@ class VoiceSession:
                 site_id=start.site.site_id,
                 model_id=self._profile.model,
                 voice=self._profile.voice,
+                interruption=self._profile.interruption,
                 end=self._end,
                 seconds=round(time.monotonic() - self._opened, 1),
+                backchannels_version=BACKCHANNELS_VERSION if self._words else None,
                 **{k: s[k] for k in VoiceSessionRecord.COUNTERS},
                 errors=list(s["errors"]),
             )
         )
+
+
+async def _close_words(stream: SttStream) -> None:
+    with contextlib.suppress(ModelError):
+        await stream.close()
 
 
 def _ms(start: float | None, end: float | None) -> float | None:

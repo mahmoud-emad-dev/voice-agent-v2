@@ -32,7 +32,8 @@ from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenc
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
 from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
-from vagent.adapters.outbound.session.memory import InMemoryVisitorStore
+from vagent.adapters.outbound.postgres.voice_usage import PostgresVoiceUsage
+from vagent.adapters.outbound.session.memory import InMemoryVisitorStore, InMemoryVoiceUsage
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
 from vagent.application.identity import VisitorTokens
@@ -128,6 +129,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             raise ValueError("a site with a commerce backend needs database.url (its catalog)")
         sessions, preferences = None, None
         app.state.visitors = InMemoryVisitorStore()
+        app.state.voice_usage = InMemoryVoiceUsage()
         if engine is not None:
             await register_sites(engine, sites)
             sessions = PostgresSessionStore(
@@ -137,8 +139,10 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             )
             app.state.visitors = PostgresVisitorStore(engine)
             preferences = PostgresPreferenceStore(engine)
+            app.state.voice_usage = PostgresVoiceUsage(engine)
         loaded.append("sites")
         catalogs, policies = load_catalogs(sites), load_policies(sites)
+        app.state.catalogs = catalogs  # each site's current catalog service
         loaded.append("catalogs")
         retrieval = await build_retrieval(settings.retrieval, catalogs, policies)
         refresher: asyncio.Task[None] | None = None
@@ -199,6 +203,11 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             loaded.clear()
             for session in list(app.state.voice_sessions.values()):
                 session.stop("shutdown")
+            # LiveKit rooms end with their sessions; the agent leaves each before exit.
+            if rooms := list(app.state.livekit_rooms.values()):
+                for room in rooms:
+                    room.cancel()
+                await asyncio.wait(rooms, timeout=5)
             if refresher is not None:
                 refresher.cancel()
             await inbox.aclose()
@@ -229,9 +238,15 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
     app.state.voice_port = None
+    app.state.voice_usage = InMemoryVoiceUsage()
+    # The cascade lane's speech providers; None: that lane cannot start here.
+    app.state.stt_port = None
+    app.state.catalogs = {}
+    app.state.tts_port = None
     app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
     app.state.voice_sessions = {}
+    app.state.livekit_rooms = {}  # room name -> the task hosting it
     app.state.voice_pricing = VoicePricing(
         text_in=settings.voice.price_text_in_per_m,
         audio_in=settings.voice.price_audio_in_per_m,

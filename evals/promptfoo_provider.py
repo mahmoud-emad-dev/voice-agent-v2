@@ -81,7 +81,11 @@ async def call_api(prompt: str, options: dict[str, Any], context: dict[str, Any]
         request = TurnRequest(
             site_id=site_id, session_id=session_id, message=case_vars["message"], page=state
         )
-        result = await service.handle(request, page)
+        # options: "emit" follows the turn's events; "spoken_by" answers it under the voice
+        # rules, as the cascade does (the voice runner).
+        result = await service.handle(
+            request, page, emit=options.get("emit"), spoken_by=options.get("spoken_by")
+        )
         await service.aclose()  # late usage, if any, is written before the record is read
     except ModelError as error:
         return {"error": f"{error.kind}: {error.detail}", "metadata": _measured(records)}

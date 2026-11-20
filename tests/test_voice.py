@@ -10,12 +10,14 @@ import asyncio
 import json
 from typing import Any
 
+import numpy as np
 import pytest
 
 from tests.fake_voice import FakeConnection, FakeVoice
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice, parse
+from vagent.application.interruption import BargeInGate, heard_part, is_backchannel
 from vagent.application.ports import ModelError, ToolCall, ToolDeclaration
 from vagent.application.realtime import (
     AudioOut,
@@ -79,7 +81,9 @@ class World:
         profile: VoiceProfile = PROFILE,
         service: TurnService | None = None,
         store: InMemorySessionStore | None = None,
+        words: Any = None,
     ) -> None:
+        self.words = words
         self.store = store or InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
         self.records: list[Any] = []
         self.service: TurnService = service or build_turn_service(
@@ -111,6 +115,7 @@ class World:
             client=self.browser,
             record=self.records.append,
             pricing=PRICING,
+            words=self.words,
         )
 
     async def start(
@@ -504,4 +509,208 @@ async def test_the_page_the_visitor_is_on_reaches_the_voice_context() -> None:
     first.fail(ModelError("unavailable", "drop"))  # no handle: rebuilt from the store
     rebuilt = await w.port.connection()
     assert "NB-PH-002" in rebuilt.setup.history[-1].content  # the stored page
+    await w.stop()
+
+
+# --- app-owned barge-in (P9 lane B) ------------------------------------------------------
+
+APP = VoiceProfile(interruption="app", barge_in_ms=400, barge_in_dbfs=-40)
+
+
+def speech(ms: int) -> bytes:
+    """A loud 16 kHz tone standing in for a voice (about -15 dBFS)."""
+    t = np.arange(16 * ms) / 16000
+    return (np.sin(2 * np.pi * 220 * t) * 8000).astype("<i2").tobytes()
+
+
+def quiet(ms: int) -> bytes:
+    return b"\0\0" * 16 * ms
+
+
+def test_the_gate_lets_through_only_speech_long_enough_to_take_over() -> None:
+    gate = BargeInGate(rate=16000, min_speech_ms=400, level_dbfs=-40)
+    assert not gate.push(quiet(200) + speech(200) + quiet(400))  # a backchannel
+    assert gate.rejected == 1
+    gate.reset()
+    assert not gate.push(quiet(100) + speech(300))
+    assert gate.push(speech(60) + speech(40))  # short gaps aside, 400 ms of speech
+    # The provider gets the takeover from just before it began, nothing cut.
+    assert len(gate.held()) >= len(quiet(100) + speech(400))
+    gate.reset()
+    assert gate.rejected == 1 and gate.held() == b""
+
+
+def test_the_stored_reply_is_cut_where_the_visitor_stopped_hearing_it() -> None:
+    assert heard_part("We have the Sony and the Bose", 0.5) == "We have the"
+    assert heard_part("Sony", 0.4) == ""
+    assert heard_part("We have the Sony", 1.0) == "We have the Sony"
+
+
+async def test_with_app_barge_in_a_backchannel_never_reaches_the_provider() -> None:
+    w = World(profile=APP)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(3000) * 3))  # 3 s at 24 kHz
+    await w.browser.wait("state")
+    await session.audio(speech(200))  # "mm" while the agent talks
+    await session.audio(quiet(500))
+    # The provider hears silence of the same length: its stream never stops.
+    assert conn.audio == [quiet(200), quiet(500)] and not w.browser.of("interrupted")
+    conn.emit(OutputText("The Sony has thirty hours of battery."), TurnDone())
+    await w.browser.wait("turn_done")
+    await session.audio(speech(100))  # the agent is still audible: held back as well
+    assert conn.audio[-1] == quiet(100)
+    await w.stop()
+    [record] = [r for r in w.records if r.kind == "voice_session"]
+    assert record.interruption == "app" and record.barge_ins_rejected == 1
+    assert record.interruptions == 0
+    # The agent paused while the sound was undecided, then went on.
+    holds = [m["type"] for m in w.browser.messages if m["type"] in ("hold", "release")]
+    assert holds[:2] == ["hold", "release"]
+
+
+async def test_with_app_barge_in_a_takeover_stops_the_agent_and_keeps_what_was_heard() -> None:
+    w = World(profile=APP)
+    session, conn = await w.start()
+    reply = "The Sony has thirty hours of battery and great noise cancelling for flights."
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3), OutputText(reply))
+    await w.browser.wait("state")
+    await asyncio.sleep(0.4)  # about a tenth of the reply has played
+    await session.audio(speech(500))  # "no wait, the cheaper one"
+    await w.browser.wait("interrupted")
+    assert conn.audio[-1][-len(speech(400)) :] == speech(500)[-len(speech(400)) :]
+    sound = len(w.browser.sound)
+    conn.emit(AudioOut(quiet(1000)), Interrupted(), InputText("the cheaper one"), TurnDone())
+    await w.browser.wait("turn_done")
+    assert len(w.browser.sound) == sound  # nothing more of the cut reply is played
+    assert len(w.browser.of("interrupted")) == 1
+    conn.emit(*spoken([], ["The cheapest is 700 SAR."]))
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    stored = await w.stored()
+    assert stored[0] == ("user", "voice", "tell me about the Sony")
+    role, _, cut = stored[1]
+    assert role == "assistant" and cut.endswith(" …") and len(cut) < len(reply) / 2
+    assert stored[2] == ("user", "voice", "the cheaper one")
+
+
+async def test_a_takeover_after_the_provider_finished_still_cuts_the_stored_reply() -> None:
+    w = World(profile=APP)
+    session, conn = await w.start()
+    reply = "The Sony has thirty hours of battery and great noise cancelling for flights."
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    conn.emit(OutputText(reply), GenerationDone(), TurnDone())  # generated; still playing
+    await w.browser.wait("turn_done")
+    await asyncio.sleep(0.4)
+    await session.audio(speech(500))
+    await w.browser.wait("interrupted")
+    await w.stop()
+    [_, (_, _, cut)] = await w.stored()
+    assert cut.endswith(" …") and len(cut) < len(reply) / 2
+
+
+async def test_speech_over_the_agent_pauses_it_at_once_and_a_takeover_then_stops_it() -> None:
+    w = World(profile=APP)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(100))  # speech starts: silent at once, not yet decided
+    await w.browser.wait("hold")
+    assert not w.browser.of("interrupted")
+    await session.audio(speech(400))  # still speaking: a takeover
+    await w.browser.wait("interrupted")
+    assert not w.browser.of("release")
+    await w.stop()
+
+
+async def test_without_pause_on_speech_the_agent_plays_on_until_decided() -> None:
+    w = World(profile=APP.model_copy(update={"pause_on_speech": False}))
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(200))
+    await session.audio(quiet(500))
+    await w.stop()
+    assert not w.browser.of("hold") and not w.browser.of("release")
+
+
+@pytest.mark.parametrize(
+    ("text", "backchannel"),
+    [
+        ("آه", True),
+        ("أيوَه.", True),
+        ("ممممم", True),
+        ("Uh-huh.", True),
+        ("تمام تمام", True),
+        ("تمام، أضفها", False),  # starts like one; the utterance is a request
+        ("لا استنى", False),
+        ("stop", False),
+        ("٣ قطع", False),
+        ("", False),
+    ],
+)
+def test_only_an_acknowledgement_counts_as_a_backchannel(text: str, backchannel: bool) -> None:
+    assert is_backchannel(text) is backchannel
+
+
+# --- word evidence on the native lane (D-086) ---------------------------------------------
+
+WORDS = APP.model_copy(update={"barge_in_words": True})
+
+
+async def test_held_speech_whose_words_are_a_backchannel_never_reaches_the_provider() -> None:
+    from tests.fake_speech import FakeStt
+
+    stt = FakeStt()
+    w = World(profile=WORDS, words=stt)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(500))  # long enough to take over: its words decide
+    side = await stt.stream()
+    await session.audio(speech(200))
+    side.say("طيب")
+    await w.browser.wait("release")
+    await w.stop()
+    assert all(chunk == bytes(len(chunk)) for chunk in conn.audio)  # silence only
+    assert not w.browser.of("interrupted")
+    assert sum(map(len, side.audio)) >= len(speech(600))  # the side STT heard the held speech
+    [record] = [r for r in w.records if r.kind == "voice_session"]
+    assert record.backchannels == 1 and record.side_stt_s >= 0.6 and record.interruptions == 0
+
+
+async def test_held_speech_whose_words_take_over_reaches_the_provider_whole() -> None:
+    from tests.fake_speech import FakeStt
+
+    stt = FakeStt()
+    w = World(profile=WORDS, words=stt)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    said = [speech(500), speech(300), speech(200)]
+    await session.audio(said[0])
+    side = await stt.stream()
+    await session.audio(said[1])
+    await session.audio(said[2])
+    side.say("لا استنى، الأرخص")
+    await w.browser.wait("interrupted")
+    await asyncio.sleep(0.05)
+    await w.stop()
+    sent = b"".join(conn.audio)
+    held = b"".join(said)
+    assert sent.endswith(held)  # replayed from its start: nothing of the request is cut
+
+
+async def test_held_speech_without_words_takes_over_after_the_wait() -> None:
+    from tests.fake_speech import FakeStt
+
+    stt = FakeStt()
+    w = World(profile=WORDS, words=stt)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
+    await w.browser.wait("state")
+    await session.audio(speech(500))
+    for _ in range(14):  # 1.4 s more of speech; the side STT says nothing
+        await session.audio(speech(100))
+        await asyncio.sleep(0.1)
+    await w.browser.wait("interrupted")
     await w.stop()
