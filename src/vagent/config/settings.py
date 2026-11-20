@@ -342,10 +342,10 @@ class VoiceSettings(_Group):
 
 class LiveKitSettings(_Group):
     """Voice over a self-hosted LiveKit server (WebRTC), beside the voice WebSocket. The API
-    joins each room itself as the agent; off unless the URL, key and secret are all set."""
+    joins each room itself as the agent; off unless both URLs, key and secret are set."""
 
-    # The server as the API reaches it, and as the browser does (they differ when the API
-    # is on a private network and the browser reaches the server through a forward).
+    # The server as the API reaches it, and as the browser does. Both are set, even when
+    # equal: the API's address may be private and is never handed to a browser by default.
     url: str | None = Field(default=None, pattern=r"^wss?://")
     browser_url: str | None = Field(default=None, pattern=r"^wss?://")
     api_key: SecretStr | None = None
@@ -360,7 +360,7 @@ class LiveKitSettings(_Group):
 
     @property
     def ready(self) -> bool:
-        return bool(self.url and self.api_key and self.api_secret)
+        return bool(self.url and self.browser_url and self.api_key and self.api_secret)
 
 
 class Settings(BaseSettings):

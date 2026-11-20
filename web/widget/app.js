@@ -48,7 +48,8 @@ const TEXT = {
                       mic_unavailable: "No microphone found: you can type instead.",
                       voice_busy: "Voice is busy: try again in a minute, or type.",
                       voice_daily_cap: "Voice time for today is used up: you can type instead.",
-                      session_busy: "Wait for the current answer, then try again." } },
+                      session_busy: "Wait for the current answer, then try again.",
+                      voice_unavailable: "Voice could not start here: you can type instead." } },
   },
   ar: {
     title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
@@ -81,7 +82,8 @@ const TEXT = {
                       mic_unavailable: "لا يوجد ميكروفون: يمكنك الكتابة.",
                       voice_busy: "الصوت مشغول: حاول بعد دقيقة، أو اكتب.",
                       voice_daily_cap: "انتهى وقت الصوت لليوم: يمكنك الكتابة بدلًا منه.",
-                      session_busy: "انتظر انتهاء الرد الحالي ثم حاول مرة أخرى." } },
+                      session_busy: "انتظر انتهاء الرد الحالي ثم حاول مرة أخرى.",
+                      voice_unavailable: "تعذّر تشغيل الصوت هنا: يمكنك الكتابة." } },
   },
 };
 
@@ -301,7 +303,19 @@ class AgentWidget extends HTMLElement {
   // ---- voice -----------------------------------------------------------------------------
 
   async toggleVoice() {
-    this.voice ??= new VoiceLink(this.api, BASE, this.voiceEvents());
+    if (!this.voice) {
+      if (this.voiceLoading) return; // a second click while the link loads
+      this.voiceLoading = true;
+      try {
+        // WebRTC's client is loaded only when a visitor starts voice on such a deployment.
+        const Link = this.api.voiceTransport === "livekit" ? (await import("./voice-livekit.js")).LiveKitLink : VoiceLink;
+        this.voice = new Link(this.api, BASE, this.voiceEvents());
+      } catch {
+        return this.setStatus(this.t.voice.error.voice_unavailable, "error");
+      } finally {
+        this.voiceLoading = false;
+      }
+    }
     if (this.voice.active) return this.voice.stop();
     if (this.busy) return;
     this.effects.clear();

@@ -1,0 +1,2 @@
+# Vendored third-party files are kept byte-identical to their published release.
+web/widget/vendor/** -whitespace

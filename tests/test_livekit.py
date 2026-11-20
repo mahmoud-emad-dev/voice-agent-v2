@@ -108,6 +108,10 @@ def test_a_room_is_made_for_an_admitted_visitor_and_the_agent_joins_it(make_clie
     assert room["room"].startswith("stg-") and len(room["room"]) > 20  # opaque
     claims = claims_of(room["token"])
     assert claims["video"]["room"] == room["room"] and claims["sub"].startswith("v-")
+    # The agent's task starts on the server's loop after the answer is sent: give it a moment.
+    deadline = time.monotonic() + 2
+    while not client.hosted and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert client.hosted == [(room["room"], claims["sub"])]  # the agent hosts that room
 
 
@@ -119,6 +123,23 @@ def test_rooms_are_refused_where_voice_is_not_offered(make_client: Any) -> None:
     answer = Visitor(no_livekit, "demo-electronics").post("/api/v1/voice/livekit", json={})
     assert (answer.status_code, answer.json()["detail"]["code"]) == (503, "voice_off")
     assert off.hosted == []
+
+
+def test_bootstrap_tells_the_widget_which_transport_voice_uses(make_client: Any) -> None:
+    def transport(client: Any) -> str:
+        issued = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-electronics"})
+        return str(issued.json()["voice_transport"])
+
+    assert transport(make_client(sites=["demo-electronics"])) == "livekit"
+    assert transport(make_client(sites=["demo-electronics"], livekit_on=False)) == "socket"
+
+
+def test_livekit_stays_off_until_the_browser_has_its_own_address() -> None:
+    # The API's address may be private: it is never handed to a browser as a fallback.
+    api_only = {"url": "ws://10.0.0.1:7880", "api_key": KEY, "api_secret": SECRET}
+    assert not Settings(_env_file=None, livekit=api_only).livekit.ready
+    both = api_only | {"browser_url": "wss://voice.example"}
+    assert Settings(_env_file=None, livekit=both).livekit.ready
 
 
 def test_rooms_waiting_for_their_visitor_count_against_the_cap(make_client: Any) -> None:
@@ -178,6 +199,7 @@ class FakeSource:
     def __init__(self) -> None:
         self.frames: list[bytes] = []
         self.cleared = 0
+        self.queued_duration = 0.0  # seconds of captured audio LiveKit has not sent yet
 
     async def capture_frame(self, frame: Any) -> None:
         self.frames.append(bytes(frame.data))

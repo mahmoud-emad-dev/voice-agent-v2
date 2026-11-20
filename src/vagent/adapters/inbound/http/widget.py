@@ -70,6 +70,8 @@ class VisitorToken(BaseModel):
     # start one of its lanes.
     voice: bool = False
     voice_beta: bool = False  # the microphone carries a "Beta" label
+    # How the widget reaches voice: the voice socket, or WebRTC through LiveKit.
+    voice_transport: Literal["socket", "livekit"] = "socket"
 
 
 @router.post(
@@ -98,8 +100,14 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     shop = site.commerce.provider if site.commerce else None
     voice = voice_lane(site, request.app.state) is not None
     beta = voice and site.voice is not None and site.voice.beta
+    transport = "livekit" if request.app.state.settings.livekit.ready else "socket"
     return VisitorToken(
-        token=issued.token, expires_at=issued.expires_at, shop=shop, voice=voice, voice_beta=beta
+        token=issued.token,
+        expires_at=issued.expires_at,
+        shop=shop,
+        voice=voice,
+        voice_beta=beta,
+        voice_transport=transport,
     )
 
 

@@ -25,8 +25,10 @@ import contextlib
 import hashlib
 import hmac
 import json
+import math
 import secrets
 import time
+from collections import deque
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -49,6 +51,8 @@ router = APIRouter(prefix="/api/v1/voice", tags=["voice"])
 TOPIC = "vagent"
 _FRAME_MS = 20  # the agent's audio goes out in 20 ms frames
 _QUEUE_MS = 100  # audio LiveKit holds before sending: the most a hold or cut lets through
+_MAX_DATA_PER_S = 50  # visitor data packets per second; WebRTC paces audio, not data
+_MAX_PACKET = 16 * 1024  # bytes; control messages are far smaller
 
 
 class RoomAnswer(BaseModel):
@@ -112,7 +116,8 @@ async def livekit_room(body: TicketBody, scope: VisitorScope, request: Request) 
     rooms[room] = task
     task.add_done_callback(lambda _: rooms.pop(room, None))
     token = access_token(key, secret, identity=visitor, room=room, ttl_s=settings.token_ttl_s)
-    return RoomAnswer(url=settings.browser_url or settings.url or "", token=token, room=room)
+    assert settings.browser_url  # ready
+    return RoomAnswer(url=settings.browser_url, token=token, room=room)
 
 
 def _keys(settings: LiveKitSettings) -> tuple[str, str]:
@@ -174,6 +179,13 @@ class RoomClient(VoiceClient):
         self._ready: asyncio.Future[tuple[int, int]] = loop.create_future()
         self._inbound: asyncio.Queue[bytes | dict[str, Any] | None] = asyncio.Queue()
         self._pending = bytearray()  # reply audio not yet given to LiveKit
+        # The last frames given to LiveKit, at most what its queue holds: a hold clears that
+        # queue, so the ones still queued go back to `_pending` and "release" resumes where
+        # the visitor was instead of ~100 ms later.
+        self._recent: deque[bytes] = deque(maxlen=_QUEUE_MS // _FRAME_MS)
+        self._data_window = 0.0  # start of the current second of visitor data
+        self._data_count = 0
+        self._flooded = False
         self._held = False
         self._more = asyncio.Event()
         self._source: rtc.AudioSource | None = None
@@ -187,7 +199,17 @@ class RoomClient(VoiceClient):
     def _data(self, packet: rtc.DataPacket) -> None:
         if packet.participant is None or packet.participant.identity != self._visitor:
             return  # only the visitor this room was made for is heard
-        if packet.topic != TOPIC:
+        if packet.topic != TOPIC or len(packet.data) > _MAX_PACKET:
+            return
+        # A bound per room, so one tab cannot grow the API's memory through the queue.
+        now = time.monotonic()
+        if now - self._data_window >= 1.0:
+            self._data_window, self._data_count = now, 0
+        self._data_count += 1
+        if self._data_count > _MAX_DATA_PER_S:
+            if not self._flooded:
+                self._flooded = True
+                logger.warning("livekit data dropped over the rate", visitor=self._visitor)
             return
         try:
             message = json.loads(packet.data)
@@ -236,12 +258,14 @@ class RoomClient(VoiceClient):
             await self._open(int(fields["input_rate"]), int(fields["output_rate"]))
         elif kind == "hold":
             self._held = True
+            self._requeue_unplayed()
             self._cut_queue()
         elif kind == "release":
             self._held = False
             self._more.set()
         elif kind in ("interrupted", "closed"):
             self._pending.clear()
+            self._recent.clear()
             self._cut_queue()
         text = json.dumps({"type": kind, **fields}, ensure_ascii=False)
         self.bytes_out += len(text)
@@ -258,6 +282,13 @@ class RoomClient(VoiceClient):
         self._spawn(self._play(output_rate))
         if not self._ready.done():
             self._ready.set_result((input_rate, output_rate))
+
+    def _requeue_unplayed(self) -> None:
+        if self._source is not None:
+            queued = math.ceil(self._source.queued_duration * 1000 / _FRAME_MS)
+            unplayed = list(self._recent)[-queued:] if queued > 0 else []
+            self._pending[:0] = b"".join(unplayed)
+        self._recent.clear()
 
     def _cut_queue(self) -> None:
         if self._source is not None:
@@ -284,6 +315,7 @@ class RoomClient(VoiceClient):
             frame = bytes(self._pending[:size])
             del self._pending[:size]
             self.bytes_out += size
+            self._recent.append(frame)
             samples = size // 2
             await self._source.capture_frame(rtc.AudioFrame(frame, rate, 1, samples))
 

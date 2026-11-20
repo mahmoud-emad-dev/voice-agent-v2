@@ -73,17 +73,26 @@ export class VoiceLink {
 
   // ---- connection ------------------------------------------------------------------------
 
+  /** What opens a connection: a ticket for the voice socket. */
+  issue(sessionId) {
+    return this.api.voiceTicket(sessionId);
+  }
+
   async connect(sessionId) {
-    let issued = await this.api.voiceTicket(sessionId);
+    let issued = await this.issue(sessionId);
     const until = Date.now() + RECONNECT_FOR_MS;
     for (let wait = 1000; this.state === "reconnecting" && issued.retryable; wait = Math.min(wait * 2, 5000)) {
       if (Date.now() + wait > until) break;
       await new Promise((resolve) => setTimeout(resolve, wait));
       if (this.state !== "reconnecting") return; // the visitor stopped meanwhile
-      issued = await this.api.voiceTicket(sessionId);
+      issued = await this.issue(sessionId);
     }
     if (!this.active) return;
-    if (!issued.ticket) return this.fail(issued.code);
+    if (issued.code) return this.fail(issued.code);
+    await this.open(issued);
+  }
+
+  open(issued) {
     const socket = new WebSocket(issued.url);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
