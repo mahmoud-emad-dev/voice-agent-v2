@@ -1,7 +1,8 @@
 # Host contract: embedding the agent widget
 
-The widget is one module script. A site loads it and implements a small page API; the
-widget never edits the site's DOM. It reads what the visitor sees, asks the page to show
+The widget is one module script. A site loads it and implements a small page API (or, on a
+WooCommerce shop, declares its page actions, below); the widget never edits the site's DOM
+outside that contract. It reads what the visitor sees, asks the page to show
 things through that API, and draws its own highlight around elements the page locates.
 
 ```html
@@ -86,9 +87,59 @@ The agent's server sends only these semantic commands, derived from verified too
 
 | `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
 | `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
+| `navigate` | `{page, product_id?, options?, category?}`: show one of the shop's pages, `product` (with these options selected), `quick_view` (the product in a window over the page), `category`, `cart`, `checkout` or `home`. A host with `navigate(command)` maps it to its own address; others get `openProduct`, `openCart` or a category search. An opened product is framed |
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.
+
+## WooCommerce: page actions without host code
+
+A WooCommerce shop needs no `AgentHost` of its own: it declares what the agent may do on its
+pages, and the widget's bridge (`web/widget/woo.js`) does it on the shop's real pages.
+`clients/woocommerce/vagent-companion.php` is a must-use plugin that prints everything below;
+a theme can print the markers itself and change the selectors with the `vagent_page_actions`
+filter.
+
+```html
+<script type="application/json" id="vagent-site">
+{"version": 1, "platform": "woocommerce",
+ "actions": ["navigate", "search", "highlight", "quick_view", "select_options", "cart_drawer"],
+ "content": "#content", "cart_drawer": ".site-header-cart", "cart_count": ".site-header-cart .count",
+ "urls": {"home": "/", "shop": "/shop/", "cart": "/cart/", "checkout": "/checkout/"}}
+</script>
+```
+
+| field | meaning |
+|---|---|
+| `actions` | the allow-list; anything else is refused and acked as failed. `navigate`: open product, category, cart, checkout and home pages; `search`: show searches on the listing (filters, sort); `quick_view`; `select_options`: choose a product's options on its page; `cart_drawer`: open the cart after the visitor added a line; `highlight`: frame products |
+| `content` | the element that holds a page's content: it is swapped when a page opens in the tab |
+| `cart_drawer`, `cart_count` | the theme's cart drawer (opened with the classes `vagent-open` and `focus`) and cart count |
+| `urls` | the shop's own addresses; only this origin is ever opened |
+
+The shop's pages carry `<span hidden data-vagent-sku="SKU">` in each product card and on the
+product page, and optionally `data-vagent-section="name"` on sections. A listing URL with
+`?vagent_ids=SKU,SKU` shows exactly those products in that order (with the shop's other
+filters). The bridge reads product and category addresses from the Store API
+(`/wp-json/wc/store/v1/products?sku=`, `/products/categories`).
+
+Searches use the shop's own filters where they exist (category page, `product_brand`,
+`min_price`, `max_price`, `orderby`); a search the filters cannot express (words, a use, a
+colour, an option, stock) or a complete answer shows exactly the agent's products.
+
+Pages open in the tab: the bridge fetches the page, swaps `content` (and the header cart),
+updates the address and the history, starts WooCommerce's variation forms and gallery, and
+fires `vagent:navigated` on `document` for the theme's own scripts. The widget, and a voice
+conversation, live on; while voice is on, the visitor's own clicks on the shop's links (not
+checkout) open in the tab too, and the voice session is told the new page. A page that
+cannot be fetched or swapped is loaded normally (voice then ends; the conversation does not).
+
+## Language
+
+The widget shows an AR/EN switch. Its default is the page's language (`<html lang>`, by its
+prefix: `en-US` is English); a visitor's choice is kept in `localStorage`
+(`vagent:<site>:lang`) and sent as the page state's `lang`. The agent replies only in Arabic
+or English, in the site's dialect for Arabic; to any other language it replies in the chosen
+one. Voice speaks the chosen language; the switch waits while voice is on.
 
 ## What the widget keeps in the browser
 

@@ -245,6 +245,8 @@ class AgentWidget extends HTMLElement {
   pageChanged(page) {
     const before = this.page;
     this.page = page;
+    // During voice, the conversation follows the page: later spoken turns plan against it.
+    if (this.voice?.active) this.voice.send({ type: "page", page: { ...page, lang: this.lang } });
     if (!before) return;
     const step = describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
@@ -419,6 +421,7 @@ class AgentWidget extends HTMLElement {
         if (state !== "listening") delete this.dataset.thinking;
         this.ui.send.disabled = state !== "off";
         this.ui.lang.disabled = state !== "off";
+        this.host?.keepVoice?.(state !== "off"); // the visitor's clicks stay in the tab
         this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
         this.stageFor(state);
@@ -504,6 +507,7 @@ class AgentWidget extends HTMLElement {
         this.dataset.voice = "off";
         this.ui.send.disabled = false;
         this.ui.lang.disabled = false;
+        this.host?.keepVoice?.(false);
         this.ui.input.placeholder = this.t.placeholder;
         this.ui.mic.setAttribute("aria-pressed", "false");
         this.ui.mic.setAttribute("aria-label", this.t.voice.start);
@@ -660,7 +664,10 @@ class AgentWidget extends HTMLElement {
         settle(seen === true ? this.t.offer.added : seen === false ? this.t.offer.not_in_shop_cart : this.t.offer.unchecked);
         // Ask the storefront to show its cart (block themes listen for this event); the
         // line is never added a second time through the host.
-        if (seen) document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
+        if (seen) {
+          document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
+          this.host?.showCart?.(); // the shop's own cart drawer, where the host has one
+        }
         const mirror = seen === true ? { status: "done", detail: "shop cart" }
           : { status: "failed", detail: seen === false ? "not in this browser's shop cart" : "shop cart unreadable" };
         if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);

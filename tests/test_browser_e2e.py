@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 import uvicorn
+from fastapi import Request
 from fastapi.staticfiles import StaticFiles
 
 from tests.fake_voice import FakeVoice
@@ -65,6 +66,16 @@ def shop(
         voice={"enabled": voice is not None, "api_key": "test-key", "sites": ["demo-electronics"]},
     )
     app = create_app(settings, model)
+
+    # The two Store API reads the WooCommerce bridge makes (web/test-host/woo/).
+    @app.get("/wp-json/wc/store/v1/products")
+    def woo_product(request: Request, sku: str) -> list[dict[str, str]]:
+        return [{"sku": sku, "permalink": f"{request.base_url}test-host/woo/product.html"}]
+
+    @app.get("/wp-json/wc/store/v1/products/categories")
+    def woo_categories(request: Request) -> list[dict[str, str]]:
+        return [{"slug": "smartphones", "permalink": f"{request.base_url}test-host/woo/shop.html"}]
+
     app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))
     app.mount("/fixture", StaticFiles(directory=ROOT / "src/vagent/fixtures/demo-electronics"))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
@@ -489,3 +500,45 @@ def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
         playwright.expect(mic).to_have_attribute("aria-pressed", "true")
         mic.click()  # stop
         playwright.expect(mic).to_have_attribute("aria-pressed", "false")
+
+
+WOO = "/test-host/woo/shop.html"
+
+
+def test_on_a_woocommerce_shop_the_agent_opens_the_product_with_its_option(
+    tmp_path: Path,
+) -> None:
+    """The page-actions bridge: the shop's own product page opens in the tab with the asked
+    option selected and framed; the widget (and so a voice conversation) is the same element."""
+    opened = [
+        ToolCall(
+            "c1", "open_page", {"page": "product", "product_id": "NB-PH-001", "variant": "512"}
+        )
+    ]
+    with shop([[opened, "Here it is, with 512 GB."]], tmp_path, start=WOO) as (page, _):
+        page.evaluate("window.__widget = document.querySelector('agent-widget')")
+        ask(page, "open the S23 Ultra with 512")
+        page.wait_for_function("document.body.classList.contains('single-product')")
+        assert page.url.endswith("/test-host/woo/product.html")
+        assert page.locator("#pa_storage").input_value() == "512-gb"
+        assert page.evaluate("window.__widget === document.querySelector('agent-widget')")
+        assert rings(page) == ["NB-PH-001"]
+        shot(page, "woo-1-product-option")
+        page.go_back()  # the shop's listing again, in the tab
+        page.wait_for_function("document.body.classList.contains('archive')")
+        assert page.evaluate("window.__widget === document.querySelector('agent-widget')")
+    assert ("navigate", "done") in [(a["type"], a["status"]) for a in acks(tmp_path)]
+
+
+def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Path) -> None:
+    with shop([["أهلًا"]], tmp_path, start=WOO) as (page, model):
+        switch = page.locator("agent-widget .lang")
+        assert switch.inner_text() == "ع"  # an English page: the switch offers Arabic
+        switch.click()
+        assert switch.inner_text() == "EN"
+        assert (
+            page.locator("agent-widget textarea").get_attribute("placeholder") == "اسأل عن أي منتج…"
+        )
+        ask(page, "hello")
+        assert page.evaluate("localStorage.getItem('vagent:demo-electronics:lang')") == "ar"
+    assert "The visitor chose Arabic" in model.calls[0][0]

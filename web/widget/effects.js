@@ -4,7 +4,7 @@
 // sites whose styles we do not own, and it follows the element while the page scrolls.
 
 export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
-                              "show_cart_proposal", "go_to_page", "highlight_section"]);
+                              "show_cart_proposal", "go_to_page", "highlight_section", "navigate"]);
 const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
 const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
 
@@ -45,9 +45,11 @@ export class Effects {
           return result?.ok === false ? { status: "failed", detail: result.error } : { status: "done" };
         }
         case "go_to_page":
-          return this.goToPage(command.path, command.section);
+          return await this.goToPage(command.path, command.section);
         case "highlight_section":
           return await this.highlightSection(command.section);
+        case "navigate":
+          return await this.navigate(command);
       }
     } catch (error) {
       return { status: "failed", detail: String(error?.message || error).slice(0, 120) };
@@ -57,22 +59,47 @@ export class Effects {
 
   async showProducts(command) {
     this.clear(); // the list is about to change: old rings would point at nothing
-    const result = await this.host.showSearch(command.search);
+    // The ids let a host show exactly the agent's products when its own filters cannot.
+    const result = await this.host.showSearch(command.search, { product_ids: command.product_ids, total: command.total });
     if (!result?.ok) return { status: "failed", detail: result?.error || "host refused" };
     const shown = new Set(result.product_ids || []);
     const matched = command.product_ids.filter((id) => shown.has(id)).length;
     return { status: "done", detail: `${matched}/${command.product_ids.length} shown` };
   }
 
+  /** A page of the shop, by kind. A host with its own `navigate` maps it to the shop's
+   * address; others get the closest contract call. The page then frames what it opened. */
+  async navigate(command) {
+    this.clear();
+    let result;
+    if (this.host?.navigate) result = await this.host.navigate(command);
+    else if (command.page === "product") result = await this.host.openProduct(command.product_id);
+    else if (command.page === "cart") result = await this.host.openCart();
+    else if (command.page === "category") result = await this.host.showSearch({ category: command.category });
+    else return { status: "failed", detail: `host cannot show ${command.page}` };
+    if (result?.ok === false) return { status: "failed", detail: result.error || "host refused" };
+    if (command.page === "product" && !result?.reload) {
+      const element = await this.host.locate(command.product_id, { reveal: true });
+      if (element) this.drawRings([{ id: command.product_id, element }], "referenced", 1, false);
+    }
+    return { status: "done" };
+  }
+
   /** Open another page of this site once the turn ends (leave), so the reply is not cut off;
-   * the section is framed when that page has loaded (resume). */
-  goToPage(path, section) {
+   * the section is framed when that page has loaded (resume). A host that opens pages in the
+   * tab (softNavigation) opens it now, and frames the section at once. */
+  async goToPage(path, section) {
     // Same-site paths only: the server sends one of the site's own pages, and the widget
     // never follows anything else ("//host" or a scheme would leave the site).
     if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
       return { status: "rejected", detail: "not a path on this site" };
     }
     if (!this.host?.openPage) return { status: "failed", detail: "host cannot open pages" };
+    if (this.host.softNavigation) {
+      const result = await this.host.openPage(path);
+      if (result?.ok === false) return { status: "failed", detail: result.error };
+      return section ? this.highlightSection(section) : { status: "done" };
+    }
     if (section) sessionStorage.setItem(PENDING, JSON.stringify({ path, section }));
     else sessionStorage.removeItem(PENDING);
     this.leaving = path;
@@ -112,12 +139,12 @@ export class Effects {
   }
 
   /** Draw rings around located elements (scrolling the first into view). */
-  drawRings(targets, reason, asked) {
+  drawRings(targets, reason, asked, scroll = true) {
     this.clear();
     if (!targets.length) return { status: "failed", detail: "not on the page" };
     this.avoid(targets.map((t) => t.element));
     const first = targets[0].element.getBoundingClientRect();
-    if (first.top < 0 || first.bottom > innerHeight) {
+    if (scroll && (first.top < 0 || first.bottom > innerHeight)) {
       targets[0].element.scrollIntoView({ block: "center", behavior: this.reduceMotion ? "auto" : "smooth" });
     }
     targets.forEach(({ id, element }, i) => {

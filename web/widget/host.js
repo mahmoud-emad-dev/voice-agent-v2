@@ -14,7 +14,14 @@
 //   openProduct(productId): Promise<{ok}>
 //   openCart(): Promise<{ok}>
 //   mount?(element): void                    optional slot for the launcher
+//   navigate?(command): Promise<{ok}>        optional: a `navigate` command (product, quick
+//                                            view, category, cart, checkout, home)
+//   showCart?(): Promise<{ok}>               optional: open the shop's cart drawer
+//   softNavigation?: true                    pages open in the tab (voice continues)
+//   keepVoice?(on): void                     optional: keep the visitor's own clicks in the tab
 // }
+
+import { wooDeclaration, wooHost } from "./woo.js";
 
 const SORT_TO_SERVER = { "price-asc": "price_asc", "price-desc": "price_desc" };
 const SORT_TO_STORE = { price_asc: "price-asc", price_desc: "price-desc" };
@@ -23,7 +30,9 @@ const VIEWS = new Set(["home", "listing", "search", "product", "compare", "cart"
 export function findHost() {
   if (window.AgentHost?.version === 1) return window.AgentHost;
   if (window.NabdPage) return nabdHost(window.NabdPage);
-  return null;
+  // A WooCommerce shop that declares its page actions (its companion snippet): woo.js.
+  const woo = wooDeclaration();
+  return woo ? wooHost(woo) : null;
 }
 
 function nabdHost(nabd) {

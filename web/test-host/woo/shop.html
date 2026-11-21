@@ -1,0 +1,27 @@
+<!doctype html>
+<!-- A WooCommerce-shaped shop page (Storefront markup, trimmed) for the page-actions
+     bridge's browser tests: the declaration, the content area, product cards with SKU
+     markers, the header cart. Served as /test-host/woo/ beside the agent. -->
+<html lang="en-US">
+<head><meta charset="utf-8"><title>Shop – Test Woo</title></head>
+<body class="archive post-type-archive-product woocommerce woocommerce-page woocommerce-no-js">
+  <script type="application/json" id="vagent-site">
+    {"version": 1, "platform": "woocommerce", "content": "#content",
+     "actions": ["navigate", "search", "highlight", "quick_view", "select_options", "cart_drawer"],
+     "urls": {"home": "/test-host/woo/shop.html", "shop": "/test-host/woo/shop.html",
+              "cart": "/test-host/woo/cart.html", "checkout": "/test-host/woo/cart.html"}}
+  </script>
+  <header id="masthead"><a href="/test-host/woo/shop.html">Test Woo</a>
+    <ul class="site-header-cart"><li><a class="cart-contents" href="/test-host/woo/cart.html"><span class="count">0 items</span></a></li>
+      <li><div class="widget_shopping_cart">Your cart</div></li></ul></header>
+  <div id="content" class="site-content">
+    <h1 class="page-title">Shop</h1>
+    <ul class="products">
+      <li class="product"><span hidden data-vagent-sku="NB-PH-001"></span><a href="/test-host/woo/product.html">Samsung Galaxy S23 Ultra</a></li>
+      <li class="product"><span hidden data-vagent-sku="NB-PH-002"></span><a href="/test-host/woo/product.html">Samsung Galaxy S22 Ultra</a></li>
+      <li class="product"><span hidden data-vagent-sku="NB-PH-003"></span><a href="/test-host/woo/product.html">Samsung Galaxy Z Flip3 5G</a></li>
+    </ul>
+  </div>
+  <script type="module" src="/widget/widget.js" data-api="" data-site="demo-electronics"></script>
+</body>
+</html>
