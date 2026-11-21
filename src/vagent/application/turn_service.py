@@ -344,6 +344,10 @@ class TurnService:
             lang=chosen_language(site, session, request),
         )
 
+    async def voice_page(self, start: VoiceStart, page: PageState) -> None:
+        """A page the visitor moved to during voice: kept as the session's page."""
+        await self._sessions.set_page(start.session.key, page)
+
     def _voice_rules(self, site: Site, rules: str) -> str:
         if site.voice and site.voice.style:
             rules += f"\n- Speaking style for this site: {site.voice.style}"

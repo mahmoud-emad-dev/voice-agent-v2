@@ -79,6 +79,7 @@ from vagent.application.turn_service import (
     event_record,
     recorded_args,
 )
+from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.sites import VoiceProfile
 from vagent.domain.turns import MAX_CONTENT_CHARS, TurnRequest
@@ -397,6 +398,12 @@ class VoiceSession:
         if left <= 0 and self._drained_at < self._sent_at:  # may still be playing
             left += PLAYBACK_LAG_S
         return left
+
+    async def page_changed(self, page: PageState) -> None:
+        """The visitor's page moved during the conversation: the next turn's page commands
+        are planned against it (the stored session page, as for a typed turn)."""
+        if self._start is not None:
+            await self._service.voice_page(self._start, page)
 
     def played_out(self) -> None:
         """The browser heard the agent's audio drain (the last of what was sent played)."""

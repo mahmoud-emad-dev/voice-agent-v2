@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.domain.events import SearchFilters
+from vagent.domain.events import PageKind, SearchFilters
 
 
 class _Command(BaseModel):
@@ -89,6 +89,19 @@ class HighlightSection(_Command):
     section: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
 
 
+class Navigate(_Command):
+    """Show a page of the shop in the visitor's tab: a product's page (with these options
+    selected), a quick view of a product over the current page, a category, the cart, the
+    checkout or the home page. The widget maps it to the site's own address for it; a
+    voice conversation continues across it."""
+
+    type: Literal["navigate"] = "navigate"
+    page: PageKind
+    product_id: str | None = None
+    options: dict[str, str] = Field(default_factory=dict)
+    category: str | None = None
+
+
 UICommand = Annotated[
     ShowProducts
     | HighlightProducts
@@ -96,7 +109,8 @@ UICommand = Annotated[
     | OpenCart
     | ShowCartProposal
     | GoToPage
-    | HighlightSection,
+    | HighlightSection
+    | Navigate,
     Field(discriminator="type"),
 ]
 UI_COMMAND_TYPES = frozenset(
@@ -108,5 +122,6 @@ UI_COMMAND_TYPES = frozenset(
         "show_cart_proposal",
         "go_to_page",
         "highlight_section",
+        "navigate",
     }
 )

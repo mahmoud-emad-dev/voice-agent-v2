@@ -17,7 +17,8 @@ configured (`voice_lane`), and stays on it. Both lanes speak the same browser pr
 Frames after start. Browser -> server: binary = microphone audio (16-bit mono PCM at the
 `input_rate` the server announced); JSON `{"type": "mic_pause"}`, `{"type": "stop"}`,
 `{"type": "shop_cart", "token": ...}`, `{"type": "metric", ...}` (the browser's own timings),
-`{"type": "drained"}` (the agent's audio finished playing).
+`{"type": "drained"}` (the agent's audio finished playing), `{"type": "page", "page": ...}`
+(the visitor's page changed while voice is on).
 Server -> browser: binary = model audio (16-bit mono PCM at `output_rate`); JSON `ready`,
 `state`, `heard`, `said`, `tool`, `ui`, `interrupted`, `turn_done`, `error`, `closed`.
 """
@@ -429,6 +430,14 @@ async def _pump(
             voice.shop_cart = item["token"][:1024]
         elif kind == "metric":
             _metric(voice, item, state)
+        elif kind == "page" and isinstance(item.get("page"), dict):
+            # The widget moved the page (a navigation the agent asked for, or the visitor's
+            # own): later spoken turns see it. Untrusted description, validated like a turn's.
+            try:
+                page = PageState.model_validate(item["page"])
+            except ValidationError:
+                continue
+            await voice.page_changed(page)
 
 
 def _metric(voice: Session, message: dict[str, Any], state: Any) -> None:

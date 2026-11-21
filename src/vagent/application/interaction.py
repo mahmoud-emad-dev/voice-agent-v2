@@ -9,6 +9,8 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
   it is on screen, or shown as a preview card if not; a cart read opens the cart;
 - a help section shown (DocsSectionShown) opens its page, or frames the section when the
   visitor is on that page already;
+- a page the visitor asked for (PageRequested) is shown: product, quick view, category,
+  cart, checkout or home (`navigate`);
 - after the reply (`on_reply`): the products the reply actually names, among the products
   verified in this turn or visible on the page, are highlighted as recommended. Highlights
   therefore follow what the agent said and never point at a product from an older page.
@@ -27,6 +29,7 @@ from vagent.domain.events import (
     CartViewed,
     DocsSectionShown,
     DomainEvent,
+    PageRequested,
     PolicyViewed,
     ProductsFound,
     ProductViewed,
@@ -36,6 +39,7 @@ from vagent.domain.ui_commands import (
     GoToPage,
     HighlightProducts,
     HighlightSection,
+    Navigate,
     OpenCart,
     ShowCartProposal,
     ShowProductPreview,
@@ -117,6 +121,17 @@ class InteractionDispatcher:
                 if self.page and self.page.route == path:
                     return [HighlightSection(section=section)] if section else []
                 return [GoToPage(path=path, section=section)]
+            case PageRequested():
+                if event.page == "product" and event.product_id:
+                    self._found.append(event.product_id)
+                return [
+                    Navigate(
+                        page=event.page,
+                        product_id=event.product_id,
+                        options=event.options,
+                        category=event.category,
+                    )
+                ]
             case CartLineProposed():
                 assert self.catalog is not None  # only catalog tools propose lines
                 product = self.catalog.get(event.product_id)

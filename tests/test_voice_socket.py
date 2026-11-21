@@ -268,3 +268,26 @@ def test_a_site_with_a_voice_profile_offers_none_unless_the_deployment_names_it(
         assert bootstrap.json()["voice"] is False
         answer = Visitor(client, "demo-electronics").post("/api/v1/voice/tickets", json={})
         assert (answer.status_code, answer.json()["detail"]["code"]) == (404, "voice_unavailable")
+
+
+def test_voice_speaks_the_chosen_language_and_follows_the_page(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    """A visitor who chose English gets English speech; a page the widget moves to during
+    voice becomes the session's page (the next spoken turn plans its commands on it)."""
+    client, port = app_client
+    visitor = Visitor(client, "demo-electronics")
+    home = {"view": "home", "route": "/", "lang": "en"}
+    cart = {"view": "cart", "route": "/cart/", "lang": "en"}
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor), "page": home}))
+        ready = first(ws)
+        conn = wait(port)
+        ws.send_text(json.dumps({"type": "page", "page": cart}))
+        ws.send_text(json.dumps({"type": "page", "page": {"view": "<nonsense>"}}))  # dropped
+        ws.send_text(json.dumps({"type": "stop"}))
+        first(ws)
+    assert conn.setup.profile.language_code == "en-US"  # the site's own is ar-SA
+    store = client.app.state.turn_service._sessions  # type: ignore[attr-defined]
+    session, _ = store._sessions[ready["session_id"]]
+    assert session.page.view == "cart" and session.page.route == "/cart/"

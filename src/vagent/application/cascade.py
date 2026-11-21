@@ -56,6 +56,7 @@ from vagent.application.speech import (
 from vagent.application.spoken import complete_sentences, first_chunk, spoken_form
 from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart
 from vagent.application.voice import PLAYBACK_TAIL_S, AudioBudget, EndReason, VoiceClient
+from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionKey, SessionMessage
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
@@ -240,6 +241,11 @@ class CascadeSession:
 
     def played_out(self) -> None:
         """The browser's playback drained: the cascade's gate keeps its own estimate."""
+
+    async def page_changed(self, page: PageState) -> None:
+        """The visitor's page moved: each cascade turn reads the session's page."""
+        if self._start is not None:
+            await self._service.voice_page(self._start, page)
 
     async def mic_paused(self) -> None:
         if self._stream is not None:

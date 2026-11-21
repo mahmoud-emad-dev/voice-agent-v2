@@ -4,13 +4,20 @@ from vagent.application.interaction import InteractionDispatcher, mentioned
 from vagent.bootstrap import load_catalogs, load_sites
 from vagent.domain.events import (
     CartViewed,
+    PageRequested,
     PolicyViewed,
     ProductsFound,
     ProductViewed,
     SearchFilters,
 )
 from vagent.domain.page import OpenProduct, PageState, VisibleItem
-from vagent.domain.ui_commands import HighlightProducts, OpenCart, ShowProductPreview, ShowProducts
+from vagent.domain.ui_commands import (
+    HighlightProducts,
+    Navigate,
+    OpenCart,
+    ShowProductPreview,
+    ShowProducts,
+)
 
 CATALOG = load_catalogs(load_sites())["demo-electronics"]
 PHONES = PageState(
@@ -119,3 +126,23 @@ def test_an_arabic_name_counts_and_sources_are_kept() -> None:
 
     assert d.commands[-1] == HighlightProducts(product_ids=["NB-PH-005"], reason="recommended")
     assert d.sources == ["event", "reply_names"]
+
+
+def test_a_page_the_visitor_asked_for_is_shown() -> None:
+    d = dispatcher()
+
+    commands = d.on_events(
+        [
+            PageRequested(page="product", product_id="NB-PH-001", options={"storage": "512"}),
+            PageRequested(page="category", category="laptops"),
+        ]
+    )
+
+    assert commands == [
+        Navigate(page="product", product_id="NB-PH-001", options={"storage": "512"}),
+        Navigate(page="category", category="laptops"),
+    ]
+    # The product opened counts as verified: the reply naming it may highlight it later.
+    assert d.on_reply("Here is the Samsung Galaxy S23 Ultra.") == [
+        HighlightProducts(product_ids=["NB-PH-001"], reason="recommended")
+    ]
