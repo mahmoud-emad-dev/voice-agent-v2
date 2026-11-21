@@ -35,6 +35,10 @@ export function wooDeclaration(doc = document) {
     count: typeof site.cart_count === "string" ? site.cart_count : ".site-header-cart .count",
     urls: { home: own(urls.home || "/"), shop: own(urls.shop || "/shop/"), cart: own(urls.cart || "/cart/"),
             checkout: own(urls.checkout || "/checkout/") },
+    // The shop's own pages for its policies ({"returns": "/returns/"}): the agent opens the one
+    // it answered from. Same-site addresses only; a topic without one is not shown.
+    policies: Object.fromEntries(Object.entries(site.policies || {})
+      .map(([topic, u]) => [topic, typeof u === "string" ? own(u) : null]).filter(([, u]) => u)),
   };
 }
 
@@ -263,7 +267,7 @@ export function wooHost(site) {
     showCart: async () => (allowed("cart_drawer") ? showCartDrawer() : { ok: false, error: "not allowed here" }),
 
     /** The `navigate` command: one of the shop's pages, by kind. */
-    async navigate({ page, product_id: sku, options, category }) {
+    async navigate({ page, product_id: sku, options, category, topic }) {
       if (page === "quick_view") return allowed("quick_view") ? quickView(sku) : { ok: false, error: "not allowed here" };
       if (!allowed("navigate")) return { ok: false, error: "navigation not allowed here" };
       if (page === "product") {
@@ -281,6 +285,14 @@ export function wooHost(site) {
       if (page === "category") {
         const href = await categoryUrl(category);
         return href ? go(href) : { ok: false, error: "unknown category" };
+      }
+      if (page === "policy") {
+        const href = site.policies[topic];
+        if (!href) return { ok: false, error: "no page for this policy", quiet: true };
+        // "/refund_returns/#warranty": the page, then its section (an id or data-vagent-section).
+        const url = new URL(href);
+        const result = url.pathname === location.pathname ? { ok: true } : await go(url.pathname + url.search);
+        return { ...result, section: decodeURIComponent(url.hash.slice(1)) || null };
       }
       const href = site.urls[page];
       return href ? go(href) : { ok: false, error: `no ${page} page` };

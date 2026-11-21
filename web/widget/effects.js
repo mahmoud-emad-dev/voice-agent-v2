@@ -76,8 +76,14 @@ export class Effects {
     else if (command.page === "product") result = await this.host.openProduct(command.product_id);
     else if (command.page === "cart") result = await this.host.openCart();
     else if (command.page === "category") result = await this.host.showSearch({ category: command.category });
+    else if (command.page === "policy") return { status: "rejected", detail: "host has no policy pages" };
     else return { status: "failed", detail: `host cannot show ${command.page}` };
-    if (result?.ok === false) return { status: "failed", detail: result.error || "host refused" };
+    // A host without a page for this (a policy it does not publish) declines; that is not a fault.
+    if (result?.ok === false) return { status: result.quiet ? "rejected" : "failed", detail: result.error || "host refused" };
+    if (command.page === "policy" && !result?.reload && result?.section) {
+      const element = await this.host.locateSection?.(result.section);
+      if (element) this.drawRings([{ id: result.section, element }], "referenced", 1);
+    }
     if (command.page === "product" && !result?.reload) {
       const element = await this.host.locate(command.product_id, { reveal: true });
       if (element) this.drawRings([{ id: command.product_id, element }], "referenced", 1, false);

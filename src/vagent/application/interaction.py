@@ -115,8 +115,10 @@ class InteractionDispatcher:
                 return [self._preview(pid)]
             case CartViewed():
                 return [OpenCart()]
-            case PolicyViewed():
-                return []
+            case PolicyViewed(topic=topic):
+                # The answer is in the reply; the shop's own page for it, if it has one, is
+                # opened beside it (the host knows its pages; one without simply declines).
+                return [Navigate(page="policy", topic=topic)]
             case DocsSectionShown(path=path, section=section):
                 if self.page and self.page.route == path:
                     return [HighlightSection(section=section)] if section else []

@@ -43,12 +43,12 @@ from vagent.domain.commerce import CommerceError, OrderProof
 from vagent.domain.events import (
     CartLineProposed,
     CartViewed,
-    PageKind,
     PageRequested,
     PolicyViewed,
     ProductsFound,
     ProductViewed,
     SearchFilters,
+    ShopPage,
 )
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
@@ -631,7 +631,7 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
 
 
 class OpenPageArgs(_Args):
-    page: PageKind = Field(
+    page: ShopPage = Field(
         description=(
             "product: the product's own page; quick_view: the product in a window over the "
             "page they are on; category: a category listing; cart; checkout; home."
@@ -656,7 +656,7 @@ class OpenPageArgs(_Args):
 
 
 class PageResult(BaseModel):
-    shown: PageKind
+    shown: ShopPage
     product: str | None = None
     options: dict[str, str] | None = None
     category: str | None = None

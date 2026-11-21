@@ -87,7 +87,7 @@ The agent's server sends only these semantic commands, derived from verified too
 
 | `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
 | `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
-| `navigate` | `{page, product_id?, options?, category?}`: show one of the shop's pages, `product` (with these options selected), `quick_view` (the product in a window over the page), `category`, `cart`, `checkout` or `home`. A host with `navigate(command)` maps it to its own address; others get `openProduct`, `openCart` or a category search. An opened product is framed |
+| `navigate` | `{page, product_id?, options?, category?, topic?}`: show one of the shop's pages, `product` (with these options selected), `quick_view` (the product in a window over the page), `category`, `cart`, `checkout`, `home`, or `policy` (with `topic`: the shop's page for the policy the agent answered from). A host with `navigate(command)` maps it to its own address; others get `openProduct`, `openCart` or a category search. An opened product is framed |
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.
@@ -105,7 +105,8 @@ filter.
 {"version": 1, "platform": "woocommerce",
  "actions": ["navigate", "search", "highlight", "quick_view", "select_options", "cart_drawer"],
  "content": "#content", "cart_drawer": ".site-header-cart", "cart_count": ".site-header-cart .count",
- "urls": {"home": "/", "shop": "/shop/", "cart": "/cart/", "checkout": "/checkout/"}}
+ "urls": {"home": "/", "shop": "/shop/", "cart": "/cart/", "checkout": "/checkout/"},
+ "policies": {"returns": "/refund_returns/#returns", "warranty": "/refund_returns/#warranty"}}
 </script>
 ```
 
@@ -115,6 +116,7 @@ filter.
 | `content` | the element that holds a page's content: it is swapped when a page opens in the tab |
 | `cart_drawer`, `cart_count` | the theme's cart drawer (opened with the classes `vagent-open` and `focus`) and cart count |
 | `urls` | the shop's own addresses; only this origin is ever opened |
+| `policies` | optional: the shop's page for each policy topic, with the section's id after `#`. After answering from a policy the agent opens that page and frames the section; a topic with no page is declined quietly (acked `rejected`) |
 
 The shop's pages carry `<span hidden data-vagent-sku="SKU">` in each product card and on the
 product page, and optionally `data-vagent-section="name"` on sections. A listing URL with

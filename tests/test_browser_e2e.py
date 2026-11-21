@@ -530,6 +530,22 @@ def test_on_a_woocommerce_shop_the_agent_opens_the_product_with_its_option(
     assert ("navigate", "done") in [(a["type"], a["status"]) for a in acks(tmp_path)]
 
 
+def test_a_policy_answer_opens_the_shops_own_page_at_its_section(tmp_path: Path) -> None:
+    """The answer stays in the chat; the shop's page for that policy opens in the tab and its
+    section is framed. A topic the shop declares no page for moves nothing."""
+    asked = [ToolCall("c1", "get_policy", {"topic": "warranty"})]
+    other = [ToolCall("c2", "get_policy", {"topic": "shipping"})]
+    with shop([[asked, "Two years."], [other, "Free over 299."]], tmp_path, start=WOO) as (page, _):
+        ask(page, "what is the warranty?")
+        page.wait_for_function("location.pathname.endsWith('/returns.html')")
+        assert rings(page) == ["warranty"]
+        shot(page, "woo-2-policy-section")
+        ask(page, "and shipping?")
+        assert page.url.endswith("/returns.html")  # no page declared for shipping: stays put
+    statuses = [(a["type"], a["status"]) for a in acks(tmp_path)]
+    assert statuses[:2] == [("navigate", "done"), ("navigate", "rejected")]
+
+
 def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Path) -> None:
     with shop([["أهلًا"]], tmp_path, start=WOO) as (page, model):
         switch = page.locator("agent-widget .lang")

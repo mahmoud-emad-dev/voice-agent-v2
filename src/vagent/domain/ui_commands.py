@@ -92,14 +92,16 @@ class HighlightSection(_Command):
 class Navigate(_Command):
     """Show a page of the shop in the visitor's tab: a product's page (with these options
     selected), a quick view of a product over the current page, a category, the cart, the
-    checkout or the home page. The widget maps it to the site's own address for it; a
-    voice conversation continues across it."""
+    checkout, the home page, or the shop's page for a policy the agent answered from (topic:
+    the policy id; the host shows it only if it declares a page for it). The widget maps it to
+    the site's own address for it; a voice conversation continues across it."""
 
     type: Literal["navigate"] = "navigate"
     page: PageKind
     product_id: str | None = None
     options: dict[str, str] = Field(default_factory=dict)
     category: str | None = None
+    topic: str | None = None
 
 
 UICommand = Annotated[

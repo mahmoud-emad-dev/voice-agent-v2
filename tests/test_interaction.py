@@ -61,14 +61,18 @@ def test_a_product_lookup_highlights_it_if_visible_else_previews_it() -> None:
     assert (preview.price, preview.currency, preview.in_stock) == (4999, "SAR", True)
 
 
-def test_nothing_moves_for_the_product_page_the_visitor_is_on_or_a_policy() -> None:
+def test_nothing_moves_for_the_product_page_the_visitor_is_on() -> None:
     on_page = PageState(view="product", route="/p/x", product=OpenProduct(id="NB-PH-001"))
     d = dispatcher(on_page)
 
-    assert (
-        d.on_events([ProductViewed(product_id="NB-PH-001"), PolicyViewed(topic="shipping")]) == []
-    )
+    assert d.on_events([ProductViewed(product_id="NB-PH-001")]) == []
     assert d.on_events([CartViewed(count=0)]) == [OpenCart()]
+
+
+def test_a_policy_answer_opens_the_shops_page_for_it() -> None:
+    assert dispatcher().on_events([PolicyViewed(topic="returns")]) == [
+        Navigate(page="policy", topic="returns")
+    ]
 
 
 def test_the_reply_highlights_the_products_it_names_in_order() -> None:

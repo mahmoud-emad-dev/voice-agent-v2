@@ -74,7 +74,9 @@ class DocsSectionShown(_Event):
     section: str | None  # the section's anchor; None: the page as a whole
 
 
-PageKind = Literal["product", "quick_view", "category", "cart", "checkout", "home"]
+# The pages a visitor may ask for (open_page); the agent also shows a policy's page itself.
+ShopPage = Literal["product", "quick_view", "category", "cart", "checkout", "home"]
+PageKind = Literal[ShopPage, "policy"]
 
 
 class PageRequested(_Event):
@@ -82,7 +84,7 @@ class PageRequested(_Event):
     were checked against the catalog. Showing a page changes nothing in the shop."""
 
     kind: Literal["page_requested"] = "page_requested"
-    page: PageKind
+    page: ShopPage
     product_id: str | None = None
     options: dict[str, str] = Field(default_factory=dict)
     category: str | None = None
