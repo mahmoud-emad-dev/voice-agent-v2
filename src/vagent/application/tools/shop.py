@@ -71,7 +71,14 @@ class SearchProductsArgs(_Args):
             "already given as category, brand, color, price or use."
         ),
     )
-    category: str | None = Field(default=None, json_schema_extra={"vocab": "category"})
+    category: str | None = Field(
+        default=None,
+        json_schema_extra={"vocab": "category"},
+        description=(
+            "The shop's category for the kind of product the visitor names (laptops, "
+            "headphones, gaming...), whatever language they use; the page then shows it."
+        ),
+    )
     brand: str | None = Field(
         default=None,
         max_length=40,
@@ -642,7 +649,9 @@ class OpenPageArgs(_Args):
         ),
     )
     category: str | None = Field(
-        default=None, json_schema_extra={"vocab": "category"}, description="For category."
+        default=None,
+        json_schema_extra={"vocab": "category"},
+        description="For category: the shop's category for the section they name (any language).",
     )
 
 
