@@ -215,7 +215,8 @@ export class VoiceLink {
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ctx?.close();
-    this.ctx = this.stream = this.mic = this.player = null;
+    this.ctx = this.stream = this.mic = this.player = this.outMeter = null;
+    this.micRms = 0;
     this.state = "off";
     this.on.closed?.(reason);
   }
@@ -243,6 +244,11 @@ export class VoiceLink {
     source.connect(this.mic).connect(sink).connect(this.ctx.destination);
     this.player = new AudioWorkletNode(this.ctx, "vagent-player", { numberOfInputs: 0, outputChannelCount: [1] });
     this.player.connect(this.ctx.destination);
+    // The agent's voice as played, for the widget's orb (WebRTC sets agentRms instead).
+    this.outMeter = this.ctx.createAnalyser();
+    this.outMeter.fftSize = 512;
+    this.player.connect(this.outMeter);
+    this.micRms = 0;
     this.mic.port.onmessage = ({ data }) => this.micFrame(data);
     this.player.port.onmessage = ({ data }) => this.playerEvent(data);
     this.playing = false;
@@ -265,7 +271,8 @@ export class VoiceLink {
       this.timing.speechEnd = this.lastSpeech;
       this.on.speech?.(false, this.playing);
     }
-    this.on.level?.(live ? rms : 0);
+    this.micRms = live ? rms : 0;
+    this.on.level?.(this.micRms);
     if (!live) return;
     // Half duplex without echo cancellation: silence instead of the agent's own voice.
     const out = !this.echoCancellation && this.playing ? new ArrayBuffer(pcm.byteLength) : pcm;
@@ -274,6 +281,19 @@ export class VoiceLink {
     // faster than speech (the server closes such a connection). Old audio is useless
     // anyway: drop frames while more than about a second is waiting.
     if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_QUEUED_BYTES) socket.send(out);
+  }
+
+  /** Levels now (RMS): the visitor's microphone and the agent's voice. */
+  levels() {
+    let agent = this.agentRms;
+    if (agent === undefined && this.outMeter) {
+      const buf = (this.levelBuf ??= new Float32Array(this.outMeter.fftSize));
+      this.outMeter.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      agent = Math.sqrt(sum / buf.length);
+    }
+    return { mic: this.micRms || 0, agent: agent || 0 };
   }
 
   play(buffer) {

@@ -6,6 +6,7 @@
 
 import { Effects } from "./effects.js";
 import { findHost } from "./host.js";
+import { Orb } from "./orb.js";
 import { AgentApi } from "./stream.js";
 import { VoiceLink } from "./voice.js";
 
@@ -14,7 +15,16 @@ import { VoiceLink } from "./voice.js";
 const BASE = new URL(".", import.meta.url);
 let API;
 let SITE;
+let LOOK; // the host's choice of look (data-look on the loader), if any
 const MAX_LOG = 40;
+// Static icons (inline SVG, currentColor): no emoji font differences between phones.
+const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
+const SPARKLE_ICON = `<svg class="sparkle" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="currentColor">
+  <path d="M12 2.5c.6 4.6 2.9 6.9 7.5 7.5-4.6.6-6.9 2.9-7.5 7.5-.6-4.6-2.9-6.9-7.5-7.5 4.6-.6 6.9-2.9 7.5-7.5z"/>
+  <path d="M19 15.5c.3 1.9 1.1 2.7 3 3-1.9.3-2.7 1.1-3 3-.3-1.9-1.1-2.7-3-3 1.9-.3 2.7-1.1 3-3z" opacity=".8"/></svg>`;
+const SEND_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">
+  <path d="M3.4 20.4 21 12 3.4 3.6l-.1 6.5L15 12 3.3 13.9z"/></svg>`;
 
 const TEXT = {
   en: {
@@ -100,6 +110,7 @@ class AgentWidget extends HTMLElement {
     this.turnId = null;
     this.busy = false;
     this.noticeDays = null; // set when this deployment keeps visitor text
+    this.dataset.look = pickLook(LOOK);
     this.render();
     this.api.config().then((config) => {
       this.noticeDays = config.visitor_text_days ?? null;
@@ -108,6 +119,7 @@ class AgentWidget extends HTMLElement {
     this.api.visitorToken().then(() => {
       this.ui.mic.hidden = !this.api.voice;
       if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
+      this.stageFor(this.dataset.voice);
     });
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
@@ -123,18 +135,27 @@ class AgentWidget extends HTMLElement {
     root.append(css);
     root.append(...this.make(`
       <div class="fx" aria-hidden="true"></div>
-      <button class="launcher" type="button"><span class="orb"></span></button>
+      <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}</button>
       <section class="panel" role="dialog" hidden>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <button class="forget" type="button"></button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
+        <div class="stage" hidden><button class="stage-orb" type="button"><canvas aria-hidden="true"></canvas></button>
+          <div class="face" aria-hidden="true"></div><p class="stage-label" aria-hidden="true"></p>
+          <p class="stage-caption" aria-hidden="true" dir="auto"></p></div>
         <ol class="log"></ol>
-        <form><textarea rows="1" maxlength="2000"></textarea><button class="mic" type="button" hidden aria-pressed="false">🎙</button><button class="send" type="submit">➤</button></form>
+        <form><textarea rows="1" maxlength="2000"></textarea><button class="mic" type="button" hidden aria-pressed="false">${MIC_ICON}</button><button class="send" type="submit">${SEND_ICON}</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
-                forget: $(".forget"), mic: $(".mic") };
+                forget: $(".forget"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
+                stageCaption: $(".stage-caption"), face: $(".face") };
+    $(".stage-orb").addEventListener("click", () => this.toggleVoice());
+    this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {},
+                       () => (this.dataset.thinking !== undefined ? "checking" : this.dataset.voice),
+                       matchMedia("(prefers-reduced-motion: reduce)").matches,
+                       () => this.ui.face.childElementCount > 0);
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
@@ -153,6 +174,12 @@ class AgentWidget extends HTMLElement {
     addEventListener("online", () => this.setStatus(this.t.ready));
     this.applyLanguage();
     for (const item of this.savedLog()) this.addBubble(item.role, item.text, false);
+  }
+
+  /** An element centred on the orb, empty by default: a face (an animated avatar) can be
+   * mounted in it. While it holds anything, the orb draws no microphone icon under it. */
+  get faceSlot() {
+    return this.ui.face;
   }
 
   make(html) {
@@ -187,6 +214,7 @@ class AgentWidget extends HTMLElement {
   toggle(open) {
     this.ui.panel.hidden = !open;
     this.ui.launcher.hidden = open;
+    this.stageFor(open ? this.dataset.voice : "off");
     if (open) this.ui.input.focus();
     else this.ui.launcher.focus();
   }
@@ -336,6 +364,10 @@ class AgentWidget extends HTMLElement {
       clearTimeout(interimTimer);
       interim?.remove();
       interim = null;
+      if (this.dataset.thinking !== undefined) {
+        delete this.dataset.thinking; // it was a noise: nothing to think about
+        this.stageFor(this.dataset.voice);
+      }
     };
     // A turn's bubbles go to the log when it is done, or when the connection drops mid-turn
     // (its "turn_done" never comes): the next words start new bubbles.
@@ -363,12 +395,15 @@ class AgentWidget extends HTMLElement {
         this.ui.mic.setAttribute("aria-pressed", String(state !== "off"));
         this.ui.mic.setAttribute("aria-label", state === "off" ? this.t.voice.start : this.t.voice.stop);
         this.dataset.voice = state;
+        if (state !== "listening") delete this.dataset.thinking;
         this.ui.send.disabled = state !== "off";
         this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
+        this.stageFor(state);
       },
       ready: (msg) => sessionStorage.setItem(this.sessionKey, msg.session_id),
       heard: (text) => {
+        this.stageCaption("user", (heard?.textContent || "") + text);
         if (!heard && interim) {
           clearTimeout(interimTimer);
           [heard, interim] = [interim, null];
@@ -380,6 +415,11 @@ class AgentWidget extends HTMLElement {
       speech: (on, playing) => {
         if (on) this.dataset.speech = "";
         else delete this.dataset.speech;
+        // The visitor stopped: the agent is thinking until it speaks (or nothing comes).
+        if (on) delete this.dataset.thinking;
+        if (on && !playing) this.stageCaption("user", "");
+        else if (!playing && interim) this.dataset.thinking = "";
+        this.stageFor(this.dataset.voice);
         if (on && !playing) {
           showInterim();
           this.setStatus(this.t.voice.hearing, "busy");
@@ -390,6 +430,7 @@ class AgentWidget extends HTMLElement {
         }
       },
       caption: (text) => {
+        if (!heard) this.stageCaption("user", text);
         const item = heard ?? showInterim();
         if (item === interim) {
           item.textContent = text;
@@ -403,7 +444,10 @@ class AgentWidget extends HTMLElement {
         return this.api.voiceLanguage?.startsWith("ar") ? this.api.voiceLanguage : "ar-SA";
       },
       level: (rms) => this.style.setProperty("--va-level", Math.min(1, rms * 8).toFixed(2)),
-      said: (text) => { said = bubble("assistant", said, text); },
+      said: (text) => {
+        said = bubble("assistant", said, text);
+        this.stageCaption("assistant", said.textContent);
+      },
       tool: (msg) => { if (msg.status === "started") this.setStatus(this.t.tools[msg.name] || this.t.thinking, "busy"); },
       ui: (msg) => {
         this.turnId = msg.turn_id;
@@ -412,14 +456,21 @@ class AgentWidget extends HTMLElement {
         });
       },
       interrupted: () => { if (said) said.textContent += " …"; },
-      turn_done: finish,
+      turn_done: () => {
+        finish();
+        delete this.dataset.thinking;
+        this.stageFor(this.dataset.voice);
+      },
       error: (code) => {
         if (code !== "transport_failed") this.setStatus(this.t.voice.error[code] || this.t.failed, "error");
       },
       closed: (reason) => {
         heard = said = null;
         dropInterim();
+        this.stageCaption("user", "");
         delete this.dataset.speech;
+        delete this.dataset.thinking;
+        this.stageFor("off");
         this.style.setProperty("--va-level", "0");
         if (reason === "transport_failed") {
           // WebRTC could not reach its server from here: the same voice over the socket.
@@ -439,6 +490,30 @@ class AgentWidget extends HTMLElement {
         this.effects.leave();
       },
     };
+  }
+
+  /** The voice stage: shown with its orb running while voice is on and the panel open. */
+  stageFor(state) {
+    const voiceOn = !!state && state !== "off";
+    // The orb look keeps its orb in view (it is the microphone); the others show it with voice.
+    const on = (voiceOn || this.dataset.look === "orb") && !this.ui.panel.hidden && !this.ui.mic.hidden;
+    this.ui.stage.hidden = !on;
+    this.ui.stage.querySelector(".stage-orb").setAttribute("aria-label", voiceOn ? this.t.voice.stop : this.t.voice.start);
+    if (!on) return this.orb.stop();
+    const thinking = this.dataset.thinking !== undefined && state === "listening";
+    const hearing = this.dataset.speech !== undefined && state === "listening";
+    this.ui.stageLabel.textContent = !voiceOn ? this.t.voice.start
+      : thinking ? this.t.thinking : hearing ? this.t.voice.hearing : this.t.voice[state] || "";
+    this.orb.start();
+  }
+
+  /** The words of the moment under the orb: the visitor's while they speak, then the
+   * agent's (its last two lines). The log keeps every word; this is for the eye only. */
+  stageCaption(role, text) {
+    this.ui.stageCaption.className = `stage-caption ${role}`;
+    // A long reply: its tail, from a word start, so the words being spoken stay in view.
+    const tail = text.length > 110 ? `… ${text.slice(-110).replace(/^\S*\s/, "")}` : text;
+    this.ui.stageCaption.textContent = tail;
   }
 
   /** Move the panel to the other side of the screen when it would cover highlighted products.
@@ -647,10 +722,21 @@ function describeChange(a, b) {
   return null;
 }
 
-export function start({ api, site }) {
+/** The widget's look: `?vagent_look=` on the page (kept for the tab, to compare looks while
+ * browsing), else the host's, else "orb". */
+const LOOKS = ["orb", "glass", "classic"];
+function pickLook(host) {
+  const asked = new URLSearchParams(location.search).get("vagent_look");
+  if (LOOKS.includes(asked)) sessionStorage.setItem("vagent:look", asked);
+  const kept = sessionStorage.getItem("vagent:look");
+  return LOOKS.includes(kept) ? kept : LOOKS.includes(host) ? host : "orb";
+}
+
+export function start({ api, site, look }) {
   if (customElements.get("agent-widget")) return; // started already (a second loader)
   API = api;
   SITE = site;
+  LOOK = look;
   customElements.define("agent-widget", AgentWidget);
   const element = document.createElement("agent-widget");
   const host = findHost();

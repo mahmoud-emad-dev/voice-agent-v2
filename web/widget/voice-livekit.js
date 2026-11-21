@@ -137,6 +137,7 @@ export class LiveKitLink extends VoiceLink {
   agentLevel(rms) {
     if (!this.ctx) return;
     const now = performance.now();
+    this.agentRms = rms;
     if (rms > SOUND_RMS) {
       this.lastSound = now;
       if (!this.playing) this.playerEvent({ type: "started", at: this.ctx.currentTime });
@@ -189,6 +190,7 @@ export class LiveKitLink extends VoiceLink {
     this.meter?.disconnect();
     this.agentTrack_?.detach().forEach((element) => element.remove());
     this.meter = this.agentAudio = this.agentTrack_ = this.lastStats = null;
+    this.agentRms = 0;
   }
 
   shutdown(reason) {

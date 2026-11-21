@@ -406,6 +406,44 @@ def test_voice_turns_show_words_change_the_page_and_stop_at_once_on_barge_in(
     assert session["end"] == "visitor" and session["audio_in_bytes"] > 0
 
 
+def test_the_orb_look_is_the_microphone_and_another_look_can_be_chosen(tmp_path: Path) -> None:
+    voice = ScriptedVoice()
+    with shop([], tmp_path, voice=voice) as (page, _):
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-look", "orb")
+        orb = page.locator("agent-widget .stage-orb")
+        playwright.expect(orb).to_be_visible()  # in view before voice starts: it invites a tap
+        # A site's light colours do not turn the dark look light; its accent still applies.
+        text = page.evaluate(
+            """() => { const w = document.querySelector('agent-widget');
+                 w.style.setProperty('--va-text', '#111111');
+                 return getComputedStyle(w.shadowRoot.querySelector('.panel')).color; }"""
+        )
+        assert text == "rgb(245, 243, 255)"
+        # A face can be mounted on the orb: an empty slot until something is put in it.
+        face = page.locator("agent-widget .face")
+        playwright.expect(face).to_be_hidden()
+        page.evaluate(
+            "document.querySelector('agent-widget').faceSlot.append(document.createElement('i'))"
+        )
+        assert (
+            page.evaluate(
+                "getComputedStyle(document.querySelector('agent-widget').faceSlot).display"
+            )
+            == "grid"
+        )
+        mic = page.locator("agent-widget .mic")
+        orb.click()
+        playwright.expect(mic).to_have_attribute("aria-pressed", "true")
+        playwright.expect(widget).to_have_attribute("data-voice", "speaking", timeout=10000)
+        mic.click()  # stop
+        playwright.expect(mic).to_have_attribute("aria-pressed", "false")
+        page.goto(page.url + "&vagent_look=classic")
+        playwright.expect(widget).to_have_attribute("data-look", "classic")
+        page.locator("agent-widget .launcher").click()
+        playwright.expect(orb).to_be_hidden()  # shown there only while voice is on
+
+
 def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
     # A release restarts the service: the socket closes (1012) and ticket calls fail for a
     # few seconds. The widget must keep asking and reopen the same conversation.

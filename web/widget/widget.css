@@ -1,93 +1,235 @@
-/* One look, driven by tokens; a site may override the --va-* custom properties on agent-widget. */
+/* One look, driven by tokens; a site may override the --va-* custom properties on agent-widget.
+   The panel is glass over the page: its background is --va-bg made translucent and blurred, so a
+   site's own colours still decide the look. --va-accent-2 is the second accent of gradients and
+   of the agent's voice on the orb. */
 :host {
   --va-bg: #ffffff;
-  --va-surface: #f4f6f8;
-  --va-text: #15202b;
+  --va-surface: #f1f4f9;
+  --va-text: #121a26;
   --va-muted: #5b6875;
   --va-accent: #0b6bcb;
+  --va-accent-2: #7c3aed;
   --va-accent-contrast: #ffffff;
   --va-danger: #b42318;
   --va-ring: #0b6bcb;
-  --va-radius: 16px;
+  --va-radius: 22px;
   --va-font: system-ui, "Segoe UI", "Noto Sans Arabic", sans-serif;
   --va-motion-fast: 150ms;
-  --va-motion-panel: 280ms;
-  --va-launcher-size: 56px;
+  --va-motion-panel: 320ms;
+  --va-launcher-size: 60px;
   --va-offset: 20px;
   --va-z: 2147483000;
+  --va-glass: color-mix(in srgb, var(--va-bg) 80%, transparent);
+  --va-line: color-mix(in srgb, var(--va-text) 10%, transparent);
+  --va-gradient: linear-gradient(135deg, var(--va-accent), var(--va-accent-2));
   font-family: var(--va-font);
   color: var(--va-text);
 }
 
+/* ---- launcher: a glowing orb ----------------------------------------------------------- */
 .launcher {
   position: fixed; inset-block-end: var(--va-offset); inset-inline-end: var(--va-offset); z-index: var(--va-z);
   width: var(--va-launcher-size); height: var(--va-launcher-size); border-radius: 50%; border: 0; cursor: pointer;
-  background: var(--va-accent); box-shadow: 0 6px 20px rgb(0 0 0 / 0.22);
-  display: grid; place-items: center;
+  background: var(--va-gradient); display: grid; place-items: center; isolation: isolate;
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--va-accent) 45%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.35);
+  transition: transform var(--va-motion-fast) ease, box-shadow var(--va-motion-fast) ease;
 }
+.launcher::before {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%; z-index: -1; opacity: 0.55;
+  background: conic-gradient(from 0deg, var(--va-accent), var(--va-accent-2), transparent 60%, var(--va-accent));
+  filter: blur(8px); animation: spin 6s linear infinite;
+}
+.launcher:hover { transform: translateY(-2px) scale(1.04); }
 .launcher[hidden] { display: none; }
 .orb {
-  width: 22px; height: 22px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 35%, #fff, #9fd0ff 45%, var(--va-accent) 80%);
+  width: 24px; height: 24px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff, rgb(255 255 255 / 0.55) 35%, transparent 70%),
+              radial-gradient(circle at 60% 70%, var(--va-accent-2), var(--va-accent));
+  box-shadow: 0 0 12px rgb(255 255 255 / 0.6);
 }
 :host([data-state="busy"]) .orb { animation: breathe 1.2s ease-in-out infinite; }
 :host([data-state="error"]) .orb { background: var(--va-danger); }
 
+/* ---- panel: glass -------------------------------------------------------------------------- */
 .panel {
   position: fixed; inset-block-end: var(--va-offset); inset-inline-end: var(--va-offset); z-index: var(--va-z);
-  width: clamp(340px, 30vw, 420px); height: min(620px, calc(100vh - 2 * var(--va-offset)));
-  display: flex; flex-direction: column; background: var(--va-bg); border-radius: var(--va-radius);
-  box-shadow: 0 18px 50px rgb(0 0 0 / 0.25); overflow: hidden;
-  animation: rise var(--va-motion-panel) cubic-bezier(.2, .9, .3, 1.15);
+  width: clamp(340px, 30vw, 420px); height: min(640px, calc(100vh - 2 * var(--va-offset)));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--va-glass); border: 1px solid var(--va-line); border-radius: var(--va-radius);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5);
+  box-shadow: 0 24px 70px rgb(15 23 42 / 0.28), 0 2px 0 rgb(255 255 255 / 0.4) inset;
+  animation: rise var(--va-motion-panel) cubic-bezier(.2, .9, .3, 1.1);
+}
+/* A thin light line along the top edge: glass catching light. */
+.panel::before {
+  content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--va-gradient); opacity: 0.8;
 }
 .panel[hidden] { display: none; }
 :host([data-dock="start"]) .panel { inset-inline-end: auto; inset-inline-start: var(--va-offset); }
-header { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-block-end: 1px solid var(--va-surface); }
+header { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; border-block-end: 1px solid var(--va-line); }
+header .orb { width: 30px; height: 30px; flex: none; box-shadow: 0 0 18px color-mix(in srgb, var(--va-accent) 55%, transparent); }
 header > div { flex: 1; min-width: 0; }
-h2 { margin: 0; font-size: 15px; }
+h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
 .notice { margin: 0; padding: 6px 14px; font-size: 11px; line-height: 1.4; color: var(--va-muted);
-  background: var(--va-surface); }
+  background: color-mix(in srgb, var(--va-surface) 70%, transparent); }
 .notice[hidden] { display: none; }
-.status { margin: 2px 0 0; font-size: 12px; color: var(--va-muted); }
-:host([data-state="error"]) .status { color: var(--va-danger); }
-.forget { border: 0; background: none; font-size: 12px; cursor: pointer; color: var(--va-muted);
-  text-decoration: underline; }
-.close { border: 0; background: none; font-size: 22px; cursor: pointer; color: var(--va-muted); }
+.status { margin: 2px 0 0; font-size: 12px; color: var(--va-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:host([data-state="busy"]) .status { color: var(--va-accent); }
+:host([data-state="error"]) .status { color: var(--va-danger); white-space: normal; }
+.forget { border: 0; background: none; font-size: 11px; cursor: pointer; color: var(--va-muted); text-decoration: underline; }
+.close { border: 0; background: color-mix(in srgb, var(--va-text) 6%, transparent); width: 32px; height: 32px; border-radius: 50%;
+  font-size: 20px; line-height: 1; cursor: pointer; color: var(--va-muted); }
+.close:hover { background: color-mix(in srgb, var(--va-text) 12%, transparent); }
 
-.log { list-style: none; margin: 0; padding: 14px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
-.msg { max-width: 85%; padding: 9px 12px; border-radius: 14px; line-height: 1.45; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.msg.user { align-self: flex-end; background: var(--va-accent); color: var(--va-accent-contrast); }
-.msg.assistant { align-self: flex-start; background: var(--va-surface); }
-.msg.assistant.streaming:empty::after { content: "…"; color: var(--va-muted); }
-.msg.error { align-self: center; color: var(--va-danger); background: none; font-size: 13px; }
-.msg.error button, .card button {
-  border: 1px solid currentColor; background: none; color: inherit; border-radius: 999px; padding: 3px 10px; cursor: pointer; font: inherit;
+/* ---- voice stage: the orb that moves with real audio ---------------------------------------- */
+.stage { position: relative; flex: none; height: 168px; display: grid; place-items: center;
+  border-block-end: 1px solid var(--va-line); animation: unfold var(--va-motion-panel) ease-out;
+  background: radial-gradient(60% 80% at 50% 45%, color-mix(in srgb, var(--va-accent) 10%, transparent), transparent 70%); }
+.stage[hidden] { display: none; }
+.stage-orb { all: unset; display: block; width: 100%; height: 100%; cursor: pointer; border-radius: 16px; }
+.stage-orb:focus-visible { outline: 2px solid var(--va-accent); outline-offset: -4px; }
+.stage canvas { width: 100%; height: 100%; display: block; }
+.stage-label { position: absolute; inset-block-end: 8px; margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.3px;
+  color: var(--va-muted); padding: 2px 10px; border-radius: 999px; pointer-events: none;
+  background: color-mix(in srgb, var(--va-bg) 72%, transparent); }
+:host([data-voice="speaking"]) .stage-label { color: var(--va-accent-2); }
+:host([data-speech]) .stage-label { color: var(--va-accent); }
+
+/* ---- looks: "orb" (default), "glass", "classic" ---------------------------------------------
+   Tokens a host sets on agent-widget still apply (accents, radius, font), except the orb look's
+   dark colours, which are --va-orb-*. */
+/* orb (after the earlier V2 "orb" look): a deep indigo panel lit from the top, the orb is its
+   heart and its microphone, the words of the moment under it, replies read as text. */
+:host([data-look="orb"]) { --va-accent-2: var(--va-orb-accent-2, #b14cff); }
+/* Set on the panel, not the host: a site's light --va-bg/--va-text would otherwise turn the dark
+   look light. Its accents still apply; --va-orb-* change the dark colours themselves. */
+:host([data-look="orb"]) .panel {
+  --va-bg: var(--va-orb-bg, #0e0c1f); --va-surface: var(--va-orb-surface, #1b1835);
+  --va-text: var(--va-orb-text, #f5f3ff); --va-muted: var(--va-orb-muted, #b9b5d6);
+  --va-line: rgb(255 255 255 / 0.1); --va-glass: var(--va-bg);
+  color: var(--va-text); border-radius: 28px;
+  background: radial-gradient(130% 55% at 50% -5%, color-mix(in srgb, var(--va-accent) 40%, var(--va-bg)) 0%, var(--va-bg) 62%), var(--va-bg);
+  box-shadow: 0 30px 80px rgb(8 6 24 / 0.55), 0 0 0 1px rgb(0 0 0 / 0.4);
+  animation: open-orb 0.5s cubic-bezier(.34, 1.56, .64, 1) both;
+}
+:host([data-look="orb"]) .panel::before { display: none; }
+:host([data-look="orb"]) header { border-block-end: 0; padding-block-end: 0; }
+:host([data-look="orb"]) header .orb { display: none; }
+:host([data-look="orb"]) h2 { font-size: 13px; color: var(--va-muted); }
+:host([data-look="orb"]) .status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:host([data-look="orb"]) .notice { background: rgb(255 255 255 / 0.04); }
+:host([data-look="orb"]) .stage { height: 236px; border-block-end: 0; background: none; }
+:host([data-look="orb"]) .stage-label { inset-block-end: 52px; background: none; }
+:host([data-look="orb"]) .log { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px); scrollbar-width: none; }
+:host([data-look="orb"]) .msg.assistant { background: none; border: 0; padding: 0; max-width: 100%; font-size: 16px; line-height: 1.6; }
+:host([data-look="orb"]) .msg.user { background: rgb(255 255 255 / 0.09); box-shadow: none; color: var(--va-text);
+  font-size: 14px; padding: 7px 13px; }
+:host([data-look="orb"]) .msg.user.interim { background: rgb(255 255 255 / 0.05); }
+:host([data-look="orb"]) .card { background: rgb(255 255 255 / 0.07); border-color: rgb(255 255 255 / 0.12); border-radius: 20px; }
+:host([data-look="orb"]) .card button.primary { background: #fff; color: #14112b; }
+:host([data-look="orb"]) form { margin: 4px 14px 14px; padding: 5px; border: 1px solid rgb(255 255 255 / 0.14); border-radius: 26px;
+  background: rgb(255 255 255 / 0.07); transition: border-color .2s, box-shadow .2s; }
+:host([data-look="orb"]) form:focus-within { border-color: color-mix(in srgb, #22d3ee 60%, transparent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, #22d3ee 16%, transparent); }
+:host([data-look="orb"]) textarea { background: transparent; border: 0; min-height: 40px; }
+:host([data-look="orb"]) textarea:focus-visible { outline: none; }
+:host([data-look="orb"]) .send { background: #fff; color: #14112b; width: 40px; height: 40px; }
+:host([data-look="orb"]) .mic { background: rgb(255 255 255 / 0.08); color: #fff; border: 0; width: 40px; height: 40px; }
+/* Its launcher is a small lit sphere with a sparkle, a sheen turning on it. */
+:host([data-look="orb"]) .launcher { color: #fff; overflow: hidden;
+  background: radial-gradient(circle at 30% 28%, rgb(255 255 255 / 0.85), transparent 22%),
+              radial-gradient(circle at 70% 75%, #22d3ee, transparent 55%), radial-gradient(circle at 25% 80%, #f472b6, transparent 50%), var(--va-accent);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--va-accent) 55%, transparent), inset 0 -6px 14px rgb(0 0 0 / 0.25); }
+:host([data-look="orb"]) .launcher::before { inset: -30%; z-index: 0; opacity: 1; filter: none; mix-blend-mode: overlay;
+  background: conic-gradient(from 0deg, transparent, rgb(255 255 255 / 0.35), transparent 40%); }
+:host([data-look="orb"]) .launcher .orb { display: none; }
+.launcher .sparkle { display: none; position: relative; filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.35)); }
+:host([data-look="orb"]) .launcher .sparkle { display: block; }
+@media (max-width: 640px) {
+  :host([data-look="orb"]) .panel { height: 100vh; height: 100dvh; border-radius: 0; }
+  :host([data-look="orb"]) .stage { height: 200px; }
 }
 
-.card { display: flex; gap: 10px; padding: 10px; border: 1px solid var(--va-surface); border-radius: 12px; animation: rise var(--va-motion-fast) ease-out; }
-.card img { width: 72px; height: 72px; object-fit: contain; border-radius: 8px; background: var(--va-surface); }
+/* classic (after V1): a gradient header with a live status dot; while voice is on the
+   microphone is red with two rings spreading from it, and a wave moves with the voice. */
+:host([data-look="classic"]) header { background: var(--va-gradient); color: var(--va-accent-contrast); border-block-end: 0; }
+:host([data-look="classic"]) header .status, :host([data-look="classic"]) .forget,
+:host([data-look="classic"]) .close { color: color-mix(in srgb, var(--va-accent-contrast) 85%, transparent); }
+:host([data-look="classic"]) .close { background: rgb(255 255 255 / 0.16); }
+:host([data-look="classic"]) header .status::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: #4ade80; margin-inline-end: 6px; vertical-align: 1px; }
+:host([data-look="classic"][data-voice="speaking"]) header .status::before { background: #fbbf24; }
+:host([data-look="classic"][data-speech]) header .status::before { background: #f87171; animation: breathe 0.8s ease-in-out infinite; }
+:host([data-look="classic"]) .panel { --va-glass: var(--va-bg); }
+:host([data-look="classic"]) .panel::before { display: none; }
+:host([data-look="classic"]) .stage { height: 140px; }
+:host([data-look="classic"]) .stage-caption { display: none; }
+:host([data-look="classic"]) .mic[aria-pressed="true"] { background: #dc2626; color: #fff; position: relative; overflow: visible;
+  box-shadow: 0 0 0 calc(3px + var(--va-level, 0) * 8px) rgb(220 38 38 / 0.18), 0 6px 18px rgb(220 38 38 / 0.35); animation: none; }
+:host([data-look="classic"]) .mic[aria-pressed="true"]::before, :host([data-look="classic"]) .mic[aria-pressed="true"]::after {
+  content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 2px solid rgb(248 113 113 / 0.8); animation: mic-ring 1.15s ease-out infinite; }
+:host([data-look="classic"]) .mic[aria-pressed="true"]::after { animation-delay: 0.28s; }
+:host([data-look="classic"]) .launcher::before { display: none; }
+
+/* glass: the light panel; the words of the moment under the orb are smaller. */
+:host([data-look="glass"]) .stage { height: 180px; }
+
+/* The words of the moment under the orb, and the face slot over its centre. */
+.stage-caption { position: absolute; inset-inline: 18px; inset-block-end: 6px; margin: 0; text-align: center; font-size: 15px;
+  line-height: 1.4; max-height: 2.8em; overflow: hidden; color: var(--va-text); transition: opacity .3s; }
+.stage-caption.user { color: var(--va-muted); font-size: 14px; }
+.stage-caption:empty { display: none; }
+:host(:not([data-look="orb"])) .stage-caption { display: none; }
+.face { position: absolute; inset-inline: 0; margin-inline: auto; top: calc(40% - var(--va-face-size, 64px) / 2);
+  width: var(--va-face-size, 64px); height: var(--va-face-size, 64px); pointer-events: none; display: grid; place-items: center; }
+.face:empty { display: none; }
+
+/* ---- conversation ---------------------------------------------------------------------------- */
+.log { list-style: none; margin: 0; padding: 14px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+  scrollbar-width: thin; }
+.msg { max-width: 85%; padding: 10px 13px; border-radius: 18px; line-height: 1.5; font-size: 14px; white-space: pre-wrap;
+  overflow-wrap: anywhere; animation: rise var(--va-motion-fast) ease-out; }
+.msg.user { align-self: flex-end; background: var(--va-gradient); color: var(--va-accent-contrast);
+  border-end-end-radius: 6px; box-shadow: 0 6px 16px color-mix(in srgb, var(--va-accent) 25%, transparent); }
+.msg.assistant { align-self: flex-start; background: color-mix(in srgb, var(--va-surface) 85%, transparent);
+  border: 1px solid var(--va-line); border-end-start-radius: 6px; }
+.msg.assistant.streaming:empty::after { content: "• • •"; letter-spacing: 2px; color: var(--va-muted); animation: breathe 1.2s ease-in-out infinite; display: inline-block; }
+.msg.error { align-self: center; color: var(--va-danger); background: none; font-size: 13px; }
+.msg.error button, .card button {
+  border: 1px solid currentColor; background: none; color: inherit; border-radius: 999px; padding: 4px 12px; cursor: pointer; font: inherit;
+}
+
+.card { display: flex; gap: 10px; padding: 10px; border: 1px solid var(--va-line); border-radius: 16px;
+  background: color-mix(in srgb, var(--va-bg) 70%, transparent); animation: rise var(--va-motion-fast) ease-out;
+  box-shadow: 0 4px 14px rgb(15 23 42 / 0.06); }
+.card img { width: 72px; height: 72px; object-fit: contain; border-radius: 10px; background: var(--va-surface); }
 .card div { display: flex; flex-direction: column; gap: 3px; min-width: 0; font-size: 13px; }
-.card .price { font-weight: 600; }
+.card .price { font-weight: 650; }
 .card small { color: var(--va-muted); }
 .card .stock { color: var(--va-danger); }
 .card button { align-self: flex-start; color: var(--va-accent); margin-block-start: 4px; }
 .card .actions { display: flex; gap: 8px; margin: 4px 0 0; }
 .card .actions button { margin: 0; }
-.card button.primary { background: var(--va-accent); color: #fff; border-color: var(--va-accent); }
+.card button.primary { background: var(--va-gradient); color: #fff; border-color: transparent; }
 .card button:disabled { opacity: 0.6; cursor: default; }
 .card .note:empty { display: none; }
 .card .note { color: var(--va-text); font-weight: 600; }
 
-form { display: flex; gap: 8px; padding: 10px 12px; border-block-start: 1px solid var(--va-surface); }
-textarea { flex: 1; resize: none; border: 1px solid #d0d7de; border-radius: 12px; padding: 9px 12px; font: inherit; font-size: 14px; }
+/* ---- composer ---------------------------------------------------------------------------- */
+form { display: flex; gap: 8px; padding: 10px 12px 12px; border-block-start: 1px solid var(--va-line); align-items: flex-end; }
+textarea { flex: 1; resize: none; border: 1px solid var(--va-line); border-radius: 16px; padding: 10px 13px; font: inherit; font-size: 14px;
+  color: inherit; background: color-mix(in srgb, var(--va-bg) 85%, transparent); min-height: 42px; box-sizing: border-box; }
 textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accent); outline-offset: 2px; }
-.send { border: 0; border-radius: 12px; width: 42px; background: var(--va-accent); color: var(--va-accent-contrast); cursor: pointer; }
-.send:disabled { opacity: 0.5; cursor: default; }
-.mic { border: 1px solid #d0d7de; border-radius: 12px; width: 42px; background: transparent; cursor: pointer; font-size: 18px; }
+.send, .mic { flex: none; width: 42px; height: 42px; border-radius: 50%; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.send { border: 0; background: var(--va-gradient); color: var(--va-accent-contrast); }
+.send:disabled { opacity: 0.45; cursor: default; }
+.mic { border: 1px solid var(--va-line); background: color-mix(in srgb, var(--va-bg) 85%, transparent); color: var(--va-accent); }
 .mic[hidden] { display: none; }
 .mic[data-beta] { position: relative; }
-.mic[data-beta]::after { content: attr(data-beta); position: absolute; top: -8px; inset-inline-end: -6px; font-size: 9px; line-height: 1; padding: 2px 4px; border-radius: 6px; background: #fff3cd; color: #664d03; border: 1px solid #e0c36b; }
-.mic[aria-pressed="true"] { background: var(--va-accent); border-color: var(--va-accent); }
+.mic[data-beta]::after { content: attr(data-beta); position: absolute; top: -9px; inset-inline-end: -8px; font-size: 9px; line-height: 1;
+  padding: 2px 5px; border-radius: 6px; background: #fff3cd; color: #664d03; border: 1px solid #e0c36b; }
+.mic[aria-pressed="true"] { background: var(--va-gradient); border-color: transparent; color: var(--va-accent-contrast); }
 :host([data-voice="listening"]) .mic { animation: listening 1.6s ease-in-out infinite; }
 /* The microphone's level as a ring (set ten times a second): the visitor sees it hears them. */
 :host([data-voice]:not([data-voice="off"])) .mic {
@@ -96,9 +238,9 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 }
 :host([data-speech]) .mic { animation: none; }
 /* The visitor's words while they speak: the browser's caption, then the provider's. */
-.msg.user.interim { opacity: 0.8; }
+.msg.user.interim { opacity: 0.85; background: color-mix(in srgb, var(--va-accent) 70%, transparent); }
 .msg.user.interim:empty::after { content: "• • •"; letter-spacing: 2px; animation: breathe 1.2s ease-in-out infinite; display: inline-block; }
-:host([dir="rtl"]) .send { transform: scaleX(-1); }
+:host([dir="rtl"]) .send svg { transform: scaleX(-1); }
 
 /* Highlight rings: drawn over the host page around located elements, never inside them. */
 .fx { position: fixed; inset: 0; pointer-events: none; z-index: calc(var(--va-z) - 1); }
@@ -113,12 +255,24 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
   background: var(--va-ring); color: #fff; font: 600 13px/24px var(--va-font); text-align: center;
 }
 
+/* A phone: the panel is a sheet from the bottom; the stage stays compact. */
 @media (max-width: 640px) {
-  :host([data-dock]) .panel, .panel { inset: auto 0 0 0; width: 100%; height: 70vh; border-radius: var(--va-radius) var(--va-radius) 0 0; }
+  :host([data-dock]) .panel, .panel { inset: auto 0 0 0; width: 100%; height: 78vh; height: 78dvh;
+    border-radius: var(--va-radius) var(--va-radius) 0 0; border-inline: 0; border-block-end: 0; }
+  .stage { height: 160px; }
+  .send, .mic { width: 46px; height: 46px; }
+}
+/* Where the browser cannot blur, an opaque panel stays readable. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .panel { background: var(--va-bg); }
 }
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+@keyframes unfold { from { opacity: 0; height: 0; } }
 @keyframes pulse { 0% { opacity: 0; scale: 1.06; } 60% { opacity: 1; scale: 0.99; } 100% { scale: 1; } }
 @keyframes breathe { 50% { scale: 1.15; opacity: 0.8; } }
+@keyframes spin { to { transform: rotate(1turn); } }
+@keyframes open-orb { from { opacity: 0; transform: translateY(24px) scale(.92); filter: blur(6px); } }
+@keyframes mic-ring { 0% { opacity: 0.9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.7); } }
 /* A ring, not a size change: the button stays where the finger is. */
 @keyframes listening { 50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--va-accent) 35%, transparent); } }
 @media (prefers-reduced-motion: reduce) {
