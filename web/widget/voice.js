@@ -147,7 +147,10 @@ export class VoiceLink {
         else if (msg.state === "reconnecting") this.setState("reconnecting");
         break;
       case "heard":
-        this.captionFrom = this.captionCount; // the provider's words replace the caption
+        // The provider's words replace the caption. The recognizer starts over for the next
+        // turn: its results are a short window it keeps rewriting (none final), which runs on
+        // across turns, so they cannot be split by index.
+        this.captions?.abort();
         this.on.heard?.(msg.text);
         break;
       case "said":
@@ -331,6 +334,8 @@ export class VoiceLink {
       echo_cancellation: this.echoCancellation,
       concealed_ms: t.concealedMs,
       concealment_events: t.concealments,
+      route: t.route,
+      jitter_buffer_ms: t.jitterBufferMs,
       live_caption: this.captions !== null,
     });
     this.timing = {};
@@ -373,8 +378,7 @@ export class VoiceLink {
     let failures = 0;
     rec.onresult = (event) => {
       let text = "";
-      for (let i = this.captionFrom; i < event.results.length; i++) text += event.results[i][0].transcript;
-      this.captionCount = event.results.length;
+      for (const result of event.results) text += result[0].transcript;
       // While the agent speaks the microphone may still carry a trace of its voice: no caption.
       if (text.trim() && (!this.playing || this.speaking)) this.on.caption?.(text.trim());
     };
@@ -385,14 +389,12 @@ export class VoiceLink {
     rec.onend = () => {
       if (this.captions !== rec || !this.active) return;
       if (failures >= 3) return void (this.captions = null); // not allowed here, or no service
-      this.captionFrom = this.captionCount = 0;
       try {
         rec.start(track);
       } catch {
         this.captions = null;
       }
     };
-    this.captionFrom = this.captionCount = 0;
     try {
       rec.start(track);
     } catch {

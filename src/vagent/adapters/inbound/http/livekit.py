@@ -29,7 +29,7 @@ import math
 import secrets
 import time
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -67,6 +67,16 @@ _FRAME_MS = 20  # the agent's audio goes out in 20 ms frames
 _QUEUE_MS = 1000
 _GAP_S = 0.01  # a send this late after the queued audio ran out is a gap the visitor hears
 _PAUSE_S = 1.0  # audio missing longer than this inside a turn is a pause (a tool), not a gap
+# gemini-4-live delivers a reply about 1.1x faster than real time, in bursts up to ~0.6 s
+# apart (measured 2026-11-21). A reply's start waits until this much
+# is in hand (or this long), so the first bursts' jitter is not heard as a gap. Its first
+# chunk is usually larger, so this rarely adds any delay.
+_PREROLL_S = 0.2
+_PREROLL_WAIT_S = 0.15
+# Its chunks are not always whole 20 ms frames (some end 10 ms into one). The rest of a frame
+# waits for the next chunk: padded with silence mid-reply it is a 10 ms hole and a click.
+# Only the turn's end, or a wait this long (a stalled provider), pads it.
+_TAIL_WAIT_S = 1.0
 _MAX_DATA_PER_S = 50  # visitor data packets per second; WebRTC paces audio, not data
 _MAX_PACKET = 16 * 1024  # bytes; control messages are far smaller
 
@@ -242,6 +252,8 @@ class RoomClient(VoiceClient):
         self.late_gap_s = self.starved_gap_s = 0.0
         self._runs_out: float | None = None  # when the audio given to LiveKit ends; None: no reply
         self._starved = False  # the player waited for the provider's audio since the last frame
+        self._turn_done = False  # the provider's turn ended: no more audio comes for it
+        self._reply_start = True  # the next audio begins a reply (pre-roll)
         loop = asyncio.get_running_loop()
         self.started: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._ready: asyncio.Future[tuple[int, int]] = loop.create_future()
@@ -320,6 +332,7 @@ class RoomClient(VoiceClient):
 
     # ---- to the visitor (VoiceClient) ---------------------------------------------------
     async def audio(self, pcm: bytes) -> None:
+        self._turn_done = False
         self._pending += pcm
         self._more.set()
 
@@ -333,7 +346,11 @@ class RoomClient(VoiceClient):
         elif kind == "release":
             self._held = False
             self._more.set()
+        elif kind == "turn_done":
+            self._turn_done = self._reply_start = True
+            self._more.set()
         elif kind in ("interrupted", "closed"):
+            self._reply_start = True
             self._pending.clear()
             self._recent.clear()
             self._cut_queue()
@@ -369,6 +386,7 @@ class RoomClient(VoiceClient):
     async def _play(self, rate: int) -> None:
         """The reply's audio to the agent's track in real time; LiveKit paces it."""
         size = rate * 2 * _FRAME_MS // 1000
+        preroll = rate * 2 * _PREROLL_S
         assert self._source is not None
         while True:
             if self._held or not self._pending:
@@ -376,22 +394,38 @@ class RoomClient(VoiceClient):
                 self._more.clear()
                 await self._more.wait()
                 continue
+            if self._reply_start and not self._turn_done and len(self._pending) < preroll:
+                enough = lambda: len(self._pending) >= preroll or self._held  # noqa: E731
+                await self._wait_for(enough, _PREROLL_WAIT_S)
+                if self._held:
+                    continue
             if len(self._pending) < size:
-                # The rest of a reply: wait briefly for more, then pad the last frame.
-                with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(0.06):
-                        self._more.clear()
-                        await self._more.wait()
-                if len(self._pending) < size:
-                    self._pending += bytes(size - len(self._pending))
+                if not self._turn_done:
+                    self._starved = True
+                    whole = lambda: len(self._pending) >= size or self._turn_done or self._held  # noqa: E731
+                    if await self._wait_for(whole, _TAIL_WAIT_S):
+                        continue
+                if self._held or not self._pending:
+                    continue
+                self._pending += bytes(size - len(self._pending))  # the reply's last frame
                 continue
             frame = bytes(self._pending[:size])
             del self._pending[:size]
             self.bytes_out += size
             self._recent.append(frame)
+            self._reply_start = False
             samples = size // 2
             self._sent(time.monotonic(), _FRAME_MS / 1000)
             await self._source.capture_frame(rtc.AudioFrame(frame, rate, 1, samples))
+
+    async def _wait_for(self, done: Callable[[], bool], seconds: float) -> bool:
+        """Wait for more audio (or a hold or the turn's end) until `done`; False: timed out."""
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(seconds):
+                while not done():
+                    self._more.clear()
+                    await self._more.wait()
+        return done()
 
     def _sent(self, now: float, seconds: float) -> None:
         """Count a gap when this frame comes after the queued audio ran out: the visitor heard
