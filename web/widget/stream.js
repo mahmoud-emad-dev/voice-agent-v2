@@ -45,6 +45,7 @@ export class AgentApi {
       this.shop = issued.shop || null;
       this.voice = issued.voice === true;
       this.voiceBeta = issued.voice_beta === true;
+      this.voiceLanguage = typeof issued.voice_language === "string" ? issued.voice_language : null;
       this.voiceTransport = issued.voice_transport === "livekit" ? "livekit" : "socket";
       try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
       return this.token;

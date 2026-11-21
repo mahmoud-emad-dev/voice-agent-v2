@@ -72,6 +72,8 @@ class VisitorToken(BaseModel):
     voice_beta: bool = False  # the microphone carries a "Beta" label
     # How the widget reaches voice: the voice socket, or WebRTC through LiveKit.
     voice_transport: Literal["socket", "livekit"] = "socket"
+    # The voice's language (BCP-47), for the browser's live caption while the visitor speaks.
+    voice_language: str | None = None
 
 
 @router.post(
@@ -108,6 +110,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         voice=voice,
         voice_beta=beta,
         voice_transport=transport,
+        voice_language=site.voice.language_code if voice and site.voice else None,
     )
 
 

@@ -37,7 +37,7 @@ const TEXT = {
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
-    voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…",
+    voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
              speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…",
              typing: "Voice is on: stop it to type",
              ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
@@ -71,7 +71,7 @@ const TEXT = {
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
-    voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…",
+    voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
              speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…",
              typing: "الصوت يعمل: أوقفه لتكتب",
              ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
@@ -308,7 +308,8 @@ class AgentWidget extends HTMLElement {
       this.voiceLoading = true;
       try {
         // WebRTC's client is loaded only when a visitor starts voice on such a deployment.
-        const Link = this.api.voiceTransport === "livekit" ? (await import("./voice-livekit.js")).LiveKitLink : VoiceLink;
+        const webrtc = this.api.voiceTransport === "livekit" && !this.voiceSocketOnly;
+        const Link = webrtc ? (await import("./voice-livekit.js")).LiveKitLink : VoiceLink;
         this.voice = new Link(this.api, BASE, this.voiceEvents());
       } catch {
         return this.setStatus(this.t.voice.error.voice_unavailable, "error");
@@ -329,6 +330,26 @@ class AgentWidget extends HTMLElement {
   voiceEvents() {
     let heard = null;
     let said = null;
+    let interim = null; // the visitor's words while they speak, before the provider's
+    let interimTimer = null;
+    const dropInterim = () => {
+      clearTimeout(interimTimer);
+      interim?.remove();
+      interim = null;
+    };
+    // A turn's bubbles go to the log when it is done, or when the connection drops mid-turn
+    // (its "turn_done" never comes): the next words start new bubbles.
+    const finish = () => {
+      for (const [role, item] of [["user", heard], ["assistant", said]]) {
+        if (item?.textContent) this.saveLog(role, item.textContent);
+      }
+      heard = said = null;
+    };
+    const showInterim = () => {
+      clearTimeout(interimTimer);
+      if (!interim && !heard) interim = this.addBubble("user interim", "", false);
+      return interim;
+    };
     let chain = Promise.resolve();
     const bubble = (role, current, text) => {
       const item = current ?? this.addBubble(role, "", false);
@@ -338,6 +359,7 @@ class AgentWidget extends HTMLElement {
     };
     return {
       state: (state) => {
+        if (state === "reconnecting") finish();
         this.ui.mic.setAttribute("aria-pressed", String(state !== "off"));
         this.ui.mic.setAttribute("aria-label", state === "off" ? this.t.voice.start : this.t.voice.stop);
         this.dataset.voice = state;
@@ -346,7 +368,41 @@ class AgentWidget extends HTMLElement {
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
       },
       ready: (msg) => sessionStorage.setItem(this.sessionKey, msg.session_id),
-      heard: (text) => { heard = bubble("user", heard, text); },
+      heard: (text) => {
+        if (!heard && interim) {
+          clearTimeout(interimTimer);
+          [heard, interim] = [interim, null];
+          heard.classList.remove("interim");
+          heard.textContent = "";
+        }
+        heard = bubble("user", heard, text);
+      },
+      speech: (on, playing) => {
+        if (on) this.dataset.speech = "";
+        else delete this.dataset.speech;
+        if (on && !playing) {
+          showInterim();
+          this.setStatus(this.t.voice.hearing, "busy");
+          this.scrollLog();
+        } else if (!on && interim) {
+          // No words from the provider after a while: it was not speech to it (a noise).
+          interimTimer = setTimeout(() => { if (!interim?.textContent) dropInterim(); }, 8000);
+        }
+      },
+      caption: (text) => {
+        const item = heard ?? showInterim();
+        if (item === interim) {
+          item.textContent = text;
+          this.scrollLog();
+        }
+      },
+      // The page's language is the visitor's (a recognizer in another language writes
+      // nonsense); for Arabic, the site's own dialect when its voice names one.
+      captionLanguage: () => {
+        if (this.lang === "en") return "en-US";
+        return this.api.voiceLanguage?.startsWith("ar") ? this.api.voiceLanguage : "ar-SA";
+      },
+      level: (rms) => this.style.setProperty("--va-level", Math.min(1, rms * 8).toFixed(2)),
       said: (text) => { said = bubble("assistant", said, text); },
       tool: (msg) => { if (msg.status === "started") this.setStatus(this.t.tools[msg.name] || this.t.thinking, "busy"); },
       ui: (msg) => {
@@ -356,15 +412,22 @@ class AgentWidget extends HTMLElement {
         });
       },
       interrupted: () => { if (said) said.textContent += " …"; },
-      turn_done: () => {
-        for (const [role, item] of [["user", heard], ["assistant", said]]) {
-          if (item?.textContent) this.saveLog(role, item.textContent);
-        }
-        heard = said = null;
+      turn_done: finish,
+      error: (code) => {
+        if (code !== "transport_failed") this.setStatus(this.t.voice.error[code] || this.t.failed, "error");
       },
-      error: (code) => this.setStatus(this.t.voice.error[code] || this.t.failed, "error"),
       closed: (reason) => {
         heard = said = null;
+        dropInterim();
+        delete this.dataset.speech;
+        this.style.setProperty("--va-level", "0");
+        if (reason === "transport_failed") {
+          // WebRTC could not reach its server from here: the same voice over the socket.
+          this.voiceSocketOnly = true;
+          this.voice = null;
+          this.toggleVoice();
+          return;
+        }
         this.dataset.voice = "off";
         this.ui.send.disabled = false;
         this.ui.input.placeholder = this.t.placeholder;

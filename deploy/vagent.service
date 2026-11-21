@@ -49,7 +49,9 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# WebRTC (LiveKit voice) lists the network interfaces through netlink (getifaddrs); without
+# it the in-process agent joins only the first room of each process.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
 CapabilityBoundingSet=
 
 [Install]

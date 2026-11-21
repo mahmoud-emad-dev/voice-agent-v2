@@ -107,6 +107,36 @@ def test_a_spoken_exchange_crosses_the_socket(app_client: tuple[TestClient, Fake
     assert KEY not in json.dumps([f for f in frames if isinstance(f, dict)] + [ready])
 
 
+def test_the_browsers_playback_report_reaches_the_records(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    """What the visitor heard (timings, a choppy reply, a live caption) is kept per turn;
+    a report that is not one is dropped."""
+    client, _ = app_client
+    visitor = Visitor(client, "demo-electronics")
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor)}))
+        assert first(ws)["type"] == "ready"
+        report = {
+            "type": "metric",
+            "turn_id": "t1",
+            "speech_end_to_playback_ms": 1400,
+            "concealed_ms": 380,
+            "concealment_events": 12,
+            "live_caption": True,
+        }
+        ws.send_text(json.dumps(report))
+        ws.send_text(json.dumps(report | {"turn_id": "t2", "concealed_ms": -5}))
+        ws.send_text(json.dumps({"type": "stop"}))
+        first(ws)
+    ledger = client.app.state.settings.observability.turn_ledger_path  # type: ignore[attr-defined]
+    rows = [json.loads(line) for line in ledger.read_text().splitlines()]
+    reports = [r for r in rows if r["kind"] == "voice_client"]
+    assert len(reports) == 1
+    assert reports[0]["concealed_ms"] == 380 and reports[0]["concealment_events"] == 12
+    assert reports[0]["live_caption"] is True
+
+
 def test_tickets_need_a_visitor_and_a_voice_site(app_client: tuple[TestClient, FakeVoice]) -> None:
     client, _ = app_client
     offered = {

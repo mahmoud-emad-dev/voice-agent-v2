@@ -13,6 +13,12 @@
 // A start sent while the room's data channel opens can be lost, so it is sent again until
 // the agent answers "ready". A room that drops (a release restarts the service and ends
 // every room) is replaced by a new one on the same conversation, as a dropped socket is.
+// A first room that never gets ready (the LiveKit server cannot be reached from this network,
+// its client did not load) ends with "transport_failed": the widget then starts the same
+// voice over the socket instead.
+//
+// Playback quality: WebRTC conceals audio that did not arrive in time (a choppy reply). Its
+// receiver counts that; each turn's metric carries the audible part, for the records.
 
 import { VoiceLink } from "./voice.js";
 
@@ -31,7 +37,7 @@ export class LiveKitLink extends VoiceLink {
     try {
       lk = await import(new URL("vendor/livekit-client.esm.mjs", this.base).href);
     } catch {
-      return this.fail("voice_unavailable"); // the client did not load: the visitor types instead
+      return this.fail("transport_failed"); // the client did not load: the socket instead
     }
     // The microphone track outlives a room: a replacement room publishes the same track, so
     // leaving a room must not stop it (LiveKit's default does).
@@ -74,8 +80,15 @@ export class LiveKitLink extends VoiceLink {
   dropped(room) {
     if (room !== this.room || !this.active) return;
     this.room = null;
+    if (!this.wasReady) {
+      room.disconnect();
+      return this.fail("transport_failed");
+    }
     this.releaseAgent();
-    room.disconnect(); // a room the agent left may still be connected
+    // A room the agent left may still be connected. disconnect() stops local tracks by
+    // default (stopLocalTrackOnUnpublish does not apply to it): keep the microphone alive,
+    // or the replacement room publishes an ended track and the agent hears nothing.
+    room.disconnect(false);
     if (!this.closedReason && this.sessionId && this.reconnects < 2) {
       this.reconnects += 1;
       this.setState("reconnecting");
@@ -109,6 +122,7 @@ export class LiveKitLink extends VoiceLink {
   agentTrack(track) {
     this.releaseAgent();
     this.agentTrack_ = track;
+    track.getReceiverStats?.().then((stats) => { if (this.agentTrack_ === track) this.lastStats ??= stats; }, () => {});
     this.agentAudio = track.attach();
     if (!this.ctx) return;
     const source = this.ctx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
@@ -132,10 +146,32 @@ export class LiveKitLink extends VoiceLink {
     }
   }
 
+  /** Concealment since the last report: how much of the agent's voice WebRTC had to invent
+   * because it came late or never (silence it filled in does not count). */
+  report(turnId) {
+    const track = this.agentTrack_;
+    if (!track?.getReceiverStats) return super.report(turnId);
+    const timing = this.timing;
+    track.getReceiverStats().then(
+      (now) => {
+        let before = this.lastStats;
+        this.lastStats = now;
+        if (now && (!before || before.streamId === now.streamId)) {
+          before ??= {}; // the track's first turn: everything so far
+          const audible = (s) => (s.concealedSamples || 0) - (s.silentConcealedSamples || 0);
+          // inbound-rtp counts samples at the decoder's rate (48 kHz for Opus)
+          timing.concealedMs = Math.max(0, Math.round((audible(now) - audible(before)) / 48));
+          timing.concealments = Math.max(0, (now.concealmentEvents || 0) - (before.concealmentEvents || 0));
+        }
+      },
+      () => {},
+    ).finally(() => super.report(turnId));
+  }
+
   releaseAgent() {
     this.meter?.disconnect();
     this.agentTrack_?.detach().forEach((element) => element.remove());
-    this.meter = this.agentAudio = this.agentTrack_ = null;
+    this.meter = this.agentAudio = this.agentTrack_ = this.lastStats = null;
   }
 
   shutdown(reason) {

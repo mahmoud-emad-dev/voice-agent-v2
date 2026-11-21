@@ -418,6 +418,12 @@ class VoiceClientMetric(BaseModel):
     underruns: int | None = Field(default=None, ge=0, le=100000)
     echo_cancellation: bool | None = None
     output: str | None = Field(default=None, max_length=40)  # e.g. speaker, headphones
+    # WebRTC only: audio of the agent the browser had to conceal (it came late or never)
+    # since the previous turn, silence excluded: a choppy reply, as the visitor heard it.
+    concealed_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+    concealment_events: int | None = Field(default=None, ge=0, le=1_000_000)
+    # Whether the browser showed the visitor's words live while they spoke.
+    live_caption: bool | None = None
 
 
 def append_record(path: Path, record: BaseModel) -> None:

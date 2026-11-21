@@ -15,6 +15,14 @@
 // visitor's side, are sent back once per turn ("metric"): end of speech to first sound,
 // interruption to silence. "Speech" here is a simple level detector: enough for timing,
 // not a turn detector.
+//
+// While the visitor speaks. The page shows that it hears them at once: the microphone's level
+// ("level", ten times a second) and when speech starts and stops ("speech"). The provider
+// says what it heard only after the turn ends (gemini-4-live: one piece, about a second
+// after the visitor stops), so where the browser can listen to this same microphone track
+// (Chrome's SpeechRecognition.start(track)) its own words fill a caption as the visitor
+// speaks ("caption"). They are shown only; the provider's words replace them and are the
+// ones stored.
 
 const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
@@ -36,6 +44,7 @@ export class VoiceLink {
     this.muted = false;
     this.closedReason = null;
     this.reconnects = 0;
+    this.captions = null;
   }
 
   get active() {
@@ -47,6 +56,7 @@ export class VoiceLink {
     this.setState("connecting");
     this.closedReason = null;
     this.reconnects = 0;
+    this.wasReady = false;
     this.start_ = { page, shopCart };
     try {
       await this.openAudio();
@@ -123,18 +133,21 @@ export class VoiceLink {
     switch (msg.type) {
       case "ready":
         this.sessionId = msg.session_id;
+        this.wasReady = true;
         this.inputRate = msg.input_rate;
         this.outputRate = msg.output_rate;
         this.waitCueMs = msg.wait_cue_ms ?? 900;
         this.reconnects = 0;
         this.on.ready?.(msg);
         this.setState("listening");
+        if (!this.captions) this.startCaptions();
         break;
       case "state":
         if (msg.state === "speaking") this.setState("speaking");
         else if (msg.state === "reconnecting") this.setState("reconnecting");
         break;
       case "heard":
+        this.captionFrom = this.captionCount; // the provider's words replace the caption
         this.on.heard?.(msg.text);
         break;
       case "said":
@@ -170,6 +183,9 @@ export class VoiceLink {
         this.on.error?.(msg.code, msg.retryable);
         break;
       case "closed":
+        // A release restarts the service: the connection drops next and is opened again on
+        // the same conversation (tickets are retried through the restart), as after a drop.
+        if (msg.reason === "shutdown" && this.wasReady && this.reconnects < 2) break;
         this.closedReason = msg.reason;
         this.shutdown(msg.reason);
         break;
@@ -188,6 +204,9 @@ export class VoiceLink {
   shutdown(reason) {
     if (!this.active) return;
     this.endCue();
+    const captions = this.captions;
+    this.captions = null;
+    captions?.abort();
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
@@ -230,17 +249,21 @@ export class VoiceLink {
   micFrame({ pcm, rms }) {
     const now = performance.now();
     const speech = rms > SPEECH_RMS;
+    const live = !this.muted && this.state !== "connecting" && this.state !== "reconnecting";
     if (speech) {
       if (!this.speaking) {
         this.speaking = true;
         if (this.playing) this.timing.bargeSpeech ??= now;
+        if (live) this.on.speech?.(true, this.playing);
       }
       this.lastSpeech = now;
     } else if (this.speaking && now - this.lastSpeech > SILENCE_MS) {
       this.speaking = false;
       this.timing.speechEnd = this.lastSpeech;
+      this.on.speech?.(false, this.playing);
     }
-    if (this.muted || this.state === "connecting" || this.state === "reconnecting") return;
+    this.on.level?.(live ? rms : 0);
+    if (!live) return;
     // Half duplex without echo cancellation: silence instead of the agent's own voice.
     const out = !this.echoCancellation && this.playing ? new ArrayBuffer(pcm.byteLength) : pcm;
     const socket = this.socket;
@@ -306,6 +329,9 @@ export class VoiceLink {
       interrupt_to_silence_ms: ms(t.interruptedAt, t.silentAt),
       speech_to_silence_ms: ms(t.bargeSpeech, t.silentAt),
       echo_cancellation: this.echoCancellation,
+      concealed_ms: t.concealedMs,
+      concealment_events: t.concealments,
+      live_caption: this.captions !== null,
     });
     this.timing = {};
   }
@@ -316,6 +342,50 @@ export class VoiceLink {
     const t = this.timing;
     if (t.silentAt === undefined) t.interruptedAt = undefined; // never confirmed: no number
     this.report(turnId);
+  }
+
+  // ---- live caption ----------------------------------------------------------------------
+
+  /** The browser's own recognizer on the microphone track, where it takes a track. Without
+   * that (Safari, older Chrome) it would open a second capture of the microphone, which
+   * phones refuse or which stops ours: then there is no caption, only the level. */
+  startCaptions() {
+    const Recognizer = globalThis.SpeechRecognition;
+    const track = this.stream?.getAudioTracks()[0];
+    if (!Recognizer || !("processLocally" in Recognizer.prototype) || !track) return;
+    const rec = new Recognizer();
+    rec.lang = this.on.captionLanguage?.() || "ar-SA";
+    rec.continuous = true;
+    rec.interimResults = true;
+    let failures = 0;
+    rec.onresult = (event) => {
+      let text = "";
+      for (let i = this.captionFrom; i < event.results.length; i++) text += event.results[i][0].transcript;
+      this.captionCount = event.results.length;
+      // While the agent speaks the microphone may still carry a trace of its voice: no caption.
+      if (text.trim() && (!this.playing || this.speaking)) this.on.caption?.(text.trim());
+    };
+    rec.onerror = ({ error }) => {
+      if (error !== "no-speech" && error !== "aborted") failures += 1;
+    };
+    // It stops by itself after a while or a long silence: go on while voice is on.
+    rec.onend = () => {
+      if (this.captions !== rec || !this.active) return;
+      if (failures >= 3) return void (this.captions = null); // not allowed here, or no service
+      this.captionFrom = this.captionCount = 0;
+      try {
+        rec.start(track);
+      } catch {
+        this.captions = null;
+      }
+    };
+    this.captions = rec;
+    this.captionFrom = this.captionCount = 0;
+    try {
+      rec.start(track);
+    } catch {
+      this.captions = null;
+    }
   }
 
   // ---- spoken wait -----------------------------------------------------------------------

@@ -129,7 +129,9 @@ def test_voice_is_a_labelled_beta_and_only_on_sites_that_ask_for_it(make_client:
     client = make_client()
     talk = client.post("/api/v1/widget/bootstrap", json={"site_id": "talk"}).json()
     assert talk["voice"] is True and talk["voice_beta"] is True  # the mic says "Beta"
+    assert talk["voice_language"] == "ar-EG"  # the live caption's language
     quiet = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-perfume"}).json()
     assert quiet["voice"] is False and quiet["voice_beta"] is False
+    assert quiet["voice_language"] is None
     answer = Visitor(client, "demo-perfume").post("/api/v1/voice/tickets", json={})
     assert (answer.status_code, answer.json()["detail"]["code"]) == (404, "voice_unavailable")
