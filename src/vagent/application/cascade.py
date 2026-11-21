@@ -238,6 +238,9 @@ class CascadeSession:
         with contextlib.suppress(ModelError):
             await self._stream.send_audio(pcm)
 
+    def played_out(self) -> None:
+        """The browser's playback drained: the cascade's gate keeps its own estimate."""
+
     async def mic_paused(self) -> None:
         if self._stream is not None:
             with contextlib.suppress(ModelError):

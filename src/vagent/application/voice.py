@@ -45,6 +45,7 @@ from vagent.application.interaction import InteractionDispatcher
 from vagent.application.interruption import (
     ANSWER_TAIL_S,
     BACKCHANNELS_VERSION,
+    FRAME_MS,
     WORDS_WAIT_S,
     BargeInGate,
     asks,
@@ -118,6 +119,13 @@ AUDIO_PACE = 1.5  # refill, in seconds of audio per second
 # App-owned barge-in: the agent counts as audible this long after its last audio is due to
 # have played (the browser's output buffer and the room's echo).
 PLAYBACK_TAIL_S = 0.3
+# Playback can run this much behind what was sent (the room's buffers): until the browser
+# says the agent's audio has drained, it counts as audible up to this long after its end.
+PLAYBACK_LAG_S = 1.5
+# The agent's echo reaches the server this long after the browser heard its audio end (the
+# microphone's way back is slower than the message): until then audio under the echo
+# line is silenced, and louder speech passes at once (a quick "yes" is not held back).
+ECHO_RETURN_S = 0.8
 
 
 class AudioBudget:
@@ -239,7 +247,10 @@ class VoiceSession:
         self._gate: BargeInGate | None = None
         if profile.interruption == "app":
             self._gate = BargeInGate(
-                rate=16000, min_speech_ms=profile.barge_in_ms, level_dbfs=profile.barge_in_dbfs
+                rate=16000,
+                min_speech_ms=profile.barge_in_ms,
+                level_dbfs=profile.barge_in_dbfs,
+                agent_db=profile.barge_in_agent_db,
             )
         # Word evidence (profile.barge_in_words, app interruption): a side speech-to-text
         # hears only the speech held over the agent, and its words decide (D-086).
@@ -253,6 +264,8 @@ class VoiceSession:
         self._words_stream: SttStream | None = None
         self._playing: _Turn | None = None  # the turn whose audio the browser plays last
         self._playing_until = 0.0  # when the agent's audio sent so far ends playing
+        self._sent_at = 0.0  # when the agent's last audio was sent
+        self._drained_at = 0.0  # when the browser last said the agent's audio had drained
         self._paused_at: float | None = None  # the agent's audio is paused (pause_on_speech)
         self._paused_s = 0.0  # how long the playing turn's audio was paused before
         self._queued: asyncio.Task[None] | None = None  # the last finished turn not yet queued
@@ -350,13 +363,13 @@ class VoiceSession:
             # Held back: only a takeover reaches the provider (application/interruption.py).
             # The provider still gets the same length of silence: its stream must never stop
             # (a gap in the microphone stream left the next turn unanswered in P8).
-            was_hearing = self._gate.hearing
-            accepted = self._gate.push(pcm)
+            accepted = self._gate.push(pcm, time.monotonic())
             self.stats["barge_ins_rejected"] = self._gate.rejected
             if self._profile.pause_on_speech and not accepted:
-                if self._gate.hearing and not was_hearing:
-                    self._pause()
-                elif was_hearing and not self._gate.hearing:
+                if self._paused_at is None:
+                    if self._gate.speech_ms >= max(self._profile.pause_after_ms, FRAME_MS):
+                        self._pause()
+                elif not self._gate.hearing:
                     self._resume()
             # On a takeover the held speech follows the silence that stood in for it: the
             # provider's timeline runs a little behind the visitor's, nothing is heard twice.
@@ -364,6 +377,8 @@ class VoiceSession:
                 pcm = await self._await_words(len(pcm))
             else:
                 pcm = self._take_over() if accepted else bytes(len(pcm))
+        elif self._gate is not None and time.monotonic() < self._drained_at + ECHO_RETURN_S:
+            pcm = self._gate.floor(pcm, time.monotonic())
         with contextlib.suppress(ModelError):
             await self._conn.send_audio(pcm)
 
@@ -378,7 +393,14 @@ class VoiceSession:
             return 0.0
         if self._paused_at is not None:  # the rest waits in the browser until decided
             return PLAYBACK_TAIL_S
-        return self._playing_until + PLAYBACK_TAIL_S - time.monotonic()
+        left = self._playing_until + PLAYBACK_TAIL_S - time.monotonic()
+        if left <= 0 and self._drained_at < self._sent_at:  # may still be playing
+            left += PLAYBACK_LAG_S
+        return left
+
+    def played_out(self) -> None:
+        """The browser heard the agent's audio drain (the last of what was sent played)."""
+        self._drained_at = time.monotonic()
 
     def _pause(self) -> None:
         """Speech started over the agent: silence it in the browser until it is decided."""
@@ -605,7 +627,11 @@ class VoiceSession:
                         await self._client.message("state", state="speaking", turn_id=turn.turn_id)
                     self._playing = turn
                     seconds = len(pcm) / (2 * conn.output_rate)
-                    self._playing_until = max(now, self._playing_until) + seconds
+                    starts = max(now, self._playing_until)
+                    if self._gate is not None:
+                        self._gate.playing(pcm, conn.output_rate, starts)
+                    self._playing_until = starts + seconds
+                    self._sent_at = now
                     await self._client.audio(pcm)
                 case InputText(text=text):
                     if self._turn is not None and self._turn.interrupted:

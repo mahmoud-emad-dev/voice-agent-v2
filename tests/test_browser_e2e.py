@@ -472,6 +472,8 @@ def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
         while not voice.connections and time.monotonic() < deadline:
             page.wait_for_timeout(100)
         assert len(voice.connections) == 1
+        # Restarted during a conversation: the widget has its session (ready) by then.
+        playwright.expect(page.locator("agent-widget")).to_have_attribute("data-voice", "listening")
         first_calls = failing["calls"]
 
         failing["left"] = 3  # the service is down for the next three ticket calls

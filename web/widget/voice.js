@@ -325,6 +325,9 @@ export class VoiceLink {
       this.setState("speaking");
     } else if (data.type === "drained") {
       this.playing = false;
+      // The server holds the microphone back while the agent may still be heard: this tells
+      // it when the agent's audio really ended (the room plays behind what was sent).
+      this.send({ type: "drained" });
       if (this.state === "speaking") this.setState("listening");
     } else if (data.type === "flushed") {
       // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.

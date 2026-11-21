@@ -68,9 +68,17 @@ class VoiceProfile(BaseModel):
     interruption: Literal["provider", "app"] = "provider"
     barge_in_ms: int = Field(default=500, ge=100, le=2000)
     barge_in_dbfs: float = Field(default=-40.0, ge=-70.0, le=-10.0)
-    # App mode: pause the agent's audio as soon as speech starts, resume it if the speech
-    # is rejected; so the agent falls silent at once while the takeover is still undecided.
+    # App mode, echo: while the agent plays, speech must also be at most this far below the
+    # agent's own audio (its loudest 20 ms around that moment), so its echo through a
+    # speaker never counts (application/interruption.py): 10 dB above an echo at -20 dB,
+    # the leak measured to cut every reply. None: the fixed level only.
+    barge_in_agent_db: float | None = Field(default=-10.0, ge=-40.0, le=0.0)
+    # App mode: pause the agent's audio once speech over it has lasted `pause_after_ms`,
+    # resume it if the speech is rejected; so the agent falls silent quickly while the
+    # takeover is still undecided. Not on the first loud frame: a cough or an echo burst
+    # would make audible stops even when the gate rejects them.
     pause_on_speech: bool = True
+    pause_after_ms: int = Field(default=200, ge=0, le=1000)
     # Cascade only (it has the transcript): speech that lasts `barge_in_ms` pauses the agent
     # and its words decide; only a backchannel ("آه", "تمام", "uh-huh") lets the agent go on.
     barge_in_words: bool = False
