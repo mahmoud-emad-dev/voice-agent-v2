@@ -24,7 +24,7 @@ from vagent.application.retrieval.text import (
     normalize,
     tokens,
 )
-from vagent.application.services.catalog import CatalogService
+from vagent.application.services.catalog import CatalogService, size_gb
 from vagent.domain.catalog import Product
 
 FilterSource = Literal["none", "tool_args", "rules"]
@@ -260,7 +260,8 @@ def allowed(product: Product, filters: ProductFilters, catalog: CatalogService) 
             continue
         if filters.max_price is not None and price > filters.max_price:
             continue
-        if filters.storage and options.get("storage") != filters.storage:
+        # By size, however the catalog spells it ("512" in a fixture, "512-gb" from a shop).
+        if filters.storage and size_gb(options.get("storage", "")) != size_gb(filters.storage):
             continue
         if filters.in_stock and stock == "outofstock":
             continue
