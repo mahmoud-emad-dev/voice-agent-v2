@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from vagent.application.prompts import PromptRegistry
+from vagent.application.prompts import PromptRegistry, render_language
 from vagent.bootstrap import load_sites
 
 PROMPTS = Path(__file__).parents[1] / "src" / "vagent" / "prompts"
@@ -81,3 +81,16 @@ def test_an_overlay_without_evidence_or_too_long_is_refused(
 ) -> None:
     with pytest.raises(ValueError):
         registry(with_overlay(tmp_path, text, entry))
+
+
+def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
+    site = load_sites()["demo-electronics"].model_copy(update={"dialect": "saudi"})
+
+    arabic = render_language(site, "ar")
+    english = render_language(site, "en")
+
+    assert "only Arabic and English" in arabic and "everyday Saudi Arabic" in arabic
+    assert "any other language, reply in Arabic" in arabic
+    assert "any other language, reply in English" in english
+    plain = render_language(site.model_copy(update={"dialect": None}), "ar")
+    assert "Saudi" not in plain

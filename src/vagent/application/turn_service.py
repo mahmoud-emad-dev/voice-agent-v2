@@ -53,7 +53,7 @@ from vagent.application.ports import (
     ToolDeclaration,
     UnknownSession,
 )
-from vagent.application.prompts import PromptRegistry
+from vagent.application.prompts import PromptRegistry, render_language
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
@@ -176,6 +176,7 @@ class VoiceStart:
     prompt_version: str
     estimated_tokens: int
     sections: list[SectionRecord]
+    lang: Literal["ar", "en"] = "ar"  # the visitor's choice: the language voice speaks in
 
 
 class TurnService:
@@ -340,6 +341,7 @@ class TurnService:
             prompt_version=f"{self._prompts.core_for(site).version}+{self._prompts.voice.version}",
             estimated_tokens=context.estimated_tokens,
             sections=[SectionRecord(**asdict(section)) for section in context.sections],
+            lang=chosen_language(site, session, request),
         )
 
     def _voice_rules(self, site: Site, rules: str) -> str:
@@ -693,6 +695,16 @@ class TurnService:
             sections.append(
                 ContextSection("system_policy", "overlay", overlay.source, overlay.text)
             )
+        # After the core: it narrows the core's language rule to this site and this visitor.
+        chosen = chosen_language(site, session, request)
+        sections.append(
+            ContextSection(
+                "system_policy",
+                "language",
+                f"site:{site.site_id}|lang={chosen}",
+                render_language(site, chosen),
+            )
+        )
         site_source = f"site:{site.site_id}|{prompts.site.source}"
         sections.append(
             ContextSection(
@@ -866,6 +878,13 @@ def command_ids(command: UICommand) -> list[str]:
 
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+
+def chosen_language(site: Site, session: Session, request: TurnRequest) -> Literal["ar", "en"]:
+    """The visitor's language choice: the widget's switch, sent as the page's language;
+    the site's own language before any page was sent."""
+    state = request.page or session.page
+    return state.lang if state else site.primary_language
 
 
 def _language(message: str, default: Literal["ar", "en"]) -> Literal["ar", "en"]:

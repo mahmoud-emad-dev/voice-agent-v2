@@ -76,6 +76,9 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
 .status { margin: 2px 0 0; font-size: 12px; color: var(--va-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :host([data-state="busy"]) .status { color: var(--va-accent); }
 :host([data-state="error"]) .status { color: var(--va-danger); white-space: normal; }
+.lang { flex: none; min-width: 34px; height: 26px; padding: 0 8px; border: 1px solid var(--va-line); border-radius: 13px;
+  background: none; color: inherit; font: 600 12px/24px var(--va-font); cursor: pointer; }
+.lang:disabled { opacity: 0.5; cursor: default; }
 .forget { border: 0; background: none; font-size: 11px; cursor: pointer; color: var(--va-muted); text-decoration: underline; }
 .close { border: 0; background: color-mix(in srgb, var(--va-text) 6%, transparent); width: 32px; height: 32px; border-radius: 50%;
   font-size: 20px; line-height: 1; cursor: pointer; color: var(--va-muted); }

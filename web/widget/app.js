@@ -28,7 +28,7 @@ const SEND_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="
 
 const TEXT = {
   en: {
-    title: "Shopping assistant", open: "Chat with the assistant", close: "Close", send: "Send",
+    title: "Shopping assistant", switchLang: "العربية", open: "Chat with the assistant", close: "Close", send: "Send",
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
     retry: "Try again", failed: "Something went wrong.",
     notice: (days) => `Demo: messages are logged for ${days} days to improve the agent; please don't share personal data.`,
@@ -62,7 +62,7 @@ const TEXT = {
                       voice_unavailable: "Voice could not start here: you can type instead." } },
   },
   ar: {
-    title: "مساعد التسوق", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
+    title: "مساعد التسوق", switchLang: "English", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
     retry: "حاول مرة أخرى", failed: "حدث خطأ.",
     notice: (days) => `عرض تجريبي: تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
@@ -104,7 +104,12 @@ class AgentWidget extends HTMLElement {
     this.api = new AgentApi(API, SITE);
     this.sessionKey = `vagent:${SITE}:session`;
     this.logKey = `vagent:${SITE}:log`;
-    this.lang = document.documentElement.lang === "en" ? "en" : "ar";
+    this.langKey = `vagent:${SITE}:lang`;
+    // The visitor's own choice (the AR/EN switch), else the page's language. Compare the
+    // prefix only: WordPress and most CMSs send a region ("en-US", "en-GB").
+    const saved = localStorage.getItem(this.langKey);
+    this.lang = saved === "en" || saved === "ar" ? saved
+      : document.documentElement.lang.toLowerCase().split("-")[0] === "en" ? "en" : "ar";
     this.lastPage = null; // JSON of the page state last sent: send it again only when it changed
     this.recent = [];
     this.turnId = null;
@@ -138,7 +143,7 @@ class AgentWidget extends HTMLElement {
       <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}</button>
       <section class="panel" role="dialog" hidden>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
-          <button class="forget" type="button"></button><button class="close" type="button">×</button></header>
+          <button class="lang" type="button"></button><button class="forget" type="button"></button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
         <div class="stage" hidden><button class="stage-orb" type="button"><canvas aria-hidden="true"></canvas></button>
           <div class="face" aria-hidden="true"></div><p class="stage-label" aria-hidden="true"></p>
@@ -149,7 +154,7 @@ class AgentWidget extends HTMLElement {
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
-                forget: $(".forget"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
+                forget: $(".forget"), lang: $(".lang"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
                 stageCaption: $(".stage-caption"), face: $(".face") };
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {},
@@ -162,6 +167,7 @@ class AgentWidget extends HTMLElement {
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
+    this.ui.lang.addEventListener("click", () => this.switchLanguage());
     this.ui.mic.addEventListener("click", () => this.toggleVoice());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
     // Typed text takes its own direction; the empty field (its placeholder) the widget's.
@@ -202,6 +208,10 @@ class AgentWidget extends HTMLElement {
     this.ui.launcher.setAttribute("aria-label", this.t.open);
     this.ui.close.setAttribute("aria-label", this.t.close);
     this.ui.forget.textContent = this.t.forget;
+    // The switch names the other language, in that language.
+    this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
+    this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";
+    this.ui.lang.setAttribute("aria-label", this.t.switchLang);
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
     this.ui.input.placeholder = this.t.placeholder;
@@ -221,10 +231,20 @@ class AgentWidget extends HTMLElement {
 
   // ---- page state ----------------------------------------------------------------------
 
+  /** The AR/EN switch: the widget's words and the agent's replies (by text and by voice)
+   * follow it; it is kept for this visitor. While voice is on it waits (voice keeps the
+   * language it started in). */
+  switchLanguage() {
+    if (this.voice?.active) return;
+    this.lang = this.lang === "ar" ? "en" : "ar";
+    localStorage.setItem(this.langKey, this.lang);
+    this.lastPage = null; // the server learns the choice with the next message
+    this.applyLanguage();
+  }
+
   pageChanged(page) {
     const before = this.page;
     this.page = page;
-    if (page.lang !== this.lang) { this.lang = page.lang; this.applyLanguage(); }
     if (!before) return;
     const step = describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
@@ -233,7 +253,8 @@ class AgentWidget extends HTMLElement {
   async pageToSend() {
     if (!this.host) return null;
     try { this.page = await this.host.getPage(); } catch { return null; }
-    const page = { ...this.page, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent };
+    // The page's language field carries the visitor's choice: the server answers in it.
+    const page = { ...this.page, lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent };
     const json = JSON.stringify(page);
     if (json === this.lastPage) return null; // unchanged: the server still has it
     this.lastPage = json;
@@ -397,6 +418,7 @@ class AgentWidget extends HTMLElement {
         this.dataset.voice = state;
         if (state !== "listening") delete this.dataset.thinking;
         this.ui.send.disabled = state !== "off";
+        this.ui.lang.disabled = state !== "off";
         this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
         this.stageFor(state);
@@ -481,6 +503,7 @@ class AgentWidget extends HTMLElement {
         }
         this.dataset.voice = "off";
         this.ui.send.disabled = false;
+        this.ui.lang.disabled = false;
         this.ui.input.placeholder = this.t.placeholder;
         this.ui.mic.setAttribute("aria-pressed", "false");
         this.ui.mic.setAttribute("aria-label", this.t.voice.start);
@@ -692,6 +715,10 @@ class AgentWidget extends HTMLElement {
     for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
     this.ui.log.replaceChildren();
     this.ui.forget.textContent = this.t.forget;
+    // The switch names the other language, in that language.
+    this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
+    this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";
+    this.ui.lang.setAttribute("aria-label", this.t.switchLang);
     this.setStatus(this.t.forgotten);
   }
 

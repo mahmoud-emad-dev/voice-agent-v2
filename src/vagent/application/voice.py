@@ -596,9 +596,17 @@ class VoiceSession:
             system=start.system,
             history=start.history,
             tools=start.tools,
-            profile=self._profile,
+            profile=self._spoken_profile(start),
             resume=resume,
         )
+
+    def _spoken_profile(self, start: VoiceStart) -> VoiceProfile:
+        """The site's voice in the language the visitor chose: an English choice speaks
+        English, not English with the site's Arabic accent conditioning."""
+        code = self._profile.language_code
+        if start.lang == "en" and code and not code.startswith("en"):
+            return self._profile.model_copy(update={"language_code": "en-US"})
+        return self._profile
 
     async def _close_connection(self) -> None:
         conn, self._conn = self._conn, None

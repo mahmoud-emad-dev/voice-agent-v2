@@ -121,7 +121,7 @@ class Site(BaseModel):
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     primary_language: Literal["ar", "en"]
     # The Arabic most visitors write, as a hint only: replies follow the visitor's own words.
-    dialect: Literal["egyptian", "gulf", "msa"] | None = None
+    dialect: Literal["saudi", "egyptian", "gulf", "msa"] | None = None
     tone: str = Field(min_length=1, max_length=300)
     capabilities: list[str] = Field(min_length=1, max_length=10)
     constraints: list[str] = Field(default=[], max_length=10)

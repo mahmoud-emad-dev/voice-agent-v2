@@ -15,10 +15,17 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
+from typing import Literal
 
 from vagent.domain.sites import Site
 
-_DIALECTS = {"egyptian": "Egyptian", "gulf": "Gulf", "msa": "Modern Standard"}
+_DIALECTS = {
+    "saudi": "Saudi",
+    "egyptian": "Egyptian",
+    "gulf": "Gulf",
+    "msa": "Modern Standard",
+}
+_LANGUAGES = {"ar": "Arabic", "en": "English"}
 # An overlay is a short, measured mitigation, never a second prompt.
 MAX_OVERLAY_CHARS = 800
 
@@ -122,6 +129,31 @@ class PromptRegistry:
             capabilities="; ".join(capabilities),
             constraints="; ".join(constraints) or "none",
         ).strip()
+
+
+def render_language(site: Site, chosen: Literal["ar", "en"]) -> str:
+    """The reply-language rule of a turn: the agent speaks Arabic and English only.
+
+    The visitor's choice in the widget (or the page's language) decides the language of a
+    reply to anything else; a reply to Arabic or English follows the visitor. A site that
+    names a dialect gets every Arabic reply in it, whatever the visitor's own dialect.
+    """
+    lines = [
+        "Languages: you speak only Arabic and English, never any other language.",
+        f"The visitor chose {_LANGUAGES[chosen]}. Reply in Arabic or English, following the "
+        "language of their latest message.",
+    ]
+    if site.dialect and site.dialect != "msa":
+        name = _DIALECTS[site.dialect]
+        lines.append(
+            f"Every Arabic reply is in everyday {name} Arabic, the way people in the shop's "
+            f"country speak, even if the visitor uses another dialect."
+        )
+    lines.append(
+        f"If they write or speak any other language, reply in {_LANGUAGES[chosen]} and say "
+        "politely, in one short sentence, that you speak Arabic and English."
+    )
+    return " ".join(lines)
 
 
 def _load_overlays(path: Path) -> list[Overlay]:
