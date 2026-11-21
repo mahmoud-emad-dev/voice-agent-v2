@@ -50,7 +50,13 @@ router = APIRouter(prefix="/api/v1/voice", tags=["voice"])
 
 TOPIC = "vagent"
 _FRAME_MS = 20  # the agent's audio goes out in 20 ms frames
-_QUEUE_MS = 100  # audio LiveKit holds before sending: the most a hold or cut lets through
+# Audio given to LiveKit ahead of time. WebRTC sends from this queue on its own thread, so it
+# is what covers a busy event loop (this process also serves text, tools and the database):
+# when the loop is late by more than the queue, the visitor hears a gap. A hold or cut clears
+# it at once, so its size costs nothing there.
+_QUEUE_MS = 1000
+_GAP_S = 0.01  # a send this late after the queued audio ran out is a gap the visitor hears
+_PAUSE_S = 1.0  # audio missing longer than this inside a turn is a pause (a tool), not a gap
 _MAX_DATA_PER_S = 50  # visitor data packets per second; WebRTC paces audio, not data
 _MAX_PACKET = 16 * 1024  # bytes; control messages are far smaller
 
@@ -133,10 +139,16 @@ async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> 
     client = RoomClient(room, visitor)
     opened = time.time()
     refused: str | None = None
+    agent = access_token(key, secret, identity="agent", room=room_name, ttl_s=60)
+    # The connect is never cancelled half way: once the native layer has connected a room it
+    # waits for this SDK's "ready" reply, and a cancel between the two leaves it waiting
+    # until it panics, which breaks LiveKit for every later room in the process. Its own
+    # timeout bounds it; the join timeout below only stops waiting for it.
+    options = rtc.RoomOptions(connect_timeout=settings.join_timeout_s)
+    connecting = asyncio.ensure_future(room.connect(settings.url or "", agent, options))
     try:
         async with asyncio.timeout(settings.join_timeout_s):
-            agent = access_token(key, secret, identity="agent", room=room_name, ttl_s=60)
-            await room.connect(settings.url or "", agent)
+            await asyncio.shield(connecting)
             start = await client.started
         try:
             page = PageState.model_validate(start["page"]) if start.get("page") else None
@@ -165,6 +177,8 @@ async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> 
         refused = "error"
     finally:
         await client.close()
+        with contextlib.suppress(BaseException):
+            await connecting  # settles on its own (its timeout): see above
         with contextlib.suppress(Exception):
             await room.disconnect()
         # Per-room counters, to join with a resource sampler by time.
@@ -176,6 +190,12 @@ async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> 
             bytes_in=client.bytes_in,
             bytes_out=client.bytes_out,
             refused=refused,
+            # Gaps in the reply's audio (see RoomClient._sent): the loop was late with audio it
+            # had, or the provider had not sent the next audio yet.
+            late_gaps=client.late_gaps,
+            late_gap_ms=round(client.late_gap_s * 1000),
+            starved_gaps=client.starved_gaps,
+            starved_gap_ms=round(client.starved_gap_s * 1000),
         )
 
 
@@ -190,6 +210,10 @@ class RoomClient(VoiceClient):
         self.bytes_out = 0
         self.heard_track = False  # the visitor's microphone track reached the agent
         self.any_data = False  # any data packet from the visitor reached the agent
+        self.late_gaps = self.starved_gaps = 0
+        self.late_gap_s = self.starved_gap_s = 0.0
+        self._runs_out: float | None = None  # when the audio given to LiveKit ends; None: no reply
+        self._starved = False  # the player waited for the provider's audio since the last frame
         loop = asyncio.get_running_loop()
         self.started: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._ready: asyncio.Future[tuple[int, int]] = loop.create_future()
@@ -285,6 +309,8 @@ class RoomClient(VoiceClient):
             self._pending.clear()
             self._recent.clear()
             self._cut_queue()
+        if kind in ("hold", "interrupted", "closed"):
+            self._runs_out = None  # the queue was cleared: silence from here on is meant
         text = json.dumps({"type": kind, **fields}, ensure_ascii=False)
         self.bytes_out += len(text)
         with contextlib.suppress(Exception):  # the visitor may have left
@@ -318,6 +344,7 @@ class RoomClient(VoiceClient):
         assert self._source is not None
         while True:
             if self._held or not self._pending:
+                self._starved = not self._held
                 self._more.clear()
                 await self._more.wait()
                 continue
@@ -335,7 +362,22 @@ class RoomClient(VoiceClient):
             self.bytes_out += size
             self._recent.append(frame)
             samples = size // 2
+            self._sent(time.monotonic(), _FRAME_MS / 1000)
             await self._source.capture_frame(rtc.AudioFrame(frame, rate, 1, samples))
+
+    def _sent(self, now: float, seconds: float) -> None:
+        """Count a gap when this frame comes after the queued audio ran out: the visitor heard
+        silence (or WebRTC's concealment) in the middle of a reply."""
+        if self._runs_out is not None and now - self._runs_out > _GAP_S:
+            gap = now - self._runs_out
+            if not self._starved:
+                self.late_gaps += 1
+                self.late_gap_s += gap
+            elif gap < _PAUSE_S:
+                self.starved_gaps += 1
+                self.starved_gap_s += gap
+        self._starved = False
+        self._runs_out = max(now, self._runs_out or now) + seconds
 
     def _spawn(self, work: Any) -> None:
         task = asyncio.create_task(work)

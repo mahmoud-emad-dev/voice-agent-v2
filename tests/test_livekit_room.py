@@ -87,7 +87,7 @@ class JoinedRoom(FakeRoom):
         who = {"p": SimpleNamespace(identity=visitor)} if visitor else {}
         self.remote_participants = who
 
-    async def connect(self, url: str, token: str) -> None:
+    async def connect(self, url: str, token: str, options: Any = None) -> None:
         pass
 
     def isconnected(self) -> bool:
@@ -121,3 +121,63 @@ async def test_a_room_that_never_hears_start_says_which_step_was_missing(
     await livekit.host_room("dev-x", "v-me", None, SimpleNamespace(settings=settings))  # type: ignore[arg-type]
     assert logged[0]["refused"] == reason and logged[0]["any_data"] is False
     assert logged[-1]["refused"] == reason  # the room's closing record says it too
+
+
+class SlowRoom(JoinedRoom):
+    """A connect that takes longer than the join timeout."""
+
+    def __init__(self) -> None:
+        super().__init__(None)
+        self.events: list[str] = []
+
+    async def connect(self, url: str, token: str, options: Any = None) -> None:
+        try:
+            await asyncio.sleep(0.4)
+            self.events.append("connected")
+        except asyncio.CancelledError:
+            self.events.append("cancelled")
+            raise
+
+    async def disconnect(self) -> None:
+        self.events.append("disconnected")
+
+
+@pytest.mark.anyio
+async def test_a_slow_connect_is_never_cancelled_half_way(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cancelling a connect after the native layer connected the room leaves it waiting for
+    the SDK until it panics, which breaks LiveKit for every later room in the process."""
+    from livekit import rtc
+
+    from vagent.adapters.inbound.http import livekit
+
+    room = SlowRoom()
+    monkeypatch.setattr(rtc, "Room", lambda: room)
+    settings = SimpleNamespace(
+        livekit=SimpleNamespace(
+            url="ws://lk",
+            api_key=SimpleNamespace(get_secret_value=lambda: "k"),
+            api_secret=SimpleNamespace(get_secret_value=lambda: "s"),
+            join_timeout_s=0.1,
+        )
+    )
+    await livekit.host_room("dev-x", "v-me", None, SimpleNamespace(settings=settings))  # type: ignore[arg-type]
+    assert room.events == ["connected", "disconnected"]  # waited for, then left
+
+
+@pytest.mark.anyio
+async def test_gaps_in_a_reply_are_counted_by_their_cause() -> None:
+    """Silence the visitor hears inside a reply: the loop late with audio it had (ours to
+    fix), or the provider's audio not there yet; a long wait (a tool) is a pause."""
+    client = RoomClient(FakeRoom(), "v-me")  # type: ignore[arg-type]
+    client._sent(10.0, 0.02)
+    client._sent(10.0, 0.02)  # sent ahead: queued until 10.04
+    client._sent(10.1, 0.02)  # 60 ms after it ran out, with audio in hand
+    assert (client.late_gaps, round(client.late_gap_s, 3)) == (1, 0.06)
+    client._starved = True
+    client._sent(10.3, 0.02)  # the provider's next audio came late
+    client._starved = True
+    client._sent(12.0, 0.02)  # a tool ran: a pause, not a gap
+    assert (client.late_gaps, client.starved_gaps, round(client.starved_gap_s, 2)) == (1, 1, 0.18)
+    await client.message("interrupted")  # the queue was cut: what follows starts afresh
+    client._sent(20.0, 0.02)
+    assert (client.late_gaps, client.starved_gaps) == (1, 1)
