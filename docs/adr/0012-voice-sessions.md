@@ -32,7 +32,9 @@ a provider session mistaken for the conversation.
 - **Limits.** A session ends at the site's cap (10 minutes by default); provider go-away
   triggers a reconnect between turns; a few reconnects in a row without a finished turn end
   the connection. Microphone audio faster than speech beyond a short burst closes it. A
-  process serves `voice.max_connections` connections at once.
+  process serves `voice.max_connections` connections at once, and a visitor holds one of
+  them at most: a new connection replaces its earlier one (D-092). A visitor costs one
+  bootstrap, so one client address holds at most `voice.max_connections_per_ip` (2).
 - **One process.** Tickets and open connections are held in process memory: deployments
   run one worker (as since P5). Several workers would need them in shared state.
 

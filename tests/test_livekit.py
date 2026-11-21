@@ -20,6 +20,7 @@ from tests.conftest import Visitor
 from tests.fake_voice import FakeVoice
 from vagent.adapters.inbound.http import livekit
 from vagent.adapters.inbound.http.livekit import RoomClient, access_token
+from vagent.adapters.inbound.http.voice import Live
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.config import Settings
 from vagent.main import create_app
@@ -144,10 +145,84 @@ def test_livekit_stays_off_until_the_browser_has_its_own_address() -> None:
 
 def test_rooms_waiting_for_their_visitor_count_against_the_cap(make_client: Any) -> None:
     client = make_client(sites=["demo-electronics"], max_connections=1)
-    visitor = Visitor(client, "demo-electronics")
-    assert visitor.post("/api/v1/voice/livekit", json={}).status_code == 200
-    busy = visitor.post("/api/v1/voice/livekit", json={})
+    first = Visitor(client, "demo-electronics")
+    assert first.post("/api/v1/voice/livekit", json={}).status_code == 200
+    busy = Visitor(client, "demo-electronics").post("/api/v1/voice/livekit", json={})
     assert (busy.status_code, busy.json()["detail"]["code"]) == (503, "voice_busy")
+
+
+def test_a_visitor_holds_one_room_and_a_new_one_replaces_it(
+    make_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One token cannot reserve every slot: each new room of a visitor (a reconnect after a
+    drop, a second tab) ends its earlier one, so a reconnect never waits on the old room."""
+    ended: list[str] = []
+
+    async def host(room: str, visitor: str, found: Any, state: Any) -> None:
+        try:
+            await asyncio.sleep(3600)  # waiting for a visitor that never joins
+        finally:
+            ended.append(room)
+
+    client = make_client(sites=["demo-electronics"], max_connections=2)
+    monkeypatch.setattr(livekit, "host_room", host)
+    visitor = Visitor(client, "demo-electronics")
+    rooms = [visitor.post("/api/v1/voice/livekit", json={}) for _ in range(4)]
+    assert [answer.status_code for answer in rooms] == [200] * 4
+    deadline = time.monotonic() + 2
+    while len(ended) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert ended == [answer.json()["room"] for answer in rooms[:3]]
+    assert list(client.app.state.livekit_rooms) == [rooms[3].json()["room"]]
+    # The other slot is still free for someone else.
+    assert (
+        Visitor(client, "demo-electronics").post("/api/v1/voice/livekit", json={}).status_code
+        == 200
+    )
+
+
+def test_one_address_holds_only_its_share_of_the_slots(
+    make_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A visitor costs one bootstrap, so new visitors from one address must not take every
+    slot (audit H1): past its share, that address waits; others still get in."""
+    client = make_client(sites=["demo-electronics"], max_connections=4)
+    # The address as the trusted edge reports it (client_ip itself is tested in test_limits).
+    monkeypatch.setattr(livekit, "voice_ip", lambda request: request.headers["x-test-ip"])
+
+    def room(ip: str) -> Any:
+        visitor = Visitor(client, "demo-electronics")
+        return visitor.post("/api/v1/voice/livekit", json={}, headers={"x-test-ip": ip})
+
+    assert [room("203.0.113.7").status_code for _ in range(2)] == [200, 200]
+    third = room("203.0.113.7")
+    assert (third.status_code, third.json()["detail"]["code"]) == (503, "voice_busy")
+    assert room("198.51.100.9").status_code == 200
+
+
+def test_a_live_room_takes_one_slot_not_two(
+    make_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def host(room: str, visitor: str, found: Any, state: Any) -> None:
+        # What serve() does once the visitor joined: the session runs, hosted by the room.
+        session = SimpleNamespace(stop=lambda reason: None)
+        live = Live(session, found.scope, found.ip, time.monotonic(), True)  # type: ignore[arg-type]
+        state.voice_sessions[room] = live
+        await asyncio.sleep(3600)
+
+    client = make_client(sites=["demo-electronics"], max_connections=2)
+    monkeypatch.setattr(livekit, "host_room", host)
+    assert (
+        Visitor(client, "demo-electronics").post("/api/v1/voice/livekit", json={}).status_code
+        == 200
+    )
+    deadline = time.monotonic() + 2
+    while not client.app.state.voice_sessions and time.monotonic() < deadline:
+        time.sleep(0.01)
+    second = Visitor(client, "demo-electronics").post("/api/v1/voice/livekit", json={})
+    third = Visitor(client, "demo-electronics").post("/api/v1/voice/livekit", json={})
+    assert second.status_code == 200
+    assert (third.status_code, third.json()["detail"]["code"]) == (503, "voice_busy")
 
 
 SHOP = """

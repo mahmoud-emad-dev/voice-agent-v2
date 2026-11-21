@@ -35,7 +35,7 @@ import structlog
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect, status
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from vagent.adapters.inbound.http.limits import limit_turn
+from vagent.adapters.inbound.http.limits import client_ip, limit_turn
 from vagent.adapters.inbound.http.visitor import VisitorScope
 from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.ports import (
@@ -47,6 +47,7 @@ from vagent.application.ports import (
 from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import SessionBusy, UnknownSite
 from vagent.application.voice import VoiceClient, VoiceSession
+from vagent.config.settings import VoiceSettings
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site, VoiceProfile
@@ -85,10 +86,49 @@ def voice_lane(site: Site, state: Any) -> Lane | None:
 
 
 @dataclass(frozen=True)
+class Live:
+    """A running voice session: whose it is, since when, and whether a LiveKit room hosts
+    it (the room then holds its slot, so the session itself does not count again)."""
+
+    session: Session
+    scope: Scope
+    ip: str  # the address that asked for it
+    opened: float  # time.monotonic()
+    in_room: bool
+
+
+def same_visitor(a: Scope, b: Scope) -> bool:
+    return a.visitor_id is not None and a == b
+
+
+def voice_ip(request: Request) -> str:
+    settings = request.app.state.settings
+    return client_ip(request, settings.http.trusted_proxies, settings.http.client_ip_header)
+
+
+def no_slot_for(state: Any, scope: Scope, ip: str) -> bool:
+    """Whether a new voice connection of this visitor from this address must wait.
+
+    Held slots: each LiveKit room (waiting or live) once, and each socket session. The
+    visitor's own do not count: its new connection replaces them (one per visitor). One
+    address may hold only `max_connections_per_ip` of them, as a visitor costs nothing to
+    make (a bootstrap) and one address could otherwise take every slot in seconds."""
+    held: list[Any] = list(state.livekit_rooms.values())
+    held += [live for live in state.voice_sessions.values() if not live.in_room]
+    others = [one for one in held if not same_visitor(one.scope, scope)]
+    voice: VoiceSettings = state.settings.voice
+    return (
+        len(others) >= voice.max_connections
+        or sum(one.ip == ip for one in others) >= voice.max_connections_per_ip
+    )
+
+
+@dataclass(frozen=True)
 class Ticket:
     scope: Scope
     session_id: str | None
     expires: float
+    ip: str  # the address the ticket was issued to; its connection counts there
 
 
 class VoiceTickets:
@@ -98,11 +138,11 @@ class VoiceTickets:
         self._ttl = ttl_s
         self._tickets: dict[str, Ticket] = {}
 
-    def issue(self, scope: Scope, session_id: str | None) -> str:
+    def issue(self, scope: Scope, session_id: str | None, ip: str) -> str:
         now = time.monotonic()
         self._tickets = {k: t for k, t in self._tickets.items() if t.expires > now}
         ticket = secrets.token_urlsafe(24)
-        self._tickets[ticket] = Ticket(scope, session_id, now + self._ttl)
+        self._tickets[ticket] = Ticket(scope, session_id, now + self._ttl, ip)
         return ticket
 
     def redeem(self, ticket: str) -> Ticket | None:
@@ -135,7 +175,7 @@ async def ticket(body: TicketBody, scope: VisitorScope, request: Request) -> Tic
     await admit(scope, request)
     tickets: VoiceTickets = request.app.state.voice_tickets
     return TicketAnswer(
-        ticket=tickets.issue(scope, body.session_id),
+        ticket=tickets.issue(scope, body.session_id, voice_ip(request)),
         expires_in_s=request.app.state.settings.voice.ticket_ttl_s,
         path="/api/v1/voice/ws",
     )
@@ -153,6 +193,16 @@ async def admit(scope: Scope, request: Request) -> None:
     limit_turn(request, scope.site_id)  # a voice connection counts as a turn for the limits
     usage: VoiceUsageStore = state.voice_usage
     mine, site_total = await usage.today(scope)
+    # Sessions still running are counted only when they end: add their time so far, or
+    # parallel sessions could each pass the check and overrun the cap together.
+    now = time.monotonic()
+    running = [
+        s
+        for s in state.voice_sessions.values()
+        if (s.scope.tenant_id, s.scope.site_id) == (scope.tenant_id, scope.site_id)
+    ]
+    site_total += round(sum(now - s.opened for s in running))
+    mine += round(sum(now - s.opened for s in running if same_visitor(s.scope, scope)))
     settings = state.settings.voice
     if mine >= settings.visitor_daily_s or site_total >= settings.site_daily_s:
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, {"code": "voice_daily_cap"})
@@ -224,15 +274,18 @@ async def serve(
     page: PageState | None,
     shop_cart: str | None,
     state: Any,
+    *,
+    in_room: bool = False,
 ) -> str | None:
     """One voice connection, whatever carries it: start the session, run it while the
     browser sends audio and control messages, and count its minutes. Returns the code it
-    was refused with (already sent to the browser), else None."""
+    was refused with (already sent to the browser), else None. `in_room`: a LiveKit room
+    hosts it, and that room already holds its slot."""
     site: Site = state.sites[found.scope.site_id]
     lane = voice_lane(site, state)
     if site.voice is None or lane is None:  # the deployment changed since the ticket
         return await _refused(client, "invalid_ticket")
-    sessions: dict[str, Session] = state.voice_sessions
+    sessions: dict[str, Live] = state.voice_sessions
     request = TurnRequest(
         site_id=site.site_id,
         visitor_id=found.scope.visitor_id,
@@ -251,25 +304,36 @@ async def serve(
     except StateUnavailable:
         return await _refused(client, "state_unavailable")
     session_id = voice.session_id or ""
+    scope = found.scope
     # Counted after begin() and with no await before registering, so concurrent starts
-    # cannot pass the cap together; the connection this one replaces does not count.
-    if len(sessions) - (session_id in sessions) >= state.settings.voice.max_connections:
+    # cannot pass the cap together; the visitor's own connections it replaces do not count.
+    if not in_room and no_slot_for(state, scope, found.ip):
         return await _refused(client, "voice_busy")
-    # A reconnecting browser replaces its earlier connection: never two voice writers.
-    if earlier := sessions.get(session_id):
-        earlier.stop("superseded")
-    sessions[session_id] = voice
+    # One voice connection per visitor, and never two voice writers on a conversation: a
+    # reconnecting browser (or a second tab) replaces the earlier connection.
+    for key, earlier in sessions.items():
+        if key == session_id or same_visitor(earlier.scope, scope):
+            earlier.session.stop("superseded")
+    live = sessions[session_id] = Live(voice, scope, found.ip, time.monotonic(), in_room)
     runner = asyncio.create_task(voice.run())
-    opened = time.monotonic()
     try:
         await _pump(inbound, voice, runner, state)
     finally:
         voice.stop("visitor")
-        await runner
-        with contextlib.suppress(StateUnavailable):  # a lost count must not break the close
-            await state.voice_usage.add(found.scope, round(time.monotonic() - opened))
-        if sessions.get(session_id) is voice:
-            del sessions[session_id]
+        try:
+            await runner
+        finally:
+            # Counted before the slot is freed, so the call's time is never missing from
+            # both the live sessions and the store (admit adds the two); freed whatever the
+            # write does, as a failed write must never keep a slot until restart. Shielded:
+            # a room replaced by its visitor's next one is cancelled, maybe while counting.
+            seconds = round(time.monotonic() - live.opened)
+            try:
+                with contextlib.suppress(StateUnavailable):  # a lost count must not break the close
+                    await asyncio.shield(state.voice_usage.add(scope, seconds))
+            finally:
+                if sessions.get(session_id) is live:
+                    del sessions[session_id]
     return None
 
 

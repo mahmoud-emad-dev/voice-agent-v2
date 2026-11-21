@@ -59,9 +59,24 @@ room itself as the agent and runs the same voice session (D-090).
   conversation; deployments sharing one LiveKit server and key can mint each other's rooms
   (room prefixes separate them, the key does not): use one key per deployment when that
   matters.
+- The agent keeps up to a second of reply audio queued in LiveKit: WebRTC sends from that
+  queue on its own thread, so it covers the event loop when typed turns, tools or the
+  database keep it busy. With 100 ms queued, replies broke up (Chrome, three replies: 34
+  gaps, 2.8 s of silence; with a second: 6 gaps, 0.4 s). A hold or a cut clears the queue at
+  once. Each room's closing log line counts the gaps inside replies by cause (the loop late,
+  the provider late), and the widget reports the audio WebRTC concealed per turn.
+- The native lane plays Gemini Live's speech at half amplitude (-6 dB). The provider sends it
+  normalized to about -0.7 dBFS peak and -14 dBFS RMS; after WebRTC's Opus it reached 0 dBFS
+  with clipped samples at the visitor (3 and 7 in two replies), and it sounded loud on a
+  phone. At -6 dB: peaks about -5.6 dBFS, RMS about -20 dBFS, no clipped samples.
+- Capacity, measured on one process with a fake provider answering at twice real time (8 s
+  replies): 1 / 2 / 4 / 6 / 8 concurrent calls, all ready, 0 gaps; process CPU 45 / 55 / 88 /
+  98 / 112 %; typed p95 on the fake text model 158 ms idle, 288 / 250 / 425 / 645 / 502 ms
+  under load. Default `max_connections` 4 (a call takes one slot, room and session
+  together); 6 is the edge.
 - Split the agent into its own process when any of these holds: typed-turn latency under
-  voice load more than 20 % above idle, any crash in the WebRTC library, or more than two
-  concurrent rooms needed.
+  voice load more than 20 % above idle with the real text model, any crash in the WebRTC
+  library, or more than four concurrent calls needed.
 - LiveKit Cloud was considered as a written comparison only (price, quotas, resources); no
   account was made and nothing was measured on it. The owner chose self-hosting.
 
@@ -119,4 +134,11 @@ and are not directly comparable. All runs used free tiers; nothing was spent.
 - Word evidence for B on a batch STT was worse than the length rule (best 15/24 against
   12/24 on dev clips) and is not claimed; word evidence on a streaming STT is not measured.
 - WebRTC has no half-duplex fallback when the browser lacks echo cancellation (a Beta limit).
+- The live caption needs `SpeechRecognition.start(track)`: desktop Chrome has it; Chrome on
+  Android and Safari do not, so there the visitor sees the level and a placeholder, and the
+  words about a second after they stop.
+- The browser must reach the LiveKit server: a public `wss://` URL for signalling and its
+  media ports (UDP, with TCP as fallback). A first room that never gets ready makes the
+  widget use the voice socket instead; after that the conversation stays on the socket for
+  the page.
 - The human-voice gate is open: no owner recordings in Arabic have been measured.

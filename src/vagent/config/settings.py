@@ -322,11 +322,16 @@ class VoiceSettings(_Group):
     # A ticket (from an authenticated HTTP call) opens one voice WebSocket within this time.
     ticket_ttl_s: int = Field(default=30, ge=5, le=120)
     # Open voice connections this process serves at once (each holds a provider socket and
-    # streams audio both ways); one more is refused with voice_busy.
+    # streams audio both ways); one more is refused with voice_busy. A LiveKit room counts
+    # once, from its creation; a visitor has at most one (a new one replaces its earlier).
     max_connections: int = Field(default=4, ge=1, le=50)
+    # Of those, how many one client address may hold. Visitors behind one shared address
+    # (an office, a carrier's NAT) share it too: a third one there waits for a slot.
+    max_connections_per_ip: int = Field(default=2, ge=1, le=50)
     # Seconds of voice a visitor, and a whole site, may use per UTC day (both lanes; counted
-    # when a connection ends, checked before a ticket is issued, so one session can overrun
-    # by at most its own length). Voice is bounded by minutes, not by the daily turn cap
+    # when a connection ends, checked before a ticket or room is issued with the time of the
+    # sessions still running added, so each running session can overrun by at most its own
+    # length). Voice is bounded by minutes, not by the daily turn cap
     # (D-085): it uses provider time while the visitor only listens.
     visitor_daily_s: int = Field(default=600, ge=60, le=86400)
     site_daily_s: int = Field(default=7200, ge=60, le=864000)

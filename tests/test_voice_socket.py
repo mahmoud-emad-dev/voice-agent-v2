@@ -232,6 +232,22 @@ def test_at_the_cap_a_reconnecting_browser_gets_in_and_a_new_one_waits(
             again.send_text(json.dumps({"type": "stop"}))
 
 
+def test_a_visitor_has_one_voice_connection_a_new_one_replaces_it(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    """Even on a new conversation (a second tab), one visitor holds one connection."""
+    client, _ = app_client
+    visitor = Visitor(client, "demo-electronics")
+    with client.websocket_connect("/api/v1/voice/ws") as first_ws:
+        first_ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor)}))
+        earlier = first(first_ws)["session_id"]
+        with client.websocket_connect("/api/v1/voice/ws") as second:
+            second.send_text(json.dumps({"type": "start", "ticket": ticket(visitor)}))
+            assert first(second)["session_id"] != earlier
+            assert first(first_ws) == {"type": "closed", "reason": "superseded"}
+            second.send_text(json.dumps({"type": "stop"}))
+
+
 def test_a_site_with_a_voice_profile_offers_none_unless_the_deployment_names_it(
     tmp_path: Path,
 ) -> None:

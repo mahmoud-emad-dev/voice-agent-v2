@@ -11,6 +11,7 @@ import os
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import httpx2
 import pytest
@@ -311,16 +312,23 @@ async def test_an_effect_without_an_answer_is_unknown_and_never_retried(
     assert store.requests.count("POST /cart/add-item") == 1
 
 
-async def test_an_applied_add_whose_cart_cannot_be_read_is_never_a_refusal() -> None:
-    # Woo added the line (201), but the reply names a variation this process has not seen
-    # and the product read that resolves it fails: a refusal here would free the offer and
-    # the next click would add the line again.
+@pytest.mark.parametrize(
+    "item",
+    [
+        # a variation this process has not seen, and the product read that resolves it fails
+        {"id": 77, "key": "k", "type": "variation", "quantity": 1, "prices": {}},
+        "not an object",
+        {"id": 78, "key": "k", "quantity": 1, "variation": ["not an object"]},
+    ],
+)
+async def test_an_applied_add_whose_cart_cannot_be_read_is_never_a_refusal(item: Any) -> None:
+    # Woo added the line (201), but its reply cannot be read: a refusal here would free the
+    # offer and the next click would add the line again.
     adds = []
 
     def store(request: httpx2.Request) -> httpx2.Response:
         if request.method == "POST":
             adds.append(request)
-            item = {"id": 77, "key": "k", "type": "variation", "quantity": 1, "prices": {}}
             return httpx2.Response(201, headers={"Cart-Token": "tok"}, json={"items": [item]})
         return httpx2.Response(503)  # GET /products/77
 

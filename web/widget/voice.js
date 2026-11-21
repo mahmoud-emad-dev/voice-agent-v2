@@ -347,14 +347,27 @@ export class VoiceLink {
   // ---- live caption ----------------------------------------------------------------------
 
   /** The browser's own recognizer on the microphone track, where it takes a track. Without
-   * that (Safari, older Chrome) it would open a second capture of the microphone, which
-   * phones refuse or which stops ours: then there is no caption, only the level. */
-  startCaptions() {
+   * that (Safari, Chrome on Android, older Chrome) it would open a second capture of the
+   * microphone, which phones refuse or which stops ours: then there is no caption, only the
+   * level. */
+  async startCaptions() {
     const Recognizer = globalThis.SpeechRecognition;
     const track = this.stream?.getAudioTracks()[0];
     if (!Recognizer || !("processLocally" in Recognizer.prototype) || !track) return;
+    // Chrome on Android has no start(track) (2026-12): it would ignore the track and capture
+    // the microphone itself, a second capture beside ours. No caption there.
+    if (/Android/i.test(navigator.userAgent)) return;
     const rec = new Recognizer();
+    this.captions = rec; // claimed before the await: one recognizer per connection
     rec.lang = this.on.captionLanguage?.() || "ar-SA";
+    // On the device when the browser has the language installed there; else its service.
+    try {
+      const where = await Recognizer.available?.({ langs: [rec.lang], processLocally: true });
+      rec.processLocally = where === "available";
+    } catch {
+      rec.processLocally = false;
+    }
+    if (this.captions !== rec || !this.active) return;
     rec.continuous = true;
     rec.interimResults = true;
     let failures = 0;
@@ -379,7 +392,6 @@ export class VoiceLink {
         this.captions = null;
       }
     };
-    this.captions = rec;
     this.captionFrom = this.captionCount = 0;
     try {
       rec.start(track);

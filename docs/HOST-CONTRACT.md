@@ -106,14 +106,22 @@ When the site has a voice profile and the deployment has voice on, bootstrap ans
 - HTTPS (browsers give the microphone only to secure pages), and the microphone not
   blocked by the page's `Permissions-Policy`; inside an iframe, `allow="microphone"`.
 - If the page has a Content Security Policy: `connect-src` must allow the agent's
-  `wss://` origin (the voice socket), and `script-src` the agent's origin (the widget and
-  its audio worklet, `voice-worklet.js`, are modules served from there).
+  `wss://` origin (the voice socket) and, on a deployment that serves voice over WebRTC,
+  the LiveKit server's `wss://` URL; `script-src` the agent's origin (the widget, its audio
+  worklet `voice-worklet.js` and the WebRTC client are modules served from there).
 
-The widget asks for a one-use ticket (`POST /api/v1/voice/tickets`) and opens
-`wss://<agent>/api/v1/voice/ws` with it; the visitor token never goes in a URL. The
-microphone runs with the browser's echo cancellation, noise suppression and gain control;
-where echo cancellation is not available it is muted while the agent speaks (the agent
-can then not be interrupted by voice). Spoken turns are saved to the same conversation as
+Bootstrap also says how voice travels (`voice_transport`). Over the socket, the widget
+asks for a one-use ticket (`POST /api/v1/voice/tickets`) and opens
+`wss://<agent>/api/v1/voice/ws` with it; the visitor token never goes in a URL. Over WebRTC
+(`livekit`), it asks for a room (`POST /api/v1/voice/livekit`) and joins it with a token
+for that room only; if the first room never gets ready (the LiveKit server cannot be
+reached from the visitor's network), it uses the socket instead. The microphone runs with
+the browser's echo cancellation, noise suppression and gain control; on the socket, where
+echo cancellation is not available, it is muted while the agent speaks (the agent can then
+not be interrupted by voice); over WebRTC there is no such fallback. While the visitor
+speaks the microphone button shows the level and their words appear as they speak where
+the browser can recognise speech from the microphone track (desktop Chrome); the agent's own
+transcript replaces them once the turn ends. Spoken turns are saved to the same conversation as
 typed ones. While voice is on, typing waits (stop voice to type); when voice ends (the
 visitor, its time limit, or an error) the text box works as before. Page commands from a
 spoken turn are the same as from a typed one, with one exception: `go_to_page` waits

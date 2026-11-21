@@ -24,6 +24,7 @@ import json
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
+import numpy as np
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidStatus
 
@@ -191,6 +192,14 @@ class GeminiLiveConnection:
             raise _closed(error) from error
 
 
+def _quieter(pcm: bytes) -> bytes:
+    """The reply at half its amplitude (-6 dB). Gemini Live sends speech normalized to about
+    -0.7 dBFS peak, -14 dBFS RMS (measured on gemini-4-live, 2026-11-21): loud next to other
+    audio on a phone, and WebRTC's Opus overshoots it into clipped samples at the visitor.
+    -6 dB leaves headroom and a usual speech level (about -20 dBFS RMS)."""
+    return (np.frombuffer(pcm, dtype="<i2") >> 1).astype("<i2").tobytes()
+
+
 def parse(message: dict[str, Any]) -> list[RealtimeEvent]:
     """The application events in one server message, in the order they apply."""
     events: list[RealtimeEvent] = []
@@ -200,7 +209,7 @@ def parse(message: dict[str, Any]) -> list[RealtimeEvent]:
     for part in (content.get("modelTurn") or {}).get("parts") or []:
         data = (part.get("inlineData") or {}).get("data")
         if data:
-            events.append(AudioOut(base64.b64decode(data)))
+            events.append(AudioOut(_quieter(base64.b64decode(data))))
     if text := (content.get("inputTranscription") or {}).get("text"):
         events.append(InputText(text))
     if text := (content.get("outputTranscription") or {}).get("text"):

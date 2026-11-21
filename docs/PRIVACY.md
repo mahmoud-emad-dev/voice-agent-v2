@@ -14,7 +14,7 @@ stated time, and to be able to delete it.
 | conversation (session row: summary, page state, demo cart, offers) | `sessions` | visitor | idle expiry (`sessions.idle_ttl_s`, 30 min), moved by each turn | `vagent-prune`; delete-my-data; with its visitor |
 | messages not yet folded into the summary | `messages` | session | with their session | with their session |
 | preferences (key, short value, kind, confidence, source session) | `preferences` | visitor | stated: `memory.retention_days` (30) after last stated; inferred: `memory.inferred_days` (7), and only if `memory.store_inferred` | `vagent-prune`; `forget_preference`; delete-my-data; with its visitor |
-| voice time (seconds per UTC day, no content) | `voice_usage` | visitor | with its visitor (the daily limits read only today's rows) | delete-my-data; with its visitor |
+| voice time (seconds per UTC day, no content) | `voice_usage` | site (linked to its visitor while the visitor exists) | `observability.retention_days` (30); the daily limits read only today's rows | `vagent-prune`; delete-my-data and visitor expiry remove the link to the visitor, not the seconds, which keep counting for the site's daily limit |
 | turn records (ids, timings, tool names and validated arguments, token counts) | turn ledger file | deployment | `observability.retention_days` (30) | `vagent-prune` |
 | visitor text in traces (message, reply, tool arguments) | tracing backend | deployment | only with `observability.trace_visitor_content`, for the stated retention; the widget tells the visitor before the first message | the backend's own retention |
 | database dumps | `/var/backups/vagent-db` on the server | operator | 7 daily dumps; the dumps before the last 5 releases, at most 14 days | rotation by `vagent-db-backup` |
@@ -28,13 +28,19 @@ provider. Cascade lane: the configured speech-to-text and text-to-speech provide
 text model as for typed turns. With word evidence on the native lane, the configured
 speech-to-text provider also hears the speech held while the agent talks (only that). The Groq speech adapters are used for evaluation with test
 clips only and are not configured for visitors' audio. Over WebRTC, the audio also passes
-through the deployment's own LiveKit server, which relays it and keeps nothing.
+through the deployment's own LiveKit server, which relays it and keeps nothing. The live
+caption (the visitor's words shown while they speak) is the browser's own speech
+recognition: the widget uses it on the device when the browser has it installed there, and
+otherwise the browser sends that audio to its maker's speech service (Chrome: Google) under
+the browser's terms; the widget receives only the words, shows them, and never sends or
+keeps them.
 
 ## Delete my data
 
 `DELETE /api/v1/widget/visitor` with the visitor's token (the widget's "Delete my data",
 confirmed by a second click) deletes the visitor row; the foreign keys delete what it owns
-in the same statement: its sessions, their messages, its preferences, its voice time. The browser forgets
+in the same statement: its sessions, their messages, its preferences. Its voice time stays as
+seconds per day without the visitor's id, so the site's daily limit still counts it. The browser forgets
 the token and the conversation; the next page load starts a new visitor. A second delete
 answers the same (nothing left to delete).
 

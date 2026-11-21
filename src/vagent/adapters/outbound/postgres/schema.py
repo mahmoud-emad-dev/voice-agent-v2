@@ -205,20 +205,27 @@ preferences = Table(
     Index(None, "expires_at"),
 )
 
-# Seconds of voice per visitor, site and UTC day (migration 0006): the daily voice limits.
+# Seconds of voice per visitor, site and UTC day (migrations 0006, 0007): the daily voice
+# limits. A deleted visitor's rows stay, unlinked (visitor_id NULL), so their seconds keep
+# counting for the site: deleting a visitor must not reset the site's cap.
 voice_usage = Table(
     "voice_usage",
     metadata,
-    Column("tenant_id", Text, primary_key=True),
-    Column("site_id", Text, primary_key=True),
-    Column("day", Date, primary_key=True),
-    Column("visitor_id", Uuid, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("site_id", Text, nullable=False),
+    Column("day", Date, nullable=False),
+    Column("visitor_id", Uuid),
     Column("seconds", Integer, nullable=False),
     CheckConstraint("seconds >= 0", name="seconds_positive"),
+    # NULLs are distinct: any number of unlinked rows per day; one row per linked visitor.
+    UniqueConstraint("tenant_id", "site_id", "day", "visitor_id"),
     ForeignKeyConstraint(
         ["tenant_id", "site_id", "visitor_id"],
         ["visitors.tenant_id", "visitors.site_id", "visitors.id"],
-        ondelete="CASCADE",
+        ondelete="SET NULL (visitor_id)",
+    ),
+    ForeignKeyConstraint(
+        ["tenant_id", "site_id"], ["sites.tenant_id", "sites.id"], ondelete="RESTRICT"
     ),
 )
 

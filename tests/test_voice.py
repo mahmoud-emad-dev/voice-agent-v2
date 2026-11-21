@@ -347,10 +347,11 @@ async def test_audio_goes_to_the_provider_and_a_paused_mic_ends_the_stream() -> 
 
 
 def test_provider_messages_become_application_events() -> None:
-    audio = "AAEAAQ=="  # base64 of 4 bytes
+    audio = "AAEA/w=="  # base64 of two samples: 256 and -256
+    # at half amplitude (Gemini's speech is normalized near full scale)
     assert parse(
         {"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": audio}}]}}}
-    ) == [AudioOut(b"\x00\x01\x00\x01")]
+    ) == [AudioOut(b"\x80\x00\x80\xff")]
     assert parse({"serverContent": {"interrupted": True}}) == [Interrupted()]
     assert parse({"serverContent": {"inputTranscription": {"text": "hi"}}}) == [InputText("hi")]
     assert parse({"serverContent": {"outputTranscription": {"text": "yo"}}}) == [OutputText("yo")]

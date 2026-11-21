@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from vagent.adapters.outbound.postgres.schema import voice_usage
+from vagent.adapters.outbound.postgres.schema import visitors, voice_usage
 from vagent.adapters.outbound.postgres.scope import scoped
 from vagent.domain.sessions import Scope
 
@@ -21,17 +21,29 @@ class PostgresVoiceUsage:
     async def add(self, scope: Scope, seconds: int) -> None:
         if scope.visitor_id is None or seconds <= 0:
             return
+        # The visitor may have been deleted during the call: its time still counts for the
+        # site, on an unlinked row (visitor_id NULL), as the visitor's earlier rows now are.
+        visitor = (
+            select(visitors.c.id)
+            .where(
+                visitors.c.tenant_id == scope.tenant_id,
+                visitors.c.site_id == scope.site_id,
+                visitors.c.id == uuid.UUID(scope.visitor_id),
+            )
+            .scalar_subquery()
+        )
         statement = insert(voice_usage).values(
             tenant_id=scope.tenant_id,
             site_id=scope.site_id,
             day=_TODAY,
-            visitor_id=uuid.UUID(scope.visitor_id),
+            visitor_id=visitor,
             seconds=seconds,
         )
         # One statement: two connections ending together both count.
+        usage = voice_usage.c
         upsert = statement.on_conflict_do_update(
-            index_elements=list(voice_usage.primary_key.columns),
-            set_={"seconds": voice_usage.c.seconds + statement.excluded.seconds},
+            index_elements=[usage.tenant_id, usage.site_id, usage.day, usage.visitor_id],
+            set_={"seconds": usage.seconds + statement.excluded.seconds},
         )
         async with scoped(self._engine, scope) as db:
             await db.execute(upsert)

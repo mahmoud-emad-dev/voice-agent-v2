@@ -6,7 +6,9 @@
   they can never come back as that visitor (a returning browser becomes a new one); what
   they still own goes with them;
 - catalog sync runs, and webhook deliveries already processed or given up, older than the
-  log retention (a delivery still waiting is never deleted).
+  log retention (a delivery still waiting is never deleted);
+- voice usage days older than the log retention (only today's count limits voice; a
+  deleted visitor's days stay until then, unlinked, so its seconds still count for the site).
 
 The prune runs as the service role, so row-level security applies: an unscoped DELETE
 would see no rows and delete nothing. It goes site by site, each in its own scoped
@@ -25,6 +27,7 @@ from vagent.adapters.outbound.postgres.schema import (
     sites,
     sync_runs,
     visitors,
+    voice_usage,
     webhook_inbox,
 )
 from vagent.adapters.outbound.postgres.scope import scoped
@@ -38,6 +41,7 @@ class StatePruned:
     preferences: int = 0
     visitors: int = 0
     sync_records: int = 0  # sync runs and finished webhook deliveries
+    voice_days: int = 0  # voice usage rows (a visitor's or an unlinked day)
     by_site: dict[str, int] = field(default_factory=dict)  # rows removed per site
 
 
@@ -61,6 +65,7 @@ async def prune_state(engine: AsyncEngine, *, visitor_days: int, log_days: int =
                     (webhook_inbox.c.received_at < old)
                     & webhook_inbox.c.status.in_(("done", "failed")),
                 ),
+                (voice_usage, voice_usage.c.day < func.date(old)),
             ):
                 # The scope's own predicates too: the policy is the second line, not the first.
                 done = await db.execute(
@@ -73,5 +78,6 @@ async def prune_state(engine: AsyncEngine, *, visitor_days: int, log_days: int =
         result.preferences += removed[1]
         result.visitors += removed[2]
         result.sync_records += removed[3] + removed[4]
+        result.voice_days += removed[5]
         result.by_site[site_id] = sum(removed)
     return result

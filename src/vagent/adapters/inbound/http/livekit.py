@@ -30,6 +30,7 @@ import secrets
 import time
 from collections import deque
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
 
 import structlog
@@ -38,10 +39,19 @@ from livekit import rtc
 from pydantic import BaseModel, ValidationError
 
 from vagent.adapters.inbound.http.visitor import VisitorScope
-from vagent.adapters.inbound.http.voice import Ticket, TicketBody, admit, serve
+from vagent.adapters.inbound.http.voice import (
+    Ticket,
+    TicketBody,
+    admit,
+    no_slot_for,
+    same_visitor,
+    serve,
+    voice_ip,
+)
 from vagent.application.voice import VoiceClient
 from vagent.config.settings import LiveKitSettings
 from vagent.domain.page import PageState
+from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site
 
 logger = structlog.stdlib.get_logger("vagent.voice")
@@ -59,6 +69,15 @@ _GAP_S = 0.01  # a send this late after the queued audio ran out is a gap the vi
 _PAUSE_S = 1.0  # audio missing longer than this inside a turn is a pause (a tool), not a gap
 _MAX_DATA_PER_S = 50  # visitor data packets per second; WebRTC paces audio, not data
 _MAX_PACKET = 16 * 1024  # bytes; control messages are far smaller
+
+
+@dataclass(frozen=True)
+class Room:
+    """A room this process hosts, waiting for its visitor or live: it holds one slot."""
+
+    scope: Scope  # the visitor it was made for
+    ip: str  # the address that asked for it
+    task: asyncio.Task[None]
 
 
 class RoomAnswer(BaseModel):
@@ -109,17 +128,26 @@ async def livekit_room(body: TicketBody, scope: VisitorScope, request: Request) 
     site: Site = state.sites[scope.site_id]
     if site.allowed_origins and request.headers.get("origin") not in site.allowed_origins:
         raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "origin_not_allowed"})
-    rooms: dict[str, asyncio.Task[None]] = state.livekit_rooms
+    rooms: dict[str, Room] = state.livekit_rooms
     # Rooms still waiting for their visitor hold a slot too, so a burst cannot pass the cap.
-    if len(state.voice_sessions) + len(rooms) >= state.settings.voice.max_connections:
+    ip = voice_ip(request)
+    if no_slot_for(state, scope, ip):
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "voice_busy"})
+    # One voice connection per visitor: a new room replaces the visitor's earlier one,
+    # waiting or live, so one token never holds more than one slot. Replacing, not refusing,
+    # keeps a reconnect after a drop immediate: LiveKit can take many seconds to notice that
+    # the old visitor is gone. The old room's session still counts its time as it ends.
+    for name, earlier in list(rooms.items()):
+        if same_visitor(earlier.scope, scope):
+            del rooms[name]
+            earlier.task.cancel()
     room = settings.room_prefix + secrets.token_urlsafe(16)
     visitor = "v-" + secrets.token_urlsafe(9)
     key, secret = _keys(settings)
     task = asyncio.create_task(
-        host_room(room, visitor, Ticket(scope, body.session_id, time.monotonic()), state)
+        host_room(room, visitor, Ticket(scope, body.session_id, time.monotonic(), ip), state)
     )
-    rooms[room] = task
+    rooms[room] = Room(scope, ip, task)
     task.add_done_callback(lambda _: rooms.pop(room, None))
     token = access_token(key, secret, identity=visitor, room=room, ttl_s=settings.token_ttl_s)
     assert settings.browser_url  # ready
@@ -155,7 +183,7 @@ async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> 
         except ValidationError:
             page = None
         cart = start.get("shop_cart") if isinstance(start.get("shop_cart"), str) else None
-        refused = await serve(client, client.inbound(), found, page, cart, state)
+        refused = await serve(client, client.inbound(), found, page, cart, state, in_room=True)
     except TimeoutError:
         # Which step never came, for whoever reads the log: the visitor never joined; joined
         # but its data never reached the agent (start is resent, so this means the media

@@ -34,6 +34,7 @@ async def _prune_database(settings: Settings) -> None:
         preferences=result.preferences,
         visitors=result.visitors,
         sync_records=result.sync_records,
+        voice_days=result.voice_days,
     )
 
 

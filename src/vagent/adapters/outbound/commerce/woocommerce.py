@@ -375,7 +375,8 @@ class WooCommerce:
                         unit_price=_money(prices.get("price"), prices.get("currency_minor_unit")),
                     )
                 )
-            except (KeyError, TypeError, ValueError) as error:
+            except (AttributeError, KeyError, TypeError, ValueError) as error:
+                # AttributeError: an item, a variation or prices that is not an object.
                 raise CommerceError("malformed", "cart item") from error
         totals = data.get("totals") or {}
         return ProviderCart(
