@@ -135,6 +135,19 @@ class CatalogService:
     def find(self, product_id: str) -> Product | None:
         return self._by_id.get(product_id.strip().upper())
 
+    def named_in(self, text: str) -> list[Product]:
+        """The products whose full name (of at least two words, in either language) the text
+        contains: a visitor who names a product exactly means that product."""
+        words = f" {normalize(text)} "
+        return [
+            p
+            for p in self._catalog.products
+            if any(
+                len(name.split()) >= 2 and f" {name} " in words
+                for name in {normalize(p.name.en), normalize(p.name.ar)}
+            )
+        ]
+
     def category_slug(self, name: str) -> str | None:
         """The category a name stands for: its slug, its name in either language, an alias, or
         the singular of an English name ("laptop" for Laptops)."""

@@ -82,7 +82,11 @@ class SearchProductsArgs(_Args):
     brand: str | None = Field(
         default=None,
         max_length=40,
-        description="One brand name; a product line names its brand (Galaxy: Samsung).",
+        description=(
+            "One brand name, the maker of the products wanted; a product line names its brand "
+            "(Galaxy: Samsung). Accessories for a device are often made by others: for them "
+            "name the device in the query, not its brand here."
+        ),
     )
     color: str | None = Field(default=None, max_length=30, description="One color, in English.")
     min_price: float | None = Field(
@@ -214,6 +218,10 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         request.query, filters, within=[p.id for p in valid.products], limit=request.limit
     )
     products = [catalog.get(h.id) for h in result.hits]  # the catalog's price and stock
+    # A product named in full comes first even when a guessed category or brand left it out
+    # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
+    named = catalog.named_in(request.query)
+    products = list({p.id: p for p in [*named, *products]}.values())[: request.limit]
     products, _, verified = await _live(ctx, products, len(products), q)
     applied: dict[str, str | float | bool] = {"query": request.query}
     for key, value in (
@@ -230,7 +238,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied[key] = value
     applied["sort"] = "relevance"
     note = None
-    if result.trace.abstained:
+    if result.trace.abstained and not named:
         reason = result.trace.abstain_reason
         note = f"{reason}: say so; do not suggest products that were not returned"
     found = ProductsFound(

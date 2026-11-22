@@ -289,3 +289,15 @@ def test_a_dense_only_profile_does_not_hide_a_provider_failure() -> None:
     embedder.down = True
     with pytest.raises(ModelError):
         asyncio.run(retriever.retrieve("earbuds"))
+
+
+def test_a_product_named_in_full_is_found_even_outside_a_guessed_category() -> None:
+    # The model guessed "headphones"; the shop files these under earbuds.
+    catalog = fresh_catalog()
+    named = "Amazon Basics Sports In-Ear Headphones with Microphone"
+    result, _ = run_search(
+        context(catalog, lexical(catalog)), query=f"add the {named}", category="headphones"
+    )
+
+    assert result["products"][0]["id"] == "NB-EB-012"
+    assert "note" not in result
