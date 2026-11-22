@@ -39,10 +39,37 @@ def test_a_search_is_shown_with_its_filters_and_order() -> None:
     d = dispatcher()
     found = ProductsFound(search=SEARCH, product_ids=["NB-PH-003", "NB-PH-002"], total=3)
 
-    assert d.on_events([found]) == [
-        ShowProducts(search=SEARCH, product_ids=["NB-PH-003", "NB-PH-002"], total=3)
-    ]
+    (shown,) = d.on_events([found])
+    assert isinstance(shown, ShowProducts)
+    assert (shown.search, shown.product_ids, shown.total) == (SEARCH, ["NB-PH-003", "NB-PH-002"], 3)
     assert d.on_events([ProductsFound(search=SEARCH, product_ids=[], total=0)]) == []
+
+
+def test_a_search_brings_its_first_three_products_as_chat_cards() -> None:
+    ids = ["NB-PH-003", "NB-PH-001", "NB-PH-002", "NB-PH-009"]
+    english = PHONES.model_copy(update={"lang": "en"})
+    found = ProductsFound(search=SEARCH, product_ids=ids, total=4)
+
+    (shown,) = dispatcher(english).on_events([found])
+
+    assert isinstance(shown, ShowProducts)
+    assert [c.product_id for c in shown.cards] == ids[:3]  # result order, at most three
+    on_sale, full_price, _ = shown.cards
+    assert (on_sale.price, on_sale.regular_price, on_sale.currency) == (2248, 2499, "SAR")
+    assert full_price.regular_price is None  # an old price only when really on sale
+    assert full_price.name == "Samsung Galaxy S23 Ultra"
+
+
+def test_cards_and_previews_are_named_in_the_visitors_language() -> None:
+    found = ProductsFound(search=SEARCH, product_ids=["NB-SW-001"], total=1)
+    arabic = PageState(view="listing", route="/", lang="ar")
+
+    (shown,) = dispatcher(arabic).on_events([found])
+    (preview,) = dispatcher(arabic).on_events([ProductViewed(product_id="NB-SW-002")])
+
+    assert isinstance(shown, ShowProducts) and isinstance(preview, ShowProductPreview)
+    assert shown.cards[0].name == "ساعة Samsung Galaxy Watch (46 مم)"
+    assert (preview.name, preview.regular_price) == ("ساعة Apple Watch Series 7", 1599)
 
 
 def test_a_product_lookup_highlights_it_if_visible_else_previews_it() -> None:

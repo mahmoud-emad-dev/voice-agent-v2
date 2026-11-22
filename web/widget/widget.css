@@ -218,6 +218,16 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
 .card button:disabled { opacity: 0.6; cursor: default; }
 .card .note:empty { display: none; }
 .card .note { color: var(--va-text); font-weight: 600; }
+.card .price s { color: var(--va-muted); font-weight: 400; font-size: 12px; }
+/* A search's first products: a row that scrolls inside the chat, never the page. */
+.strip { display: flex; gap: 8px; flex-shrink: 0; min-width: 0; overflow-x: auto; padding-block-end: 4px;
+  scroll-snap-type: x proximity; scrollbar-width: thin; }
+.card.mini { flex: 0 0 136px; flex-direction: column; gap: 6px; padding: 8px; scroll-snap-align: start; }
+.card.mini img { width: 100%; height: 76px; }
+.card.mini div { flex: 1; font-size: 12px; }
+.card.mini strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card.mini small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card.mini button { margin-block-start: auto; }
 
 /* ---- composer ---------------------------------------------------------------------------- */
 form { display: flex; gap: 8px; padding: 10px 12px 12px; border-block-start: 1px solid var(--va-line); align-items: flex-end; }

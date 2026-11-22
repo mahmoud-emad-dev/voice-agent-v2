@@ -59,6 +59,8 @@ export class Effects {
 
   async showProducts(command) {
     this.clear(); // the list is about to change: old rings would point at nothing
+    // The first products also go to the chat as cards, whether or not the host can list them.
+    if (command.cards?.length) this.showCard({ kind: "strip", cards: command.cards });
     // The ids let a host show exactly the agent's products when its own filters cannot.
     const result = await this.host.showSearch(command.search, { product_ids: command.product_ids, total: command.total });
     if (!result?.ok) return { status: "failed", detail: result?.error || "host refused" };

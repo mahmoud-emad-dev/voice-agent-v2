@@ -569,13 +569,42 @@ class AgentWidget extends HTMLElement {
     return item;
   }
 
+  /** A card in the chat: a product preview, a cart offer, or the strip of a search's first
+   * products (scrolls sideways inside the chat; Open is the only action on its cards). */
   addCard(card) {
-    const item = document.createElement("li");
+    if (card.kind === "strip") {
+      const strip = document.createElement("li");
+      strip.className = "strip";
+      for (const each of card.cards) {
+        const [mini, body] = this.cardBase("div", each, each.price);
+        mini.classList.add("mini");
+        this.fillProduct(mini, body, each);
+        strip.append(mini);
+      }
+      this.ui.log.append(strip);
+      this.scrollLog();
+      return;
+    }
+    const amount = card.kind === "offer" ? card.unit_price * card.quantity : card.price;
+    const [item, body] = this.cardBase("li", card, amount);
+    if (card.kind === "offer") {
+      this.fillOffer(item, body, card);
+      return;
+    }
+    this.fillProduct(item, body, card);
+    this.ui.log.append(item);
+    this.scrollLog();
+  }
+
+  /** A card's picture, name and price (with the old price struck when it is on sale). */
+  cardBase(tag, card, amount) {
+    const item = document.createElement(tag);
     item.className = "card";
     item.dir = "auto";
+    item.dataset.productId = card.product_id;
     if (card.image) {
       const img = document.createElement("img");
-      img.alt = "";
+      img.alt = card.name;
       img.addEventListener("error", () => img.remove()); // no photo is better than a broken one
       img.src = new URL(card.image, document.baseURI).href;
       item.append(img);
@@ -585,14 +614,18 @@ class AgentWidget extends HTMLElement {
     name.textContent = card.name;
     const price = document.createElement("span");
     price.className = "price";
-    const amount = card.kind === "offer" ? card.unit_price * card.quantity : card.price;
     price.textContent = `${amount.toLocaleString("en")} ${card.currency}`;
-    body.append(name, price);
-    item.dataset.productId = card.product_id;
-    if (card.kind === "offer") {
-      this.fillOffer(item, body, card);
-      return;
+    if (card.regular_price) {
+      const was = document.createElement("s");
+      was.textContent = `${card.regular_price.toLocaleString("en")} ${card.currency}`;
+      price.append(" ", was);
     }
+    body.append(name, price);
+    return [item, body];
+  }
+
+  /** A product card's key facts, stock and Open (a visitor click opens its page). */
+  fillProduct(item, body, card) {
     if (card.key) {
       const key = document.createElement("small");
       key.textContent = card.key;
@@ -610,9 +643,6 @@ class AgentWidget extends HTMLElement {
     open.addEventListener("click", () => this.host?.openProduct(card.product_id)); // a visitor click
     body.append(open);
     item.append(body);
-    item.dataset.productId = card.product_id;
-    this.ui.log.append(item);
-    this.scrollLog();
   }
 
   /** An exact cart offer: nothing is added until the visitor clicks Add (an explicit event). */

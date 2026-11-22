@@ -197,6 +197,22 @@ def test_a_product_not_on_screen_gets_a_preview_card_that_opens_it(tmp_path: Pat
         page.wait_for_selector('#main .pp[data-sku="NB-LP-002"]')
 
 
+def test_a_search_shows_its_first_products_as_cards_in_the_chat(tmp_path: Path) -> None:
+    script: list[Step] = [search(category="smartwatches", sort="price_asc"), "Two watches."]
+    with shop([script], tmp_path) as (page, _):
+        ask(page, "smartwatches?")
+        strip = page.locator("agent-widget .strip .card.mini")
+        ids = strip.evaluate_all("cs => cs.map(c => c.dataset.productId)")
+        assert ids == grid(page) == ["NB-SW-001", "NB-SW-002"]
+        first = strip.first
+        assert "Samsung Galaxy Watch (46 mm)" in first.inner_text()
+        assert first.locator(".price s").inner_text() == "899 SAR"  # on sale: old price struck
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        shot(page, "5-search-cards")
+        strip.nth(1).locator("button").click()
+        page.wait_for_selector('#main .pp[data-sku="NB-SW-002"]')
+
+
 def test_a_conversation_turn_without_tools_leaves_the_page_alone(tmp_path: Path) -> None:
     with shop([["Hello! How can I help?"]], tmp_path) as (page, _):
         before = grid(page)

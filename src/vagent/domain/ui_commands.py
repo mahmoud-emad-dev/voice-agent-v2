@@ -17,17 +17,35 @@ class _Command(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+MAX_CARDS = 3
+
+
+class ProductCard(_Command):
+    """A product's facts for a card in the chat, from the catalog (no second lookup)."""
+
+    product_id: str
+    name: str  # in the visitor's language
+    price: float
+    regular_price: float | None = None  # only when the product is really on sale
+    currency: str
+    image: str | None  # relative to the storefront's base URL
+    key: str | None
+    in_stock: bool
+
+
 class ShowProducts(_Command):
     """Show this search on the listing: filters, order and the products found.
 
     One command rather than separate filter/sort/show steps, so the page never sits in a
-    half-applied state between them.
+    half-applied state between them. `cards`: the first products found, for the widget's
+    chat; the host page ignores them.
     """
 
     type: Literal["show_products"] = "show_products"
     search: SearchFilters
     product_ids: list[str]
     total: int
+    cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_CARDS)
 
 
 class HighlightProducts(_Command):
@@ -38,20 +56,10 @@ class HighlightProducts(_Command):
     reason: Literal["recommended", "referenced"]
 
 
-class ShowProductPreview(_Command):
-    """A small card for a product that is not on screen, without leaving the page.
-
-    Its facts come from the catalog, so the widget needs no second lookup.
-    """
+class ShowProductPreview(ProductCard):
+    """A small card for a product that is not on screen, without leaving the page."""
 
     type: Literal["show_product_preview"] = "show_product_preview"
-    product_id: str
-    name: str
-    price: float
-    currency: str
-    image: str | None  # relative to the storefront's base URL
-    key: str | None
-    in_stock: bool
 
 
 class OpenCart(_Command):
