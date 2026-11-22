@@ -41,16 +41,19 @@ from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.catalog import (
     Brand,
+    BrandWords,
     Catalog,
     Category,
+    CategoryWords,
     Color,
     Localized,
     Product,
     Provenance,
     StockStatus,
     Variant,
+    Vocabulary,
 )
-from vagent.domain.commerce import CommerceError, SyncedProduct
+from vagent.domain.commerce import CommerceError, SyncedCategory, SyncedProduct
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site
 
@@ -249,8 +252,12 @@ def option_slug(name: str) -> str:
     return "-".join(re.findall(r"[a-z0-9]+", english.lower())) or english
 
 
-def build_catalog(snapshot: CatalogSnapshot, site: Site) -> Catalog:
-    """The local read model as the catalog the tools, filters and retrieval already use."""
+def build_catalog(
+    snapshot: CatalogSnapshot, site: Site, words: Vocabulary | None = None
+) -> Catalog:
+    """The local read model as the catalog the tools, filters and retrieval already use,
+    with the site's vocabulary (Arabic names, aliases, what it does not sell) laid over it."""
+    words = words or Vocabulary()
     colors: dict[str, Color] = {}
     products = []
     for rank, record in enumerate(sorted(snapshot.products, key=lambda p: p.name)):
@@ -269,15 +276,28 @@ def build_catalog(snapshot: CatalogSnapshot, site: Site) -> Catalog:
             "currency": site.currency,
             "prices_include_vat": False,
             "notice": "synchronized copy; prices and stock are checked with the shop",
-            "categories": [
-                Category(slug=c.slug, parent=c.parent, name=bilingual(c.name))
-                for c in snapshot.categories
+            "categories": [_category(c, words.categories.get(c.slug)) for c in snapshot.categories],
+            "brands": [
+                Brand(slug=b, name=b.replace("-", " ").title(), **_words(words.brands.get(b)))
+                for b in brands
             ],
-            "brands": [Brand(slug=b, name=b.replace("-", " ").title()) for b in brands],
+            "other_brands": words.other_brands,
+            "other_categories": words.other_categories,
             "colors": list(colors.values()),
             "products": products,
         }
     )
+
+
+def _category(c: SyncedCategory, words: CategoryWords | None) -> Category:
+    name = bilingual(c.name)
+    if words and words.ar and name.ar == name.en:  # the shop named it in English only
+        name = Localized(en=name.en, ar=words.ar)
+    return Category(slug=c.slug, parent=c.parent, name=name, aliases=words.aliases if words else [])
+
+
+def _words(words: BrandWords | None) -> dict[str, list[str]]:
+    return words.model_dump() if words else {}
 
 
 def _product(p: SyncedProduct, rank: int) -> Product:
@@ -369,8 +389,10 @@ class SiteCatalogs:
         catalogs: MutableMapping[str, CatalogService],
         retrieval: MutableMapping[str, SiteRetrieval],
         build: BuildRetrieval,
+        vocabularies: Mapping[str, Vocabulary] | None = None,
     ) -> None:
         self._store = store
+        self._words = vocabularies or {}
         self._sites = {sid: s for sid, s in sites.items() if s.commerce is not None}
         self._catalogs = catalogs
         self._retrieval = retrieval
@@ -391,7 +413,7 @@ class SiteCatalogs:
             return False
         started = time.perf_counter()
         snapshot = await self._store.snapshot(scope)
-        catalog = CatalogService(build_catalog(snapshot, site))
+        catalog = CatalogService(build_catalog(snapshot, site, self._words.get(site_id)))
         retrieval = await self._build(site_id, catalog)
         self._catalogs[site_id] = catalog
         if retrieval is None:

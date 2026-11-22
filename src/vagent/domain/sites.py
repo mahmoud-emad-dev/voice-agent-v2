@@ -134,6 +134,10 @@ class Site(BaseModel):
     # A real commerce backend: its catalog is synchronized into the database, its live terms
     # and cart are the authority. Exclusive with a catalog fixture.
     commerce: CommerceConfig | None = None
+    # A commerce site's own data beside its synchronized catalog (fixtures/<name>): its
+    # policy pages as a policy book (policies.json) and the words shoppers use for its brands
+    # and categories, and what it does not sell (vocabulary.json).
+    data: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$")
     # The core prompt for this site when it is not the deployment's (prompts/<name>.md): a
     # website that is not a shop, such as a help centre.
     prompt: str | None = Field(default=None, pattern=r"^[a-z0-9_]+$")

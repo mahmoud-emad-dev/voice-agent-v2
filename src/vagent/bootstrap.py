@@ -58,7 +58,7 @@ from vagent.config import (
     RetrievalSettings,
     Settings,
 )
-from vagent.domain.catalog import Catalog, PolicyBook
+from vagent.domain.catalog import Catalog, PolicyBook, Vocabulary
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
 from vagent.observability.measurement import TurnRecord, append_record
@@ -135,13 +135,29 @@ def load_catalogs(sites: dict[str, Site]) -> dict[str, CatalogService]:
 
 
 def load_policies(sites: dict[str, Site]) -> dict[str, PolicyBook]:
-    """Each site's policy book, for sites whose catalog fixture has one."""
+    """Each site's policy book: its data folder's, else its catalog fixture's, if any."""
     books = {}
     for site_id, site in sites.items():
-        path = FIXTURE_DIR / str(site.catalog) / "policies.json"
-        if site.catalog and path.exists():
+        source = site.data or site.catalog
+        path = FIXTURE_DIR / str(source) / "policies.json"
+        if source and path.exists():
             books[site_id] = PolicyBook.model_validate_json(path.read_text(encoding="utf-8"))
     return books
+
+
+def load_vocabularies(sites: dict[str, Site]) -> dict[str, Vocabulary]:
+    """The vocabulary in each commerce site's data folder (vocabulary.json, if any). A site
+    naming a data folder that is not there stops startup."""
+    words = {}
+    for site_id, site in sites.items():
+        if not site.data:
+            continue
+        folder = FIXTURE_DIR / site.data
+        if not folder.is_dir():
+            raise ValueError(f"site {site_id}: no data folder {site.data}")
+        if (path := folder / "vocabulary.json").exists():
+            words[site_id] = Vocabulary.model_validate_json(path.read_text(encoding="utf-8"))
+    return words
 
 
 def load_docs(sites: Mapping[str, Site], settings: Settings) -> dict[str, DocsService]:

@@ -674,9 +674,9 @@ async def open_page(args: OpenPageArgs, ctx: ToolContext) -> ToolOutput:
         if args.page == "product" and args.variant:
             options = options_in(product, args.variant, catalog)
     elif args.page == "category":
-        if args.category not in catalog.category_slugs():
+        category = catalog.category_slug(args.category or "")
+        if category not in catalog.category_slugs():
             raise CatalogError("unknown_category", "use one of the shop's categories")
-        category = args.category
     return ToolOutput(
         PageResult(
             shown=args.page,

@@ -146,6 +146,34 @@ class Catalog(BaseModel):
     products: list[Product]
 
 
+class BrandWords(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    aliases: list[str] = []
+    lines: list[str] = []
+
+
+class CategoryWords(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    ar: str | None = None  # the category's Arabic name, when the shop's name is English only
+    aliases: list[str] = []
+
+
+class Vocabulary(BaseModel):
+    """The words shoppers use for a commerce site's brands and categories, and what it does
+    not sell: a synchronized catalog carries only the shop's own names, so Arabic names,
+    Arabic spellings of brands and "we don't sell that" come from the site's data. Keyed by
+    the shop's slugs; slugs the shop does not have are ignored."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    brands: dict[str, BrandWords] = {}
+    categories: dict[str, CategoryWords] = {}
+    other_brands: list[str] = []
+    other_categories: list[str] = []
+
+
 class PolicySection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

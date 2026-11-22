@@ -48,6 +48,7 @@ from vagent.bootstrap import (
     load_catalogs,
     load_policies,
     load_sites,
+    load_vocabularies,
     webhook_secret,
     woo_client,
 )
@@ -159,6 +160,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 catalogs,
                 retrieval.sites,
                 lambda site_id, catalog: retrieval.build_site(catalog, policies.get(site_id)),
+                load_vocabularies(sites),
             )
             await site_catalogs.refresh_all()
             syncs: dict[str, CatalogSync] = {}
