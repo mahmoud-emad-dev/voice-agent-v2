@@ -6,7 +6,9 @@ sentence by sentence as the model writes it (`Sentences`: none released while a 
 -> spoken form (application/spoken.py) -> TTS -> browser audio
 
 It speaks the browser protocol of VoiceSession (ready, heard, said, state, ui, interrupted,
-turn_done, closed), so the same widget and socket serve both lanes. It owns no business
+turn_done, closed), so the same widget and socket serve both lanes, plus `partial`: the
+streaming STT's words so far, a live caption the browser replaces each time (a widget that
+does not know it ignores it). It owns no business
 behaviour: a spoken turn is a typed turn whose message came from STT and whose reply is
 spoken. It owns the session like native voice does (`voice_active`): typed turns wait while
 it is open, and its own turns pass `spoken_by` so they are stored on channel "voice".
@@ -46,6 +48,7 @@ from vagent.application.interruption import (
 from vagent.application.ports import ModelError
 from vagent.application.speech import (
     Final,
+    Partial,
     SttConfig,
     STTPort,
     SttStream,
@@ -257,6 +260,12 @@ class CascadeSession:
             return True
         return time.monotonic() < self._playing_until + PLAYBACK_TAIL_S
 
+    def _captioned(self) -> bool:
+        """Whether words heard now are shown as the visitor's live caption. Not while the
+        agent is audible before a takeover: that speech may be its own echo or a backchannel,
+        and the visitor must never see the agent's words captioned as theirs."""
+        return self._took_over or not self._audible()
+
     def _talked_over(self, utterance: Final) -> bool:
         """Whether the utterance began while the agent was audible."""
         if utterance.start_s is None:
@@ -332,6 +341,9 @@ class CascadeSession:
     async def _read(self, stream: SttStream) -> None:
         async for event in stream.events():
             self._words_heard(event.text, isinstance(event, Final))
+            if isinstance(event, Partial) and event.text.strip() and self._captioned():
+                # Live captions: the words so far (the browser replaces, never appends).
+                await self._client.message("partial", text=event.text[:MAX_MESSAGE_CHARS])
             if not isinstance(event, Final) or not event.text.strip():
                 continue
             if (
