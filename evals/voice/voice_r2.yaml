@@ -1,0 +1,62 @@
+# voice_r2: recognition and language set for the electronics store, Saudi Arabic first.
+#
+# Same fields as voice_v0.yaml (id, say, lang, dialect, entities, condition, turn, source).
+# Added:
+#   group     saudi | egyptian | english | mixed | drift. `drift` holds the short phrases that
+#             earlier runs heard as another language or dialect (a Gulf "زين زين" came back as
+#             German; "أبغى" as Persian); every voice lane is checked on them for wrong-language
+#             transcripts and replies.
+#   numbers   prices, storage sizes and model numbers in the line, as digits, scored apart from
+#             the other entities (a spoken "ألفين وتسعمية" must arrive as 2900).
+#   reply     the language the agent must answer in under the Arabic/English policy: ar | en.
+#
+# Written before any run on these clips. Clips are recorded twice: synthetic (a reader model,
+# never the agent's voice) and human (the owner's phone recorder, `<id>-h`). The audio stays
+# outside the repository.
+version: voice_r2
+sample_rate: 16000
+
+clips:
+  # --- Saudi Arabic ------------------------------------------------------------------------
+  - {id: r2-sa01, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "أبغى جوال سامسونج قوي بأقل من ثلاثة آلاف ريال", entities: ["سامسونج"], numbers: ["3000"]}
+  - {id: r2-sa02, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "وش أحدث آيفون عندكم؟", entities: ["آيفون"], numbers: []}
+  - {id: r2-sa03, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "كم سعر الآيباد برو اللي مساحته خمسمية وثنعش جيجا؟", entities: ["آيباد برو"], numbers: ["512"]}
+  - {id: r2-sa04, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "عطني سماعات تعزل الصوت للطيارة", entities: ["سماعات"], numbers: []}
+  - {id: r2-sa05, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "فيه بلايستيشن فايف متوفر الحين؟", entities: ["بلايستيشن"], numbers: ["5"]}
+  - {id: r2-sa06, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "قارن لي بين الجالكسي والبكسل في الكاميرا", entities: ["جالكسي", "بكسل"], numbers: []}
+  - {id: r2-sa07, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "وش سياسة الإرجاع عندكم؟", entities: ["الإرجاع"], numbers: []}
+  - {id: r2-sa08, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "التوصيل للرياض كم يوم يأخذ؟", entities: ["الرياض"], numbers: []}
+  - {id: r2-sa09, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "افتح لي الأول", entities: ["الأول"], numbers: []}
+  - {id: r2-sa10, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "رتبها من الأرخص للأغلى", entities: ["الأرخص"], numbers: []}
+  - {id: r2-sa11, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "أبغى لابتوب للدراسة ميزانيتي ألفين وخمسمية", entities: ["لابتوب"], numbers: ["2500"]}
+  - {id: r2-sa12, group: saudi, lang: ar, dialect: gulf, reply: ar, say: "الساعة هذي تشتغل مع الآيفون؟", entities: ["الآيفون"], numbers: []}
+  # --- Egyptian Arabic (controlled support, evaluation) ---------------------------------------
+  - {id: r2-eg01, group: egyptian, lang: ar, dialect: egyptian, reply: ar, say: "عايز موبايل كاميرته حلوة بأقل من ألفين ريال", entities: ["موبايل"], numbers: ["2000"]}
+  - {id: r2-eg02, group: egyptian, lang: ar, dialect: egyptian, reply: ar, say: "السماعة دي بكام؟", entities: ["السماعة"], numbers: []}
+  - {id: r2-eg03, group: egyptian, lang: ar, dialect: egyptian, reply: ar, say: "وريني لابتوبات لينوفو", entities: ["لينوفو"], numbers: []}
+  - {id: r2-eg04, group: egyptian, lang: ar, dialect: egyptian, reply: ar, say: "لو رجعت المنتج هاخد فلوسي امتى؟", entities: ["رجعت"], numbers: []}
+  - {id: r2-eg05, group: egyptian, lang: ar, dialect: egyptian, reply: ar, say: "فيه منه لون أسود مساحة ميتين وستة وخمسين؟", entities: ["أسود"], numbers: ["256"]}
+  - {id: r2-eg06, group: egyptian, lang: ar, dialect: egyptian, reply: ar, say: "ارجع للمنتجات ووريني حاجة ببطارية أحسن", entities: ["بطارية"], numbers: []}
+  # --- English -------------------------------------------------------------------------------
+  - {id: r2-en01, group: english, lang: en, reply: en, say: "Show me Samsung phones under three thousand riyals.", entities: ["Samsung"], numbers: ["3000"]}
+  - {id: r2-en02, group: english, lang: en, reply: en, say: "Is the iPhone 17 Pro in stock in 256 gigs?", entities: ["iPhone 17 Pro"], numbers: ["17", "256"]}
+  - {id: r2-en03, group: english, lang: en, reply: en, say: "Compare the Galaxy S25 Ultra with the Pixel 10 Pro.", entities: ["Galaxy S25 Ultra", "Pixel 10 Pro"], numbers: ["25", "10"]}
+  - {id: r2-en04, group: english, lang: en, reply: en, say: "What's your warranty on laptops?", entities: ["warranty", "laptops"], numbers: []}
+  - {id: r2-en05, group: english, lang: en, reply: en, say: "Open the cart.", entities: ["cart"], numbers: []}
+  - {id: r2-en06, group: english, lang: en, reply: en, say: "I need noise cancelling earbuds for the gym, around five hundred.", entities: ["earbuds"], numbers: ["500"]}
+  # --- Arabic with English product names (code switching) -------------------------------------
+  - {id: r2-mx01, group: mixed, lang: mixed, dialect: gulf, reply: ar, say: "أبغى الـ AirPods Pro الجديدة", entities: ["AirPods Pro"], numbers: []}
+  - {id: r2-mx02, group: mixed, lang: mixed, dialect: gulf, reply: ar, say: "كم سعر MacBook Air M4؟", entities: ["MacBook Air", "M4"], numbers: ["4"]}
+  - {id: r2-mx03, group: mixed, lang: mixed, dialect: gulf, reply: ar, say: "عندكم Sony WH-1000XM6؟", entities: ["Sony", "WH-1000XM6"], numbers: ["1000"]}
+  - {id: r2-mx04, group: mixed, lang: mixed, dialect: gulf, reply: ar, say: "وريني الـ gaming laptops من ASUS", entities: ["gaming", "ASUS"], numbers: []}
+  - {id: r2-mx05, group: mixed, lang: mixed, dialect: egyptian, reply: ar, say: "الـ Galaxy Watch ده waterproof؟", entities: ["Galaxy Watch", "waterproof"], numbers: []}
+  - {id: r2-mx06, group: mixed, lang: mixed, dialect: gulf, reply: ar, say: "حطه في السلة، لا لحظة، بس show me the colors", entities: ["show me the colors"], numbers: []}
+  # --- Drift phrases: short, the ones heard as another language before -----------------------
+  - {id: r2-dr01, group: drift, lang: ar, dialect: gulf, reply: ar, say: "زين زين", entities: [], numbers: []}
+  - {id: r2-dr02, group: drift, lang: ar, dialect: gulf, reply: ar, say: "أبغى", entities: [], numbers: []}
+  - {id: r2-dr03, group: drift, lang: ar, dialect: gulf, reply: ar, say: "وش عندكم؟", entities: [], numbers: []}
+  - {id: r2-dr04, group: drift, lang: ar, dialect: gulf, reply: ar, say: "يعطيك العافية", entities: [], numbers: []}
+  - {id: r2-dr05, group: drift, lang: ar, dialect: gulf, reply: ar, say: "طيب والثاني؟", entities: [], numbers: []}
+  - {id: r2-dr06, group: drift, lang: ar, dialect: egyptian, reply: ar, say: "ماشي، تمام", entities: [], numbers: []}
+  - {id: r2-dr07, group: drift, lang: en, reply: en, say: "Okay, next one.", entities: [], numbers: []}
+  - {id: r2-dr08, group: drift, lang: ar, dialect: gulf, reply: ar, say: "هلا والله", entities: [], numbers: []}
