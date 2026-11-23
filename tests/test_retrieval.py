@@ -62,6 +62,9 @@ def test_query_keeps_raw_normalized_and_identifier_forms() -> None:
          {"category": ["gaming-accessories"], "price_max": 80.0}),
         ("جراب ايفون", {"category": ["cases-sleeves"]}),
         ("Samsung charger", {"category": ["chargers"]}),
+        # "for" alone marks an accessory only when a device or brand follows it.
+        ("laptop for study", {"category": ["laptops"]}),
+        ("something for my laptop", {}),
         # The store files a console's cases and docks under gaming accessories.
         ("جراب نينتندو سويتش", {"category": ["gaming-accessories"]}),
         # A brand that makes the accessory is the one wanted.
