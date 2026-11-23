@@ -345,6 +345,20 @@ class VoiceSettings(_Group):
     price_audio_out_per_m: float = Field(default=12.0, ge=0)
 
 
+class SpeechSettings(_Group):
+    """Speech-to-text for the cascade lane, and for word evidence on the native lane (D-088).
+    Off ("none") unless a provider is named; with a provider but no key the service starts
+    without it and logs why. Text and native voice work either way."""
+
+    stt_provider: Literal["none", "deepgram"] = "none"
+    stt_model: str = Field(default="nova-3", min_length=1)
+    # Silence that ends an utterance (the provider's endpointing).
+    stt_endpointing_ms: int = Field(default=300, ge=10, le=5000)
+    # The word-gap fallback that ends an utterance endpointing missed (provider minimum 1000).
+    stt_utterance_end_ms: int = Field(default=1000, ge=1000, le=5000)
+    stt_api_key: SecretStr | None = None
+
+
 class LiveKitSettings(_Group):
     """Voice over a self-hosted LiveKit server (WebRTC), beside the voice WebSocket. The API
     joins each room itself as the agent; off unless both URLs, key and secret are set."""
@@ -397,6 +411,7 @@ class Settings(BaseSettings):
     sites: SitesSettings = SitesSettings()
     commerce: CommerceSettings = CommerceSettings()
     voice: VoiceSettings = VoiceSettings()
+    speech: SpeechSettings = SpeechSettings()
     livekit: LiveKitSettings = LiveKitSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None

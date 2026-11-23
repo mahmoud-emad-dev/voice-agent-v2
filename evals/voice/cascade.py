@@ -1,20 +1,33 @@
 """The cascade lane's speech-to-text and text turn on the voice clips, scored like text.
 
   uv run python -m evals.voice.cascade --clips DIR --stt-key-file KEY --out run.jsonl
-      [--manifest evals/voice/voice_v0.yaml] [--only v-s01,v-s03] [--stt-model whisper-large-v3]
-      [--language pinned|auto] [--keyterms on|off] [--turn --model-key-file KEY]
+      [--stt groq|deepgram] [--manifest evals/voice/voice_v0.yaml] [--only v-s01,v-s03]
+      [--stt-model whisper-large-v3] [--language pinned|multi] [--keyterms on|off]
+      [--turn --model-key-file KEY]
 
-Each answer clip is streamed in 100 ms frames into the STT adapter (its own endpointing and
-requests, as in the cascade), so the transcript is the one the cascade would hear. The row
-scores the transcript against the clip's line (word and character error rates, entities)
-and times the STT: from the end of the clip's speech to its last final. With `--turn` the
-transcript then goes through the same text path as the text sets (evals/promptfoo_provider:
-TurnService, the configured model, tools, the frozen checker), so task success compares
-with text and native voice on the same cases. Text-to-speech is not part of this run.
+Groq (batch Whisper, the default): each answer clip is sent at once in 100 ms frames into the
+STT adapter (its own endpointing and requests, as in the cascade). Deepgram (streaming): the
+clip is fed like a microphone, 20 ms frames at real-time pace, then silence until its final
+arrives, so the partials and their timing are the ones a visitor would see. Either way the
+transcript is the one the cascade would hear. The row scores it against the clip's line
+(word and character error rates, entities) and times the STT: from the end of the clip's
+audio to its last final (`stt_end_to_final_ms`).
+
+A streaming row also keeps every partial and final with its arrival time (ms from the
+clip's first audio), the first partial's time (`first_partial_ms`), and `revisions`: how many
+times a transcript rewrote words already shown. Within one utterance, each partial (and the
+final that closes it) should only add words after the ones shown before; one that changes
+or drops any of them counts once. 0 means the words on screen never changed, only grew.
+
+With `--turn` the transcript then goes through the same text path as the text sets
+(evals/promptfoo_provider: TurnService, the configured model, tools, the frozen checker), so
+task success compares with text and native voice on the same cases. Text-to-speech is not
+part of this run.
 
 `--language pinned` gives the STT the site's voice language (ar-SA, ar-EG; English clips
-too, as a pinned site would), `auto` lets it detect. Keyterms come from the site's catalog
-(application/speech.catalog_keyterms), as the cascade sends them.
+too, as a pinned site would), `multi` (or its older name `auto`) lets it detect. Keyterms
+come from the site's catalog (application/speech.catalog_keyterms), as the cascade sends
+them.
 """
 
 import argparse
@@ -34,18 +47,26 @@ from evals.promptfoo_provider import call_api
 from evals.tools.checks import score
 from evals.voice.run import case_of, entities, load_clip, spoken_digits
 from evals.voice.synth import normalize
+from vagent.adapters.outbound.speech.deepgram import DeepgramStt
 from vagent.adapters.outbound.speech.groq import GroqWhisperStt
 from vagent.application.cascade import Sentences
-from vagent.application.speech import SttConfig, catalog_keyterms, keyterms_version
+from vagent.application.speech import (
+    Final,
+    SttConfig,
+    STTPort,
+    SttStream,
+    catalog_keyterms,
+    keyterms_version,
+)
 from vagent.bootstrap import load_catalogs, load_sites
 
 FRAME = 1600  # 100 ms of 16 kHz audio
 TAIL_S = 1.0  # silence after the clip, so the endpointing can finish the utterance
+LIVE_FRAME = 320  # 20 ms: a streaming STT is fed like a microphone
+LIVE_TAIL_S = 5.0  # at most this much silence after the clip while its final is awaited
 
 
-async def transcribe(
-    stt: GroqWhisperStt, config: SttConfig, signal: np.ndarray
-) -> tuple[str, float, int]:
+async def transcribe(stt: STTPort, config: SttConfig, signal: np.ndarray) -> tuple[str, float, int]:
     """The clip's transcript, the time from the end of its audio to the last final, and the
     number of STT requests (utterances) it took."""
     pcm = (np.clip(signal, -1, 1) * 32767).astype("<i2").tobytes() + b"\0\0" * int(16000 * TAIL_S)
@@ -64,6 +85,65 @@ async def transcribe(
 async def _collect(stream: Any, finals: list[str]) -> None:
     async for event in stream.events():
         finals.append(event.text)
+
+
+async def stream_live(stt: STTPort, config: SttConfig, signal: np.ndarray) -> dict[str, Any]:
+    """Feed the clip at real-time pace, then silence until the utterance in progress is
+    final (or LIVE_TAIL_S passes). Times are ms from the first audio frame."""
+    pcm = (np.clip(signal, -1, 1) * 32767).astype("<i2").tobytes()
+    stream = await stt.open(config)
+    heard: list[dict[str, Any]] = []  # every event: final or not, text, arrival ms
+    t0 = time.monotonic()
+    reader = asyncio.create_task(_record(stream, heard, t0))
+    frame, silence = 2 * LIVE_FRAME, bytes(2 * LIVE_FRAME)
+    speech_end = len(pcm) / (2 * stream.rate)
+    sent = 0
+    try:
+        while not reader.done():
+            elapsed = sent / (2 * stream.rate)
+            last = heard[-1] if heard else None
+            if last and last["final"] and last["ms"] >= speech_end * 1000:
+                break  # the clip is over, its last words are final, nothing is in progress
+            if elapsed >= speech_end + LIVE_TAIL_S:
+                break
+            await asyncio.sleep(max(0.0, t0 + elapsed - time.monotonic()))
+            await stream.send_audio(pcm[sent : sent + frame] if sent < len(pcm) else silence)
+            sent += frame
+        if reader.done():
+            reader.result()  # a provider error ends the clip with it
+    finally:
+        await stream.close()
+        reader.cancel()
+    finals = [e for e in heard if e["final"]]
+    partials = [e for e in heard if not e["final"]]
+    end_ms = speech_end * 1000
+    return {
+        "heard": " ".join(e["text"] for e in finals),
+        "end_to_final_s": (finals[-1]["ms"] - end_ms) / 1000 if finals else None,
+        "finals": finals,
+        "partials": partials,
+        "first_partial_ms": partials[0]["ms"] if partials else None,
+        "revisions": revisions(heard),
+    }
+
+
+async def _record(stream: SttStream, heard: list[dict[str, Any]], t0: float) -> None:
+    async for event in stream.events():
+        ms = round((time.monotonic() - t0) * 1000)
+        heard.append({"final": isinstance(event, Final), "text": event.text, "ms": ms})
+
+
+def revisions(heard: list[dict[str, Any]]) -> int:
+    """How many times a transcript changed or dropped words already shown in its utterance
+    (adding words after them is not a revision); see the module docstring."""
+    count = 0
+    shown: list[str] = []
+    for event in heard:
+        words = event["text"].split()
+        if words[: len(shown)] != shown:
+            count += 1
+        shown = [] if event["final"] else words
+    return count
 
 
 def error_rate(reference: list[str], hypothesis: list[str]) -> float:
@@ -86,15 +166,20 @@ def tokens(text: str) -> list[str]:
 
 
 async def clip_row(
-    args: argparse.Namespace, stt: GroqWhisperStt, sites: Any, catalogs: Any, clip: dict[str, Any]
+    args: argparse.Namespace, stt: STTPort, sites: Any, catalogs: Any, clip: dict[str, Any]
 ) -> dict[str, Any]:
     site = sites[clip["site"]]
     language = (site.voice.language_code if site.voice else None) or "multi"
     catalog = catalogs.get(clip["site"])
     terms = catalog_keyterms(catalog.catalog) if catalog and args.keyterms == "on" else ()
     config = SttConfig(language=language if args.language == "pinned" else "multi", keyterms=terms)
+    live: dict[str, Any] = {}
     if args.transcripts:  # the transcript of an earlier run: no STT request
         heard, stt_s, utterances = args.transcripts[clip["id"]], 0.0, 0
+    elif args.stt == "deepgram":
+        live = await stream_live(stt, config, load_clip(args.clips, clip["id"]))
+        heard, stt_s = live.pop("heard"), live.pop("end_to_final_s")
+        utterances = len(live["finals"])
     else:
         heard, stt_s, utterances = await transcribe(stt, config, load_clip(args.clips, clip["id"]))
     said = tokens(clip["say"])
@@ -110,11 +195,12 @@ async def clip_row(
         "wer": round(error_rate(said, tokens(heard)), 3),
         "cer": round(error_rate(list("".join(said)), list("".join(tokens(heard)))), 3),
         "entities": entities(clip.get("entities", []), heard, []),
-        "stt_end_to_final_ms": round(stt_s * 1000),
+        "stt_end_to_final_ms": None if stt_s is None else round(stt_s * 1000),
         "stt_requests": utterances,
         "stt_language": config.language,
         "keyterms": len(terms),
         "keyterms_version": keyterms_version(terms),
+        **live,
     }
     if not args.turn or "task" not in clip:
         return row
@@ -161,7 +247,7 @@ def summary(rows: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, A
     ents = [ok for r in rows for ok in r["entities"].values()]
     clean = [r for r in rows if r.get("condition") == "clean" and r.get("task")]
     scored = [r for r in clean if "pass" in r and r.get("comparable", True)]
-    ms = sorted(r["stt_end_to_final_ms"] for r in rows)
+    ms = sorted(r["stt_end_to_final_ms"] for r in rows if r["stt_end_to_final_ms"] is not None)
     turn = sorted(r["turn_ms"] for r in rows if r.get("turn_ms") is not None)
 
     def spread(key: str) -> dict[str, Any]:
@@ -172,7 +258,9 @@ def summary(rows: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, A
         return values[min(len(values) - 1, int(len(values) * q))] if values else None
 
     return {
-        "lane": "cascade (challenger: Groq free, batch Whisper + own endpointing; no TTS)",
+        "lane": "cascade (Deepgram streaming; no TTS)"
+        if args.stt == "deepgram"
+        else "cascade (challenger: Groq free, batch Whisper + own endpointing; no TTS)",
         "clips": len(rows),
         "wer_mean": round(statistics.mean(r["wer"] for r in rows), 3) if rows else None,
         "cer_mean": round(statistics.mean(r["cer"] for r in rows), 3) if rows else None,
@@ -191,8 +279,11 @@ def summary(rows: list[dict[str, Any]], args: argparse.Namespace) -> dict[str, A
         "first_text_ms": spread("first_text_ms"),
         "first_sentence_ms": spread("first_sentence_ms"),
         "whole_reply_ms": spread("whole_reply_ms"),
+        "first_partial_ms": spread("first_partial_ms"),
+        "revisions": spread("revisions"),
         "text_model": next((r["text_model"] for r in rows if r.get("text_model")), None),
         "stt_requests": sum(r["stt_requests"] for r in rows),
+        "stt": args.stt,
         "stt_model": args.stt_model,
         "language_mode": args.language,
         "keyterms": args.keyterms,
@@ -208,8 +299,9 @@ async def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, default=Path(__file__).with_name("voice_v0.yaml"))
     parser.add_argument("--only", default="")
-    parser.add_argument("--stt-model", default="whisper-large-v3-turbo")
-    parser.add_argument("--language", choices=["pinned", "auto"], default="pinned")
+    parser.add_argument("--stt", choices=["groq", "deepgram"], default="groq")
+    parser.add_argument("--stt-model", help="default: whisper-large-v3-turbo, or nova-3")
+    parser.add_argument("--language", choices=["pinned", "multi", "auto"], default="pinned")
     parser.add_argument("--keyterms", choices=["on", "off"], default="on")
     parser.add_argument("--turn", action="store_true", help="also run the text turn and score it")
     parser.add_argument("--spoken", action="store_true", help="--turn under the voice rules")
@@ -222,7 +314,14 @@ async def main() -> None:
     if args.transcripts:
         lines = args.transcripts.read_text(encoding="utf-8").splitlines()
         args.transcripts = {r["id"]: r["heard"] for r in map(json.loads, filter(None, lines))}
-    stt = GroqWhisperStt(api_key=args.stt_key_file.read_text().strip(), model=args.stt_model)
+    key = args.stt_key_file.read_text().strip()
+    stt: STTPort
+    if args.stt == "deepgram":
+        args.stt_model = args.stt_model or "nova-3"
+        stt = DeepgramStt(api_key=key, model=args.stt_model)
+    else:
+        args.stt_model = args.stt_model or "whisper-large-v3-turbo"
+        stt = GroqWhisperStt(api_key=key, model=args.stt_model)
     sites = load_sites()
     catalogs = load_catalogs(sites)
     only = set(filter(None, args.only.split(",")))

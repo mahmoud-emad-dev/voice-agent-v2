@@ -34,11 +34,13 @@ from vagent.adapters.outbound.postgres.sites import register_sites
 from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
 from vagent.adapters.outbound.postgres.voice_usage import PostgresVoiceUsage
 from vagent.adapters.outbound.session.memory import InMemoryVisitorStore, InMemoryVoiceUsage
+from vagent.adapters.outbound.speech.deepgram import DeepgramStt
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
 from vagent.application.identity import VisitorTokens
 from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.application.realtime import RealtimeVoicePort
+from vagent.application.speech import STTPort
 from vagent.application.voice import VoicePricing
 from vagent.bootstrap import (
     build_commerce,
@@ -193,6 +195,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             commerce=commerce,
         )
         app.state.voice_port = _voice_port(settings)
+        # Speech-to-text alone does not start the cascade (it needs text-to-speech too):
+        # until then it serves the native lane's word evidence.
+        app.state.stt_port = _stt_port(settings)
         app.state.voice_recorder = lambda record: append_record(
             settings.observability.turn_ledger_path, record
         )
@@ -298,6 +303,22 @@ def _voice_port(settings: Settings) -> RealtimeVoicePort | None:
         url=voice.url,
         api_key=voice.api_key.get_secret_value(),
         connect_timeout_s=voice.connect_timeout_s,
+    )
+
+
+def _stt_port(settings: Settings) -> STTPort | None:
+    speech = settings.speech
+    if speech.stt_provider == "none":
+        return None
+    if speech.stt_api_key is None:
+        # Not a startup failure: text and native voice serve visitors without it.
+        logger.error("speech-to-text not started: no key", provider=speech.stt_provider)
+        return None
+    return DeepgramStt(
+        api_key=speech.stt_api_key.get_secret_value(),
+        model=speech.stt_model,
+        endpointing_ms=speech.stt_endpointing_ms,
+        utterance_end_ms=speech.stt_utterance_end_ms,
     )
 
 
