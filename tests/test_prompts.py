@@ -92,5 +92,9 @@ def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     assert "only Arabic and English" in arabic and "everyday Saudi Arabic" in arabic
     assert "any other language, reply in Arabic" in arabic
     assert "any other language, reply in English" in english
+    # The choice appears only in that fallback: stated on its own it pulled English
+    # questions into Arabic replies.
+    assert arabic.count("Arabic or English, following the language of their latest message") == 1
+    assert "chose" not in arabic
     plain = render_language(site.model_copy(update={"dialect": None}), "ar")
     assert "Saudi" not in plain

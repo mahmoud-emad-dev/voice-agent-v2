@@ -573,4 +573,4 @@ def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Pa
         )
         ask(page, "hello")
         assert page.evaluate("localStorage.getItem('vagent:demo-electronics:lang')") == "ar"
-    assert "The visitor chose Arabic" in model.calls[0][0]
+    assert "any other language, reply in Arabic" in model.calls[0][0]

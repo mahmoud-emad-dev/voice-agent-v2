@@ -134,14 +134,15 @@ class PromptRegistry:
 def render_language(site: Site, chosen: Literal["ar", "en"]) -> str:
     """The reply-language rule of a turn: the agent speaks Arabic and English only.
 
-    The visitor's choice in the widget (or the page's language) decides the language of a
-    reply to anything else; a reply to Arabic or English follows the visitor. A site that
-    names a dialect gets every Arabic reply in it, whatever the visitor's own dialect.
+    A reply to Arabic or English follows the language of the visitor's latest message; the
+    visitor's choice in the widget (or the page's language) decides only the language of a
+    reply to anything else. Stating the choice on its own pulled English questions into
+    Arabic, so it appears only in that fallback. A site that names a dialect gets every
+    Arabic reply in it, whatever the visitor's own dialect.
     """
     lines = [
         "Languages: you speak only Arabic and English, never any other language.",
-        f"The visitor chose {_LANGUAGES[chosen]}. Reply in Arabic or English, following the "
-        "language of their latest message.",
+        "Reply in Arabic or English, following the language of their latest message.",
     ]
     if site.dialect and site.dialect != "msa":
         name = _DIALECTS[site.dialect]
