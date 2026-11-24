@@ -296,3 +296,37 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---- the assistant's face (data-avatar on the loader; off by default) -------------------- */
+/* The face sits over the orb (the face slot) and replaces the launcher's sphere; a greeting
+   bubble points at it once per visit. Its circle takes the site's accent, lightly. */
+:host([data-avatar]) {
+  --va-face-size: 112px; --va-launcher-size: 68px;
+  --va-face-bg-1: color-mix(in srgb, var(--va-accent) 8%, #ffffff);
+  --va-face-bg-2: color-mix(in srgb, var(--va-accent) 26%, #dfe6ea);
+}
+:host([data-avatar][data-look="glass"]) { --va-face-size: 104px; }
+:host([data-avatar][data-look="classic"]) { --va-face-size: 92px; }
+@media (max-width: 640px) { :host([data-avatar][data-look="orb"]) { --va-face-size: 100px; } }
+/* The state's words go just under the face, clear of the caption below. */
+:host([data-avatar]) .stage-label { inset-block-start: calc(40% + var(--va-face-size) / 2 + 6px); inset-block-end: auto; }
+.face svg { width: 100%; height: 100%; display: block; border-radius: 50%;
+  box-shadow: 0 0 0 3px rgb(255 255 255 / 0.9), 0 8px 24px rgb(0 0 0 / 0.25); }
+.launcher-face { display: none; }
+:host([data-avatar]) .launcher { background: #fff; overflow: hidden;
+  box-shadow: 0 0 0 3px #fff, 0 10px 28px rgb(0 0 0 / 0.3); }
+:host([data-avatar]) .launcher::before, :host([data-avatar]) .launcher .orb,
+:host([data-avatar]) .launcher .sparkle { display: none; }
+:host([data-avatar]) .launcher-face { display: block; position: absolute; inset: 0; }
+.launcher-face svg { width: 100%; height: 100%; display: block; }
+.greeting { position: fixed; z-index: var(--va-z); margin: 0; display: flex; align-items: flex-start; gap: 4px;
+  inset-inline-end: calc(var(--va-offset) + 18px); inset-block-end: calc(var(--va-offset) + var(--va-launcher-size) + 14px);
+  max-width: min(260px, calc(100vw - 2 * var(--va-offset))); padding: 9px; padding-inline: 14px 8px;
+  border-radius: 14px; background: var(--va-accent); color: var(--va-accent-contrast); font-size: 14px; line-height: 1.4;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 0.25); animation: rise var(--va-motion-panel) ease-out; }
+.greeting[hidden] { display: none; }
+.greeting::after { content: ""; position: absolute; inset-block-start: 100%; inset-inline-end: 22px;
+  border: 7px solid transparent; border-block-end: 0; border-block-start-color: var(--va-accent); }
+.greeting-text { all: unset; cursor: pointer; }
+.greeting-close { all: unset; cursor: pointer; opacity: 0.75; font-size: 16px; line-height: 1; padding: 0 2px; }
+.greeting-close:hover, .greeting-text:focus-visible, .greeting-close:focus-visible { opacity: 1; outline: 2px solid currentColor; outline-offset: 2px; border-radius: 4px; }

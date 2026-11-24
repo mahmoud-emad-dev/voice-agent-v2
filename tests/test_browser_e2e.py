@@ -471,6 +471,32 @@ def test_the_orb_look_is_the_microphone_and_another_look_can_be_chosen(tmp_path:
         playwright.expect(orb).to_be_hidden()  # shown there only while voice is on
 
 
+def test_a_site_can_give_the_assistant_a_face_with_a_greeting_once(tmp_path: Path) -> None:
+    start = (
+        "/test-host/index.html?catalog=/fixture/catalog.json&api={base}&vagent_avatar=saudi-youth"
+    )
+    with shop([], tmp_path, start=start) as (page, _):
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-avatar", "saudi-youth")
+        playwright.expect(page.locator("agent-widget .face svg")).to_have_count(1)
+        # A new visit: the launcher shows the face, and a greeting points at it.
+        page.evaluate("sessionStorage.removeItem('vagent:demo-electronics:greeted')")
+        page.reload()
+        playwright.expect(page.locator("agent-widget .launcher-face svg")).to_have_count(1)
+        greeting = page.locator("agent-widget .greeting")
+        playwright.expect(greeting).to_be_visible()
+        page.locator("agent-widget .greeting-text").click()  # it opens the conversation
+        playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
+        playwright.expect(greeting).to_be_hidden()
+        page.locator("agent-widget .close").click()
+        page.reload()  # once per visit
+        page.wait_for_timeout(1600)
+        playwright.expect(greeting).to_be_hidden()
+        page.goto(page.url.replace("vagent_avatar=saudi-youth", "vagent_avatar=off"))
+        playwright.expect(widget).not_to_have_attribute("data-avatar", "saudi-youth")
+        playwright.expect(page.locator("agent-widget .launcher-face svg")).to_have_count(0)
+
+
 def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
     # A release restarts the service: the socket closes (1012) and ticket calls fail for a
     # few seconds. The widget must keep asking and reopen the same conversation.

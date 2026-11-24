@@ -16,6 +16,7 @@ const BASE = new URL(".", import.meta.url);
 let API;
 let SITE;
 let LOOK; // the host's choice of look (data-look on the loader), if any
+let AVATAR; // the host's face for the assistant (data-avatar on the loader), if any
 const MAX_LOG = 40;
 // Static icons (inline SVG, currentColor): no emoji font differences between phones.
 const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
@@ -30,6 +31,7 @@ const TEXT = {
   en: {
     title: "Shopping assistant", switchLang: "العربية", open: "Chat with the assistant", close: "Close", send: "Send",
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
+    greeting: "How can I help you today?",
     retry: "Try again", failed: "Something went wrong.",
     notice: (days) => `Demo: messages are logged for ${days} days to improve the agent; please don't share personal data.`,
     limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
@@ -64,6 +66,7 @@ const TEXT = {
   ar: {
     title: "مساعد التسوق", switchLang: "English", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
+    greeting: "كيف أقدر أساعدك اليوم؟",
     retry: "حاول مرة أخرى", failed: "حدث خطأ.",
     notice: (days) => `عرض تجريبي: تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
     limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
@@ -116,7 +119,10 @@ class AgentWidget extends HTMLElement {
     this.busy = false;
     this.noticeDays = null; // set when this deployment keeps visitor text
     this.dataset.look = pickLook(LOOK);
+    const avatar = pickAvatar(AVATAR);
+    if (avatar) this.dataset.avatar = avatar;
     this.render();
+    if (avatar) this.mountAvatar();
     this.api.config().then((config) => {
       this.noticeDays = config.visitor_text_days ?? null;
       this.applyLanguage();
@@ -140,7 +146,8 @@ class AgentWidget extends HTMLElement {
     root.append(css);
     root.append(...this.make(`
       <div class="fx" aria-hidden="true"></div>
-      <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}</button>
+      <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}<span class="launcher-face"></span></button>
+      <p class="greeting" hidden><button class="greeting-text" type="button"></button><button class="greeting-close" type="button">×</button></p>
       <section class="panel" role="dialog" hidden>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <button class="lang" type="button"></button><button class="forget" type="button"></button><button class="close" type="button">×</button></header>
@@ -165,6 +172,8 @@ class AgentWidget extends HTMLElement {
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
+    root.querySelector(".greeting-text").addEventListener("click", () => this.toggle(true));
+    root.querySelector(".greeting-close").addEventListener("click", () => this.hideGreeting());
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
     this.ui.lang.addEventListener("click", () => this.switchLanguage());
@@ -198,7 +207,8 @@ class AgentWidget extends HTMLElement {
   get t() {
     const own = this.host?.texts?.[this.lang] || {};
     const pick = (key) => (typeof own[key] === "string" ? own[key].slice(0, 80) : TEXT[this.lang][key]);
-    return { ...TEXT[this.lang], title: pick("title"), ready: pick("ready"), placeholder: pick("placeholder") };
+    return { ...TEXT[this.lang], title: pick("title"), ready: pick("ready"), placeholder: pick("placeholder"),
+             greeting: pick("greeting") };
   }
 
   applyLanguage() {
@@ -215,6 +225,8 @@ class AgentWidget extends HTMLElement {
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
     this.ui.input.placeholder = this.t.placeholder;
+    this.shadowRoot.querySelector(".greeting-text").textContent = this.t.greeting;
+    this.shadowRoot.querySelector(".greeting-close").setAttribute("aria-label", this.t.close);
     this.ui.panel.setAttribute("aria-label", this.t.title);
     this.ui.notice.hidden = this.noticeDays === null;
     this.ui.notice.textContent = this.noticeDays === null ? "" : this.t.notice(this.noticeDays);
@@ -224,6 +236,9 @@ class AgentWidget extends HTMLElement {
   toggle(open) {
     this.ui.panel.hidden = !open;
     this.ui.launcher.hidden = open;
+    if (open) this.hideGreeting();
+    if (open) this.launcherFace?.stop();
+    else this.launcherFace?.start();
     this.stageFor(open ? this.dataset.voice : "off");
     if (open) this.ui.input.focus();
     else this.ui.launcher.focus();
@@ -526,12 +541,38 @@ class AgentWidget extends HTMLElement {
     const on = (voiceOn || this.dataset.look === "orb") && !this.ui.panel.hidden && !this.ui.mic.hidden;
     this.ui.stage.hidden = !on;
     this.ui.stage.querySelector(".stage-orb").setAttribute("aria-label", voiceOn ? this.t.voice.stop : this.t.voice.start);
-    if (!on) return this.orb.stop();
+    if (!on) {
+      this.face?.stop();
+      return this.orb.stop();
+    }
     const thinking = this.dataset.thinking !== undefined && state === "listening";
     const hearing = this.dataset.speech !== undefined && state === "listening";
     this.ui.stageLabel.textContent = !voiceOn ? this.t.voice.start
       : thinking ? this.t.thinking : hearing ? this.t.voice.hearing : this.t.voice[state] || "";
     this.orb.start();
+    this.face?.start();
+  }
+
+  /** The assistant's face (data-avatar): over the orb, on the launcher, and a greeting
+   * beside the launcher once per visit. Loaded only when a site asks for it. */
+  async mountAvatar() {
+    const { Avatar } = await import(new URL("avatar.js", BASE).href);
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const state = () => (this.dataset.thinking !== undefined ? "checking" : this.dataset.voice);
+    this.face = new Avatar(this.faceSlot, () => this.voice?.levels?.() ?? {}, state, reduce);
+    this.launcherFace = new Avatar(this.shadowRoot.querySelector(".launcher-face"), () => ({}), () => "off", reduce);
+    if (!this.ui.stage.hidden) this.face.start();
+    if (!this.ui.launcher.hidden) this.launcherFace.start();
+    const seen = `vagent:${SITE}:greeted`;
+    if (sessionStorage.getItem(seen)) return;
+    setTimeout(() => {
+      if (!this.ui.launcher.hidden) this.shadowRoot.querySelector(".greeting").hidden = false;
+      sessionStorage.setItem(seen, "1");
+    }, 1200);
+  }
+
+  hideGreeting() {
+    this.shadowRoot.querySelector(".greeting").hidden = true;
   }
 
   /** The words of the moment under the orb: the visitor's while they speak, then the
@@ -796,11 +837,23 @@ function pickLook(host) {
   return LOOKS.includes(kept) ? kept : LOOKS.includes(host) ? host : "orb";
 }
 
-export function start({ api, site, look }) {
+/** The assistant's face: `?vagent_avatar=` on the page (kept for the tab; "off" removes it),
+ * else the host's. Off unless a site asks for it. */
+const AVATARS = ["saudi-youth"];
+function pickAvatar(host) {
+  const asked = new URLSearchParams(location.search).get("vagent_avatar");
+  if (asked === "off" || AVATARS.includes(asked)) sessionStorage.setItem("vagent:avatar", asked);
+  const kept = sessionStorage.getItem("vagent:avatar");
+  if (kept === "off") return null;
+  return AVATARS.includes(kept) ? kept : AVATARS.includes(host) ? host : null;
+}
+
+export function start({ api, site, look, avatar }) {
   if (customElements.get("agent-widget")) return; // started already (a second loader)
   API = api;
   SITE = site;
   LOOK = look;
+  AVATAR = avatar;
   customElements.define("agent-widget", AgentWidget);
   const element = document.createElement("agent-widget");
   const host = findHost();
