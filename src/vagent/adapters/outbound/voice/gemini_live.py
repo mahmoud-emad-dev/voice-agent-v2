@@ -2,8 +2,9 @@
 
 Protocol (Live API v1beta BidiGenerateContent, checked 2026-11-13, see docs/adr/0011):
 - setup: model, AUDIO responses, the voice and its language, the system instruction, the
-  tools, transcription of both sides, the turn-detection settings, session resumption, a
-  sliding context window. The server answers `setupComplete`.
+  tools, transcription of both sides (the visitor's hinted to Arabic and English), the
+  turn-detection settings, session resumption, a sliding context window. The server
+  answers `setupComplete`.
 - An application session's earlier turns go in once as `clientContent` without
   `turnComplete`, so the model has the conversation but does not answer it. A resumed
   provider session already has them and gets nothing.
@@ -50,6 +51,11 @@ from vagent.application.realtime import (
 INPUT_RATE = 16000  # the provider's native input rate
 OUTPUT_RATE = 24000  # what it always sends
 _SENSITIVITY = {"high": "HIGH", "low": "LOW"}
+# The languages the agent speaks (D-094), as hints for the provider's input transcription.
+# Without them it detects the language per utterance: a short Gulf phrase ("زين زين", "أبغى")
+# came back as German or Spanish in every run and the reply followed it ("I speak only Arabic
+# and English" to an Arabic speaker); with the hints both were right in every run.
+HEARD_LANGUAGES = ("ar", "en")
 
 
 class GeminiLiveVoice:
@@ -129,7 +135,7 @@ class GeminiLiveVoice:
             "model": f"models/{profile.model}",
             "generationConfig": generation,
             "systemInstruction": {"parts": [{"text": setup.system}]},
-            "inputAudioTranscription": {},
+            "inputAudioTranscription": {"languageCodes": list(HEARD_LANGUAGES)},
             "outputAudioTranscription": {},
             # Always ask for handles: they let a dropped connection resume the provider
             # session; without one the application rebuilds it from its own state.

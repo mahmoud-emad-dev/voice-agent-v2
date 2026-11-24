@@ -395,6 +395,8 @@ def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> N
     )
     body = port._setup(setup)
     assert body["generationConfig"]["speechConfig"]["languageCode"] == "ar-EG"
+    # Heard as Arabic or English only: auto detection turned short Gulf phrases into German.
+    assert body["inputAudioTranscription"] == {"languageCodes": ["ar", "en"]}
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
     assert body["realtimeInputConfig"]["automaticActivityDetection"] == {
         "silenceDurationMs": 600,
