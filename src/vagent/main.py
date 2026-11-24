@@ -35,6 +35,7 @@ from vagent.adapters.outbound.postgres.visitor_store import PostgresVisitorStore
 from vagent.adapters.outbound.postgres.voice_usage import PostgresVoiceUsage
 from vagent.adapters.outbound.session.memory import InMemoryVisitorStore, InMemoryVoiceUsage
 from vagent.adapters.outbound.speech.deepgram import DeepgramStt
+from vagent.adapters.outbound.speech.inworld import InworldTts
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
 from vagent.application.identity import VisitorTokens
@@ -195,9 +196,10 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             commerce=commerce,
         )
         app.state.voice_port = _voice_port(settings)
-        # Speech-to-text alone does not start the cascade (it needs text-to-speech too):
-        # until then it serves the native lane's word evidence.
+        # The cascade lane starts only with both; speech-to-text alone still serves the
+        # native lane's word evidence.
         app.state.stt_port = _stt_port(settings)
+        app.state.tts_port = tts = _tts_port(settings)
         app.state.voice_recorder = lambda record: append_record(
             settings.observability.turn_ledger_path, record
         )
@@ -227,6 +229,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             if exporter:
                 await exporter.aclose()
             await text_model.aclose()
+            if tts is not None:
+                await tts.aclose()
             if summary_model:
                 await summary_model.aclose()
             if engine:
@@ -319,6 +323,21 @@ def _stt_port(settings: Settings) -> STTPort | None:
         model=speech.stt_model,
         endpointing_ms=speech.stt_endpointing_ms,
         utterance_end_ms=speech.stt_utterance_end_ms,
+    )
+
+
+def _tts_port(settings: Settings) -> InworldTts | None:
+    speech = settings.speech
+    if speech.tts_provider == "none":
+        return None
+    if speech.tts_api_key is None:
+        # Not a startup failure, as for speech-to-text.
+        logger.error("text-to-speech not started: no key", provider=speech.tts_provider)
+        return None
+    return InworldTts(
+        api_key=speech.tts_api_key.get_secret_value(),
+        model=speech.tts_model,
+        voice=speech.tts_voice,
     )
 
 

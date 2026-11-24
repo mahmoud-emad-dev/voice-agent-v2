@@ -346,7 +346,8 @@ class VoiceSettings(_Group):
 
 
 class SpeechSettings(_Group):
-    """Speech-to-text for the cascade lane, and for word evidence on the native lane (D-088).
+    """Speech-to-text for the cascade lane, and for word evidence on the native lane (D-088);
+    text-to-speech for the cascade lane.
     Off ("none") unless a provider is named; with a provider but no key the service starts
     without it and logs why. Text and native voice work either way."""
 
@@ -357,6 +358,12 @@ class SpeechSettings(_Group):
     # The word-gap fallback that ends an utterance endpointing missed (provider minimum 1000).
     stt_utterance_end_ms: int = Field(default=1000, ge=1000, le=5000)
     stt_api_key: SecretStr | None = None
+    # Text-to-speech; the cascade lane needs both. The voice speaks when a site's profile
+    # names none (any voice speaks the profile's language; a native one sounds best).
+    tts_provider: Literal["none", "inworld"] = "none"
+    tts_model: str = Field(default="inworld-tts-2", min_length=1)
+    tts_voice: str = Field(default="Dennis", pattern=r"^[A-Za-z0-9_.-]{2,64}$")
+    tts_api_key: SecretStr | None = None
 
 
 class LiveKitSettings(_Group):
