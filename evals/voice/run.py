@@ -59,14 +59,16 @@ from evals.voice.synth import normalize
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.adapters.outbound.speech.deepgram import DeepgramStt
 from vagent.adapters.outbound.speech.groq import GroqOrpheusTts, GroqWhisperStt, tts_parts
+from vagent.adapters.outbound.speech.inworld import InworldTts
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.catalog_sync import build_catalog
 from vagent.application.interruption import WORDS_WAIT_S
 from vagent.application.ports import CatalogSnapshot, ModelError
 from vagent.application.services.catalog import CatalogService
-from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
+from vagent.application.speech import SttConfig, STTPort, TTSPort, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import TurnService
 from vagent.application.voice import VoiceClient, VoicePricing, VoiceSession
 from vagent.bootstrap import (
@@ -246,11 +248,22 @@ class World:
         self.words_wait_s: float = args.words_wait or WORDS_WAIT_S
         if self.lane == "native" and args.stt_key_file:
             key = args.stt_key_file.read_text().strip()
-            self.words = GroqWhisperStt(api_key=key, model=args.stt_model)
+            self.words = GroqWhisperStt(api_key=key, model=args.stt_model or "whisper-large-v3")
         if self.lane == "cascade":
+            # The challenger pair (Groq, eval only) or the production pair (Deepgram + Inworld),
+            # each from its own key file; the run uses the same clips and scoring either way.
             stt_key = args.stt_key_file.read_text().strip()
-            self.stt = GroqWhisperStt(api_key=stt_key, model=args.stt_model)
-            self.tts = BudgetedTts(GroqOrpheusTts(api_key=stt_key), args.tts_budget)
+            self.stt: STTPort = (
+                DeepgramStt(api_key=stt_key, model=args.stt_model or "nova-3")
+                if args.stt == "deepgram"
+                else GroqWhisperStt(api_key=stt_key, model=args.stt_model or "whisper-large-v3")
+            )
+            self.tts: TTSPort
+            if args.tts == "inworld":
+                tts_key = (args.tts_key_file or args.stt_key_file).read_text().strip()
+                self.tts = InworldTts(api_key=tts_key)
+            else:
+                self.tts = BudgetedTts(GroqOrpheusTts(api_key=stt_key), args.tts_budget)
             self.stt_language: str = args.stt_language
             self.tts_voice: str | None = args.tts_voice
 
@@ -803,7 +816,10 @@ async def main() -> None:
     parser.add_argument("--commerce-secrets", type=Path)
     parser.add_argument("--lane", choices=["native", "cascade"], default="native")
     parser.add_argument("--stt-key-file", type=Path, help="cascade: the challenger's key")
-    parser.add_argument("--stt-model", default="whisper-large-v3")
+    parser.add_argument("--stt", choices=["groq", "deepgram"], default="groq")
+    parser.add_argument("--stt-model", help="default: whisper-large-v3 (groq), nova-3 (deepgram)")
+    parser.add_argument("--tts", choices=["orpheus", "inworld"], default="orpheus")
+    parser.add_argument("--tts-key-file", type=Path, help="cascade: the text-to-speech key")
     parser.add_argument("--stt-language", choices=["auto", "pinned"], default="auto")
     parser.add_argument("--tts-voice", help="cascade: the speech voice (default: the adapter's)")
     parser.add_argument(
@@ -843,7 +859,7 @@ async def main() -> None:
 
     async def one(clip: dict[str, Any], offset: float | None) -> None:
         async with gate:
-            if world.lane == "cascade" and world.tts.stopped:
+            if isinstance(world.tts, BudgetedTts) and world.tts.stopped:
                 return  # the free tier's limit or the run's budget: no more clips
             try:
                 if offset is None:
@@ -880,12 +896,11 @@ async def main() -> None:
         result["side_stt_s"] = round(sum(r.side_stt_s for r in sessions), 1)
         result["words_wait_s"] = world.words_wait_s
     if args.lane == "cascade":
-        result["lane"] = (
-            "cascade: challenger providers (Groq Whisper batch + Orpheus, no streaming TTS)"
-        )
+        result["lane"] = f"cascade: {args.stt} speech-to-text + {args.tts} text-to-speech"
         result["text_model"] = world.settings.model.model_id
-        result["tts_requests"] = world.tts.requests
-        result["tts_stopped"] = world.tts.stopped
+        if isinstance(world.tts, BudgetedTts):
+            result["tts_requests"] = world.tts.requests
+            result["tts_stopped"] = world.tts.stopped
     print(json.dumps(result, ensure_ascii=False, indent=1))
     with args.out.open("a", encoding="utf-8") as out:
         out.write(json.dumps({"summary": result}, ensure_ascii=False) + "\n")
