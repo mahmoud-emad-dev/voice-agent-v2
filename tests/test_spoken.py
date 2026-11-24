@@ -1,6 +1,9 @@
 """The spoken form given to the cascade's text-to-speech (application/spoken.py)."""
 
+from pathlib import Path
+
 import pytest
+import yaml
 
 from vagent.application.spoken import spoken_form
 
@@ -24,3 +27,10 @@ def test_prices_and_units_are_said_as_people_say_them(reply: str, spoken: str) -
 def test_names_and_plain_text_are_left_alone() -> None:
     for reply in ("Pixel 8 Pro", "AirPods Max", "the SARA collection", "WD-40", "نعم، موجود"):
         assert spoken_form(reply) == reply
+
+
+def test_the_tts_script_holds_what_the_cascade_would_send() -> None:
+    """evals/voice/tts_script.yaml: each line's `text` is the spoken form of its `written`."""
+    script = yaml.safe_load(Path("evals/voice/tts_script.yaml").read_text(encoding="utf-8"))
+    for line in script["lines"]:
+        assert spoken_form(line["written"]) == line["text"], line["id"]

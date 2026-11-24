@@ -1,0 +1,128 @@
+# tts_script v1: the fixed lines every text-to-speech candidate speaks, so voices are compared
+# on the same words: Saudi Arabic first, then Egyptian Arabic and English.
+#
+#   id        line id; a candidate's audio is <out dir>/<provider>-<voice>/<id>.wav
+#   lang      ar | en;  dialect: gulf | egyptian (Arabic lines), the language code the TTS is
+#             given in `locale` (ar-SA, ar-EG, en-US)
+#   written   the reply as the agent writes and shows it
+#   text      what the cascade sends to the TTS: spoken_form(written) (application/spoken.py).
+#             Currency codes and unit abbreviations become words in the reply's language and
+#             thousands separators go; digits stay digits (Arabic-Indic digits too), and
+#             brand and model names stay as written. The TTS must read the digits itself.
+#   check     what a listener marks right or wrong on this line
+#
+# Written before any candidate was heard. Text and checks do not change between candidates.
+version: tts_script_v1
+sample_rate: 24000
+
+lines:
+  # --- Saudi Arabic --------------------------------------------------------------------------
+  - id: t-sa01
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "تمام، هذا هو."
+    text: "تمام، هذا هو."
+    check: "short reply sounds natural and Saudi, not MSA or Egyptian; no clipped start"
+  - id: t-sa02
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "سعر الجالكسي S25 Ultra عندنا ٣٤٩٩ ريال."
+    text: "سعر الجالكسي S25 Ultra عندنا ٣٤٩٩ ريال."
+    check: "Arabic-Indic ٣٤٩٩ said as ثلاثة آلاف وأربعمية وتسعة وتسعين; 'S25 Ultra' said in English (اس خمسة وعشرين ألترا), not spelled letter by letter"
+  - id: t-sa03
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "الآيباد برو بشريحة M4 ومساحة 256GB سعره 4,299 ر.س."
+    text: "الآيباد برو بشريحة M4 ومساحة 256 جيجا سعره 4299 ريال."
+    check: "M4 as إم فور / إم أربعة; 256 as ميتين وستة وخمسين; 4299 as a whole number with ريال, not digit by digit"
+  - id: t-sa04
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "أبشر، أضفت سماعة Sony WH-1000XM6 للسلة."
+    text: "أبشر، أضفت سماعة Sony WH-1000XM6 للسلة."
+    check: "'Sony' in English; WH-1000XM6 read as a model number (دبليو إتش ألف إكس إم ستة), the hyphen silent"
+  - id: t-sa05
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "تبغى الأسود ولا الأبيض؟"
+    text: "تبغى الأسود ولا الأبيض؟"
+    check: "a question: rising tone at the end; Saudi تبغى"
+  - id: t-sa06
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "تقدر ترجع المنتج خلال 14 يوم من الاستلام إذا كان بحالته الأصلية ومعه الفاتورة. الاسترجاع مجاني للطلبات فوق 200 ريال، وأقل من كذا نخصم 25 ريال رسوم شحن. المبلغ يرجع لنفس طريقة الدفع خلال 5 إلى 7 أيام عمل. وإذا المنتج فيه عيب مصنعي، نبدله لك على طول بدون أي رسوم."
+    text: "تقدر ترجع المنتج خلال 14 يوم من الاستلام إذا كان بحالته الأصلية ومعه الفاتورة. الاسترجاع مجاني للطلبات فوق 200 ريال، وأقل من كذا نخصم 25 ريال رسوم شحن. المبلغ يرجع لنفس طريقة الدفع خلال 5 إلى 7 أيام عمل. وإذا المنتج فيه عيب مصنعي، نبدله لك على طول بدون أي رسوم."
+    check: "long support answer: steady pace and voice over 4 sentences, pauses at sentence ends; 14, 200, 25 and '5 إلى 7' each said right"
+  - id: t-sa07
+    lang: ar
+    dialect: gulf
+    locale: ar-SA
+    written: "البكسل 9 برو بـ 2,499 SAR وفيه منه 512GB."
+    text: "البكسل 9 برو بـ 2499 ريال وفيه منه 512 جيجا."
+    check: "بكسل تسعة برو; 2499 as ألفين وأربعمية وتسعة وتسعين ريال; 512 جيجا"
+  # --- Egyptian Arabic -----------------------------------------------------------------------
+  - id: t-eg01
+    lang: ar
+    dialect: egyptian
+    locale: ar-EG
+    written: "أيوه، موجود."
+    text: "أيوه، موجود."
+    check: "short reply sounds Egyptian (أيوه), not Gulf"
+  - id: t-eg02
+    lang: ar
+    dialect: egyptian
+    locale: ar-EG
+    written: "السماعة دي سعرها 1,850 ج.م بس."
+    text: "السماعة دي سعرها 1850 جنيه بس."
+    check: "1850 as ألف وتمنمية وخمسين جنيه (Egyptian number words)"
+  - id: t-eg03
+    lang: ar
+    dialect: egyptian
+    locale: ar-EG
+    written: "بطارية 5000 mAh وشاشة 120 Hz، حلو أوي للألعاب."
+    text: "بطارية 5000 مللي أمبير وشاشة 120 هرتز، حلو أوي للألعاب."
+    check: "5000 مللي أمبير and 120 هرتز said as numbers with their units; Egyptian أوي"
+  - id: t-eg04
+    lang: ar
+    dialect: egyptian
+    locale: ar-EG
+    written: "عايز أضيفلك الـ iPhone 16 Pro للسلة؟"
+    text: "عايز أضيفلك الـ iPhone 16 Pro للسلة؟"
+    check: "'iPhone 16 Pro' in English inside the Egyptian sentence, 16 said as sixteen or ستاشر, not 'one six'"
+  # --- English -------------------------------------------------------------------------------
+  - id: t-en01
+    lang: en
+    locale: en-US
+    written: "Sure, here it is."
+    text: "Sure, here it is."
+    check: "short reply natural, no clipped start"
+  - id: t-en02
+    lang: en
+    locale: en-US
+    written: "The Sony WH-1000XM6 is 2,999 SAR today."
+    text: "The Sony WH-1000XM6 is 2999 riyals today."
+    check: "model number read as W H one thousand X M six; 2999 as two thousand nine hundred ninety-nine riyals"
+  - id: t-en03
+    lang: en
+    locale: en-US
+    written: "Yes, the MacBook Air M4 with 1 TB is SAR 6,499."
+    text: "Yes, the MacBook Air M4 with 1 terabytes is 6499 riyals."
+    check: "M4 as 'M four'; 6499 as a whole number. The text carries the cascade's current 'terabytes' after 1 (a spoken-form defect): mark it apart, not against the voice"
+  - id: t-en04
+    lang: en
+    locale: en-US
+    written: "Do you want the 256GB or the 512GB?"
+    text: "Do you want the 256 gigabytes or the 512 gigabytes?"
+    check: "rising question tone; both sizes said as whole numbers"
+  - id: t-en05
+    lang: en
+    locale: en-US
+    written: "Your order ships in 2 to 3 days, and delivery to Riyadh is free over 200 SAR."
+    text: "Your order ships in 2 to 3 days, and delivery to Riyadh is free over 200 riyals."
+    check: "'Riyadh' pronounced right; '2 to 3 days' not '2 23 days'"
