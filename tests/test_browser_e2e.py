@@ -52,6 +52,7 @@ def shop(
     start: str = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}",
     voice: Any = None,
     viewport: tuple[int, int] = (1280, 860),
+    mobile: bool = False,
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open.
     With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams."""
@@ -95,9 +96,15 @@ def shop(
             browser = p.chromium.launch(
                 channel="chrome", headless=True, args=fake_mic if voice else []
             )
-            page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
+            page = browser.new_page(
+                viewport={"width": viewport[0], "height": viewport[1]},
+                is_mobile=mobile,
+                has_touch=mobile,
+            )
             page.goto(base + start.format(base=base))
-            page.locator("agent-widget .launcher").click()
+            launcher = page.locator("agent-widget .launcher")
+            # Emulated taps miss fixed elements on a zoomed-out mobile page: a DOM click.
+            launcher.dispatch_event("click") if mobile else launcher.click()
             yield page, model
             browser.close()
     finally:
@@ -730,6 +737,22 @@ def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> N
         drag(page, ".pill", (195, 500))
         playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
         playwright.expect(widget).not_to_have_attribute("data-minimised", "")
+
+
+def test_on_a_phone_a_page_wider_than_the_screen_does_not_push_the_sheet_off_it(
+    tmp_path: Path,
+) -> None:
+    # The test host's header is wider than 390 px: a phone browser widens its layout viewport to
+    # fit it, and a sheet sized by the layout viewport would hide its close button off screen.
+    with shop([], tmp_path, viewport=(390, 844), mobile=True) as (page, _):
+        page.wait_for_timeout(600)  # the opening animation
+        seen = page.evaluate("visualViewport.offsetLeft + visualViewport.width")
+        assert page.evaluate("document.documentElement.scrollWidth") > seen  # the page is too wide
+        for part in (".panel", ".close", ".send"):
+            assert box(page, part)["x"] + box(page, part)["width"] <= seen + 1, part
+        page.locator("agent-widget .close").dispatch_event("click")
+        launcher = box(page, ".launcher")
+        assert launcher["x"] >= 0 and launcher["x"] + launcher["width"] <= seen + 1
 
 
 def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Path) -> None:

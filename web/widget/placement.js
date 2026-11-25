@@ -34,6 +34,7 @@ export class Placement {
     PHONE.addEventListener("change", () => this.apply());
     if (globalThis.visualViewport) {
       for (const type of ["resize", "scroll"]) visualViewport.addEventListener(type, () => this.keyboard());
+      this.keyboard();
     }
   }
 
@@ -165,14 +166,19 @@ export class Placement {
       : `auto ${Math.round(innerWidth - r.right)}px ${bottom} auto`;
   }
 
-  /** The on-screen keyboard covers the bottom of the layout viewport: the sheet sits on it.
-   * A pinch zoom also shrinks the visual viewport; that is not a keyboard. */
+  /** Fit the phone sheet to what the visitor actually sees (the visual viewport): the on-screen
+   * keyboard covers the bottom of the layout viewport, and a shop page wider than the screen
+   * makes a phone browser widen its layout viewport, so `width: 100%` would push the sheet's
+   * close button off the screen. A pinch zoom also shrinks the visual viewport; then nothing
+   * is fitted (the visitor is looking at a detail of the page on purpose). */
   keyboard() {
     const vv = visualViewport;
     const zoomed = Math.abs(vv.scale - 1) > 0.01;
     const covered = zoomed ? 0 : Math.max(0, innerHeight - vv.height - vv.offsetTop);
     this.w.style.setProperty("--va-kb", `${Math.round(covered)}px`);
-    if (zoomed) this.w.style.removeProperty("--va-vvh");
-    else this.w.style.setProperty("--va-vvh", `${Math.round(vv.height)}px`);
+    for (const [name, value] of [["--va-vvh", vv.height], ["--va-vvw", vv.width], ["--va-vvl", vv.offsetLeft]]) {
+      if (zoomed) this.w.style.removeProperty(name);
+      else this.w.style.setProperty(name, `${Math.round(value)}px`);
+    }
   }
 }

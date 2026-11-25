@@ -333,20 +333,23 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
    on-screen keyboard (--va-kb, --va-vvh: placement.js). Its handle and header take the drags
    (touch-action: none), the conversation keeps its own scrolling. Minimised, it is a peek bar. */
 @media (max-width: 640px) {
-  :host([data-sheet]) .panel { inset: auto 0 var(--va-kb, 0px) 0; width: 100%; height: 55vh; height: 55dvh;
+  :host([data-sheet]) .panel { inset: auto auto var(--va-kb, 0px) var(--va-vvl, 0px); width: var(--va-vvw, 100%); height: 55vh; height: 55dvh;
     max-height: var(--va-vvh, 100dvh); box-sizing: border-box; padding-block-end: env(safe-area-inset-bottom);
     border-radius: var(--va-radius) var(--va-radius) 0 0; border-inline: 0; border-block-end: 0;
     transition: height var(--va-motion-panel) cubic-bezier(.2, .9, .3, 1); }
   :host([data-sheet="full"]) .panel { height: 100vh; height: 100dvh; border-radius: 0; }
   :host([data-dragging]) .panel { transition: none; }
   .handle { display: block; flex: none; height: 20px; touch-action: none; cursor: grab; position: relative; }
+  /* The launcher by the visible right edge too (placement.js), whatever the page's width. */
+  :host([dir="ltr"]) .launcher { inset-inline-end: auto;
+    left: calc(var(--va-vvl, 0px) + var(--va-vvw, 100vw) - var(--va-launcher-size) - var(--va-offset)); }
   .handle::before { content: ""; position: absolute; inset: 8px auto auto 50%; width: 40px; height: 5px; margin-inline-start: -20px;
     border-radius: 3px; background: color-mix(in srgb, var(--va-text) 28%, transparent); }
   header { touch-action: none; padding-block-start: 4px; }
   .stage { height: 160px; }
   .send, .mic { width: 46px; height: 46px; }
   .langs button { height: 32px; line-height: 32px; min-width: 34px; }
-  .pill { inset: auto 0 0 0; width: 100%; max-width: none; height: calc(76px + env(safe-area-inset-bottom));
+  .pill { inset: auto auto 0 var(--va-vvl, 0px); width: var(--va-vvw, 100%); max-width: none; height: calc(76px + env(safe-area-inset-bottom));
     padding: 14px 20px env(safe-area-inset-bottom); border-radius: var(--va-radius) var(--va-radius) 0 0;
     border-inline: 0; border-block-end: 0; touch-action: none; }
   .pill::before { content: ""; position: absolute; inset: 7px auto auto 50%; width: 40px; height: 5px; margin-inline-start: -20px;
