@@ -84,6 +84,16 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
   font-size: 20px; line-height: 1; cursor: pointer; color: var(--va-muted); }
 .close:hover { background: color-mix(in srgb, var(--va-text) 12%, transparent); }
 
+/* "Voice unavailable, type instead", with a retry. */
+.alert { display: flex; align-items: center; gap: 8px; margin: 8px 14px 0; padding: 8px 10px 8px 12px; border-radius: 14px;
+  font-size: 13px; line-height: 1.4; color: var(--va-text);
+  background: color-mix(in srgb, var(--va-danger) 10%, transparent); border: 1px solid color-mix(in srgb, var(--va-danger) 30%, transparent); }
+.alert[hidden] { display: none; }
+.alert-text { flex: 1; min-width: 0; }
+.alert-retry { flex: none; border: 1px solid currentColor; background: none; color: inherit; border-radius: 999px; padding: 5px 12px;
+  font: 600 12px var(--va-font); cursor: pointer; min-height: 32px; }
+.alert-retry[hidden] { display: none; }
+
 /* ---- voice stage: the orb that moves with real audio ---------------------------------------- */
 .stage { position: relative; flex: none; height: 168px; display: grid; place-items: center;
   border-block-end: 1px solid var(--va-line); animation: unfold var(--va-motion-panel) ease-out;
@@ -95,8 +105,11 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
 .stage-label { position: absolute; inset-block-end: 8px; margin: 0; font-size: 12px; font-weight: 600; letter-spacing: 0.3px;
   color: var(--va-muted); padding: 2px 10px; border-radius: 999px; pointer-events: none;
   background: color-mix(in srgb, var(--va-bg) 72%, transparent); }
-:host([data-voice="speaking"]) .stage-label { color: var(--va-accent-2); }
-:host([data-speech]) .stage-label { color: var(--va-accent); }
+:host([data-phase="speaking"]) .stage-label { color: var(--va-accent-2); }
+:host([data-phase="hearing"]) .stage-label, :host([data-phase="interrupted"]) .stage-label { color: var(--va-accent); }
+:host([data-phase="error"]) .stage-label, :host([data-phase="text-fallback"]) .stage-label { color: var(--va-danger); }
+/* Voice failed: the orb dims (still a button: a tap tries voice again). */
+:host([data-phase="error"]) .stage canvas, :host([data-phase="text-fallback"]) .stage canvas { opacity: 0.4; filter: saturate(0.3); }
 
 /* ---- looks: "orb" (default), "glass", "classic" ---------------------------------------------
    Tokens a host sets on agent-widget still apply (accents, radius, font), except the orb look's
@@ -162,8 +175,10 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; }
 :host([data-look="classic"]) .close { background: rgb(255 255 255 / 0.16); }
 :host([data-look="classic"]) header .status::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%;
   background: #4ade80; margin-inline-end: 6px; vertical-align: 1px; }
-:host([data-look="classic"][data-voice="speaking"]) header .status::before { background: #fbbf24; }
-:host([data-look="classic"][data-speech]) header .status::before { background: #f87171; animation: breathe 0.8s ease-in-out infinite; }
+:host([data-look="classic"][data-phase="speaking"]) header .status::before { background: #fbbf24; }
+:host([data-look="classic"][data-phase="error"]) header .status::before,
+:host([data-look="classic"][data-phase="text-fallback"]) header .status::before { background: #9ca3af; }
+:host([data-look="classic"][data-phase="hearing"]) header .status::before { background: #f87171; animation: breathe 0.8s ease-in-out infinite; }
 :host([data-look="classic"]) .panel { --va-glass: var(--va-bg); }
 :host([data-look="classic"]) .panel::before { display: none; }
 :host([data-look="classic"]) .stage { height: 140px; }

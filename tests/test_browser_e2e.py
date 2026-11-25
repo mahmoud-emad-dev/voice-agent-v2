@@ -9,6 +9,7 @@ skipped. Screenshots go to $VAGENT_E2E_ARTIFACTS when set.
 import asyncio
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -24,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 
 from tests.fake_voice import FakeVoice
 from vagent.adapters.outbound.llm.fake import FakeTextModel, Step
-from vagent.application.ports import ToolCall
+from vagent.application.ports import ModelError, ToolCall
 from vagent.application.realtime import (
     AudioOut,
     InputText,
@@ -600,3 +601,64 @@ def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Pa
         ask(page, "hello")
         assert page.evaluate("localStorage.getItem('vagent:demo-electronics:lang')") == "ar"
     assert "any other language, reply in Arabic" in model.calls[0][0]
+
+
+# ---- phases and the type-instead row ------------------------------------------------------
+
+WIDGET = "document.querySelector('agent-widget')"
+# Every data-phase the widget takes from now on, with the time it took it.
+RECORD_PHASES = f"""() => {{ const w = {WIDGET};
+  window.__phases = [[w.dataset.phase, performance.now()]];
+  new MutationObserver(() => {{ if (window.__phases.at(-1)[0] !== w.dataset.phase)
+    window.__phases.push([w.dataset.phase, performance.now()]); }})
+  .observe(w, {{ attributes: true, attributeFilter: ['data-phase'] }}); }}"""
+
+
+LISTENING = re.compile("^(listening|hearing)$")
+
+
+def start_voice(page: Any) -> None:
+    page.locator("agent-widget .mic").click()
+    playwright.expect(page.locator("agent-widget")).to_have_attribute("data-voice", "listening")
+
+
+def test_the_phase_follows_voice_with_a_beat_on_interruption(tmp_path: Path) -> None:
+    with shop([], tmp_path, voice=ScriptedVoice()) as (page, _):
+        widget = page.locator("agent-widget")
+        page.evaluate(RECORD_PHASES)
+        start_voice(page)
+        playwright.expect(widget).to_have_attribute("data-phase", "speaking", timeout=10000)
+        playwright.expect(page.locator("agent-widget .msg.assistant").nth(1)).to_have_text(
+            "The cheapest one is …", timeout=10000
+        )
+        playwright.expect(widget).to_have_attribute("data-phase", LISTENING)
+        page.locator("agent-widget .mic").click()  # stop
+        playwright.expect(widget).to_have_attribute("data-phase", "idle")
+        seen = page.evaluate("window.__phases")
+    names = [name for name, _ in seen]
+    assert names[:3] == ["idle", "opening", "listening"]
+    assert "speaking" in names and names[-1] == "idle"
+    # The interruption is a visible beat after the agent spoke, then back to listening (the
+    # fake microphone's tone may count as the visitor's speech: "hearing").
+    cut = names.index("interrupted")
+    assert names[cut - 1] == "speaking" and LISTENING.match(names[cut + 1])
+    assert 600 <= seen[cut + 1][1] - seen[cut][1] < 1500
+
+
+def test_when_voice_is_refused_the_visitor_is_offered_typing_and_a_retry(tmp_path: Path) -> None:
+    voice = FakeVoice()
+    voice.refuse(ModelError("rejected", "bad key"))
+    with shop([], tmp_path, voice=voice) as (page, _):
+        widget = page.locator("agent-widget")
+        page.locator("agent-widget .mic").click()
+        playwright.expect(widget).to_have_attribute("data-phase", "text-fallback")
+        alert = page.locator("agent-widget .alert")
+        playwright.expect(alert).to_contain_text("Voice unavailable — type instead")
+        focused = page.evaluate(f"{WIDGET}.shadowRoot.activeElement?.localName")
+        assert focused == "textarea"  # the caret is where they type
+        shot(page, "voice-text-fallback")
+        alert.locator(".alert-retry").click()  # the provider takes it this time
+        playwright.expect(widget).to_have_attribute("data-phase", LISTENING)
+        playwright.expect(alert).to_be_hidden()
+        page.locator("agent-widget .mic").click()
+        playwright.expect(widget).to_have_attribute("data-phase", "idle")

@@ -182,7 +182,9 @@ until voice ends (opening another page would end the conversation), so during vo
 agent names the section aloud and the page opens when the visitor stops. Voice never adds
 to the cart: the offer card's button does, as in text. If the connection drops (a network
 change, or the service restarting for a release), the widget reconnects to the same
-conversation for up to about 30 seconds before it ends voice.
+conversation for up to about 30 seconds before it ends voice. When voice cannot start or
+ends with an error, the panel says so in a row with a "try voice again" button, and the
+text box takes the caret.
 
 ## Page state the widget adds
 

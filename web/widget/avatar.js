@@ -3,7 +3,7 @@
 // eyes blink and look around, and the expression follows the voice state.
 //
 // Same shape as the Orb: `levels()` gives {mic, agent} (RMS, plus `bands` {low, mid, high}
-// when the caller has a spectrum), `state()` the voice state. With reduced motion the face
+// when the caller has a spectrum), `state()` the widget's phase. With reduced motion the face
 // keeps its expressions and its mouth but does not sway, wander or nod.
 
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -17,8 +17,9 @@ const MOODS = {
   speaking: { smile: 0.3, brow: 0.15, furrow: 0, squint: 0.05, gx: 0, gy: 0, tilt: 0 },
   happy: { smile: 1, brow: 0.3, furrow: 0, squint: 0.5, gx: 0, gy: 0, tilt: 2 },
 };
-// The widget's voice states, as moods.
-const MOOD_OF = { off: "idle", connecting: "thinking", reconnecting: "thinking", checking: "thinking" };
+// The widget's phases, as moods.
+const MOOD_OF = { launcher: "idle", error: "idle", "text-fallback": "idle", opening: "thinking",
+                  reconnecting: "thinking", hearing: "listening", interrupted: "listening" };
 
 // Geometry of the drawing (viewBox 0 0 200 200).
 const G = { eyeY: 104, eyeL: 86.5, eyeR: 113.5, eyeW: 8, eyeH: 3.6, browY: 95.5, mouthX: 100, mouthY: 137.5, mouthW: 8.8 };
@@ -78,7 +79,8 @@ export class Avatar {
     // A reply just ended: a short smile before listening again.
     if (this.wasSpeaking && !speaking) this.happyUntil = t + 1.2;
     this.wasSpeaking = speaking;
-    const moodName = t < this.happyUntil && voice === "listening" ? "happy" : MOOD_OF[voice] || voice;
+    const listening = (MOOD_OF[voice] || voice) === "listening";
+    const moodName = t < this.happyUntil && listening ? "happy" : MOOD_OF[voice] || voice;
     const mood = MOODS[moodName] || MOODS.idle;
     const { mic = 0, agent = 0, bands } = (this.running && this.levels()) || {};
     const s = this.s;
@@ -110,7 +112,7 @@ export class Avatar {
     ease("round", round, 12);
 
     for (const k of ["smile", "brow", "furrow", "squint", "tilt"]) ease(k, mood[k], 5);
-    ease("nod", voice === "listening" ? clamp(Math.sqrt(mic) * 3) : 0, 6);
+    ease("nod", listening ? clamp(Math.sqrt(mic) * 3) : 0, 6);
     ease("dots", moodName === "thinking" ? 1 : 0, 6);
 
     if (t > this.gaze.until) {

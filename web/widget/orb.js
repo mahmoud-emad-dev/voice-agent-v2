@@ -6,7 +6,9 @@
 // slowly, a sheen sweeping across it and a glint, inside thin halo rings. Listening turns the
 // core cyan and sends ripples out with the visitor's voice; speaking swells it with the
 // agent's voice; thinking or connecting makes its edge morph and its sheen spin faster.
-// Voice off: it breathes, with a microphone drawn on it (a tap starts voice).
+// Interrupted: a bright ring closes in on it (the agent stopped for the visitor). Reconnecting:
+// an arc runs round it. Voice off: it breathes, with a microphone drawn on it (a tap starts
+// voice); when voice failed the stylesheet dims it.
 //
 // It draws only while it is shown (voice on, or the orb look's idle orb, with the panel open).
 // With reduced motion it does not move on its own: it redraws a few times a second and only
@@ -19,7 +21,7 @@ const PINK = "#f472b6";
 const LISTEN = "#0891b2";
 
 export class Orb {
-  /** `levels()`: {mic, agent} RMS levels now; `state()`: the voice state ("listening", ...);
+  /** `levels()`: {mic, agent} RMS levels now; `state()`: the widget's phase ("listening", ...);
    * `face()`: true while a face is shown on the orb (then no microphone icon is drawn). */
   constructor(canvas, levels, state, reduceMotion, face = () => false) {
     this.canvas = canvas;
@@ -30,6 +32,7 @@ export class Orb {
     this.level = 0; // smoothed 0..1
     this.listen = 0; // 0..1: how far the core has turned to the listening colours
     this.ripples = []; // [born at, strength]: rings sent out by loud moments
+    this.cutAt = null; // when the last interruption began (its ring's start)
     this.running = false;
   }
 
@@ -68,9 +71,10 @@ export class Orb {
     ctx.clearRect(0, 0, w, h);
 
     const state = this.state();
-    const idle = !state || state === "off";
+    const idle = !state || ["idle", "launcher", "error", "text-fallback"].includes(state);
     const speaking = state === "speaking";
-    const busy = state === "connecting" || state === "reconnecting" || state === "checking";
+    const busy = state === "opening" || state === "reconnecting" || state === "thinking";
+    const listening = state === "listening" || state === "hearing" || state === "interrupted";
     const motion = this.reduceMotion ? 0 : 1;
     const { mic = 0, agent = 0 } = this.levels() || {};
     // Speech RMS is small (0.02-0.2): a curve that makes quiet speech visible without
@@ -79,7 +83,7 @@ export class Orb {
       : Math.min(1, Math.sqrt(Math.max(0, (speaking ? agent : mic) - 0.004)) * 2.6);
     const k = target > this.level ? 0.35 : 0.08; // fast attack, slow release
     this.level += (target - this.level) * (this.reduceMotion ? 1 : k);
-    this.listen += ((state === "listening" ? 1 : 0) - this.listen) * (this.reduceMotion ? 1 : 0.06);
+    this.listen += ((listening ? 1 : 0) - this.listen) * (this.reduceMotion ? 1 : 0.06);
     const level = this.level;
 
     const style = getComputedStyle(canvas);
@@ -100,6 +104,27 @@ export class Orb {
       ctx.arc(cx, cy, r0 * (1.05 + age * 0.9), 0, TAU);
       ctx.strokeStyle = rgba(this.listen > 0.5 ? CYAN : accent, (1 - age) * 0.5 * strength);
       ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    // Interrupted: one bright ring closing in, over 0.7 s (with reduced motion: held still).
+    if (state === "interrupted") this.cutAt ??= t;
+    else this.cutAt = null;
+    if (this.cutAt !== null) {
+      const age = motion ? Math.min(1, (t - this.cutAt) / 0.7) : 0.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r0 * (1.7 - age * 0.6), 0, TAU);
+      ctx.strokeStyle = rgba("#ffffff", 0.85 * (1 - age * 0.7));
+      ctx.lineWidth = 3;
+      ctx.stroke();
+    }
+    // Reconnecting: an arc running round the orb, the way a spinner does.
+    if (state === "reconnecting") {
+      const a = t * 4 * motion;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r0 * 1.32, a, a + TAU * 0.28);
+      ctx.strokeStyle = rgba(accent, 0.9);
+      ctx.lineWidth = 3;
+      ctx.lineCap = "round";
       ctx.stroke();
     }
     // Three thin halos that open with the voice.

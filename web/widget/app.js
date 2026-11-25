@@ -18,6 +18,7 @@ let SITE;
 let LOOK; // the host's choice of look (data-look on the loader), if any
 let AVATAR; // the host's face for the assistant (data-avatar on the loader), if any
 const MAX_LOG = 40;
+const INTERRUPT_BEAT_MS = 700;
 // Static icons (inline SVG, currentColor): no emoji font differences between phones.
 const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
   stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
@@ -50,7 +51,8 @@ const TEXT = {
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
     voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
-             speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…",
+             speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…", interrupted: "Go ahead…",
+             unavailable: "Voice unavailable — type instead", retry: "Try voice again",
              typing: "Voice is on: stop it to type",
              ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
                       provider_error: "Voice is not available right now: you can type instead.",
@@ -85,7 +87,8 @@ const TEXT = {
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
     voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
-             speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…",
+             speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…", interrupted: "تفضل…",
+             unavailable: "الصوت غير متاح — اكتب بدلًا منه", retry: "جرّب الصوت مرة أخرى",
              typing: "الصوت يعمل: أوقفه لتكتب",
              ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
                       provider_error: "الصوت غير متاح الآن: يمكنك الكتابة.",
@@ -130,7 +133,7 @@ class AgentWidget extends HTMLElement {
     this.api.visitorToken().then(() => {
       this.ui.mic.hidden = !this.api.voice;
       if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
-      this.stageFor(this.dataset.voice);
+      this.refresh();
     });
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
@@ -152,6 +155,7 @@ class AgentWidget extends HTMLElement {
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <button class="lang" type="button"></button><button class="forget" type="button"></button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
+        <p class="alert" role="alert" hidden><span class="alert-text"></span><button class="alert-retry" type="button" hidden></button></p>
         <div class="stage" hidden><button class="stage-orb" type="button"><canvas aria-hidden="true"></canvas></button>
           <div class="face" aria-hidden="true"></div><p class="stage-label" aria-hidden="true"></p>
           <p class="stage-caption" aria-hidden="true" dir="auto"></p></div>
@@ -162,10 +166,10 @@ class AgentWidget extends HTMLElement {
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
                 forget: $(".forget"), lang: $(".lang"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
-                stageCaption: $(".stage-caption"), face: $(".face") };
+                stageCaption: $(".stage-caption"), face: $(".face"),
+                alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry") };
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
-    this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {},
-                       () => (this.dataset.thinking !== undefined ? "checking" : this.dataset.voice),
+    this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                        matchMedia("(prefers-reduced-motion: reduce)").matches,
                        () => this.ui.face.childElementCount > 0);
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
@@ -177,6 +181,7 @@ class AgentWidget extends HTMLElement {
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
     this.ui.lang.addEventListener("click", () => this.switchLanguage());
+    this.ui.alertRetry.addEventListener("click", () => { this.voiceProblem = null; this.toggleVoice(); });
     this.ui.mic.addEventListener("click", () => this.toggleVoice());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
     // Typed text takes its own direction; the empty field (its placeholder) the widget's.
@@ -222,6 +227,7 @@ class AgentWidget extends HTMLElement {
     this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
     this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";
     this.ui.lang.setAttribute("aria-label", this.t.switchLang);
+    this.ui.alertRetry.textContent = this.t.voice.retry;
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
     this.ui.input.placeholder = this.t.placeholder;
@@ -231,6 +237,7 @@ class AgentWidget extends HTMLElement {
     this.ui.notice.hidden = this.noticeDays === null;
     this.ui.notice.textContent = this.noticeDays === null ? "" : this.t.notice(this.noticeDays);
     if (!this.busy) this.setStatus(this.t.ready);
+    this.refresh();
   }
 
   toggle(open) {
@@ -239,7 +246,7 @@ class AgentWidget extends HTMLElement {
     if (open) this.hideGreeting();
     if (open) this.launcherFace?.stop();
     else this.launcherFace?.start();
-    this.stageFor(open ? this.dataset.voice : "off");
+    this.refresh();
     if (open) this.ui.input.focus();
     else this.ui.launcher.focus();
   }
@@ -285,7 +292,9 @@ class AgentWidget extends HTMLElement {
     if (!text || this.busy || this.voice?.active) return;
     if (!retryText) { this.ui.input.value = ""; this.ui.input.dir = ""; this.addBubble("user", text); }
     this.busy = true;
+    this.voiceProblem = null; // they typed instead: the row has done its job
     this.ui.send.disabled = true;
+    this.refresh();
     this.effects.clear(); // an old highlight must not outlive the turn it belonged to
     this.setStatus(this.t.thinking, "busy");
     const reply = this.addBubble("assistant", "", false);
@@ -363,6 +372,7 @@ class AgentWidget extends HTMLElement {
     if (turn) this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
     this.busy = false;
     this.ui.send.disabled = false;
+    this.refresh();
     this.effects.leave(); // last: the reply is saved, so it is there on the next page
   }
 
@@ -378,6 +388,8 @@ class AgentWidget extends HTMLElement {
         const Link = webrtc ? (await import("./voice-livekit.js")).LiveKitLink : VoiceLink;
         this.voice = new Link(this.api, BASE, this.voiceEvents());
       } catch {
+        this.voiceProblem = "error";
+        this.refresh();
         return this.setStatus(this.t.voice.error.voice_unavailable, "error");
       } finally {
         this.voiceLoading = false;
@@ -385,6 +397,7 @@ class AgentWidget extends HTMLElement {
     }
     if (this.voice.active) return this.voice.stop();
     if (this.busy) return;
+    this.voiceProblem = null;
     this.effects.clear();
     const page = await this.pageToSend();
     const shopCart = await this.api.shopCart();
@@ -404,7 +417,7 @@ class AgentWidget extends HTMLElement {
       interim = null;
       if (this.dataset.thinking !== undefined) {
         delete this.dataset.thinking; // it was a noise: nothing to think about
-        this.stageFor(this.dataset.voice);
+        this.refresh();
       }
     };
     // A turn's bubbles go to the log when it is done, or when the connection drops mid-turn
@@ -439,7 +452,7 @@ class AgentWidget extends HTMLElement {
         this.host?.keepVoice?.(state !== "off"); // the visitor's clicks stay in the tab
         this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
-        this.stageFor(state);
+        this.refresh();
       },
       ready: (msg) => sessionStorage.setItem(this.sessionKey, msg.session_id),
       heard: (text) => {
@@ -459,7 +472,7 @@ class AgentWidget extends HTMLElement {
         if (on) delete this.dataset.thinking;
         if (on && !playing) this.stageCaption("user", "");
         else if (!playing && interim) this.dataset.thinking = "";
-        this.stageFor(this.dataset.voice);
+        this.refresh();
         if (on && !playing) {
           showInterim();
           this.setStatus(this.t.voice.hearing, "busy");
@@ -495,11 +508,17 @@ class AgentWidget extends HTMLElement {
           chain = chain.then(() => this.effects.run(command, { turn: msg.turn_id, seq: msg.seq + i }));
         });
       },
-      interrupted: () => { if (said) said.textContent += " …"; },
+      interrupted: () => {
+        if (said) said.textContent += " …";
+        // A short visible beat: the visitor sees the agent stopped for them.
+        clearTimeout(this.interruptTimer);
+        this.interruptTimer = setTimeout(() => { this.interruptTimer = null; this.refresh(); }, INTERRUPT_BEAT_MS);
+        this.refresh();
+      },
       turn_done: () => {
         finish();
         delete this.dataset.thinking;
-        this.stageFor(this.dataset.voice);
+        this.refresh();
       },
       error: (code) => {
         if (code !== "transport_failed") this.setStatus(this.t.voice.error[code] || this.t.failed, "error");
@@ -510,7 +529,8 @@ class AgentWidget extends HTMLElement {
         this.stageCaption("user", "");
         delete this.dataset.speech;
         delete this.dataset.thinking;
-        this.stageFor("off");
+        clearTimeout(this.interruptTimer);
+        this.interruptTimer = null;
         this.style.setProperty("--va-level", "0");
         if (reason === "transport_failed") {
           // WebRTC could not reach its server from here: the same voice over the socket.
@@ -529,26 +549,57 @@ class AgentWidget extends HTMLElement {
         const ended = this.t.voice.ended[reason];
         if (ended) this.setStatus(ended, "error");
         else if (!this.t.voice.error[reason]) this.setStatus(this.t.ready);
+        // Refused at the start (microphone, limits) or lost on the way: say so and offer
+        // typing, with the caret in the field. "superseded" is not a failure here.
+        this.voiceProblem = this.t.voice.error[reason] ? "error"
+          : ended && reason !== "superseded" ? "text-fallback" : null;
+        this.refresh();
+        if (this.voiceProblem && !this.ui.panel.hidden) this.ui.input.focus();
         this.effects.leave();
       },
     };
   }
 
-  /** The voice stage: shown with its orb running while voice is on and the panel open. */
-  stageFor(state) {
-    const voiceOn = !!state && state !== "off";
+  /** What the widget is doing now, as one word: derived from the voice link's state and the
+   * turn's signals (never stored on its own), set as data-phase for the orb, the face, the
+   * labels and the stylesheet. */
+  phase() {
+    if (this.ui.panel.hidden) return "launcher";
+    const voice = this.dataset.voice || "off";
+    if (voice === "off") return this.voiceProblem || (this.busy ? "thinking" : "idle");
+    if (this.interruptTimer) return "interrupted";
+    if (voice === "connecting") return "opening";
+    if (voice === "reconnecting" || voice === "speaking") return voice;
+    if (voice === "checking" || this.dataset.thinking !== undefined) return "thinking";
+    return this.dataset.speech !== undefined ? "hearing" : "listening";
+  }
+
+  /** Brings everything that reads the phase up to date: the stage (shown with its orb
+   * running while voice is on, or always in the orb look, with the panel open), its label
+   * and the "type instead" row. */
+  refresh() {
+    const phase = this.phase();
+    this.dataset.phase = phase;
+    const voice = this.dataset.voice || "off";
+    const v = this.t.voice;
+    const label = { idle: this.ui.mic.hidden ? this.t.title : v.start, opening: v.connecting, listening: v.listening,
+                    hearing: v.hearing, thinking: voice === "checking" ? v.checking : this.t.thinking, speaking: v.speaking,
+                    interrupted: v.interrupted, reconnecting: v.reconnecting, error: v.unavailable,
+                    "text-fallback": v.unavailable }[phase] || "";
+    const failed = phase === "error" || phase === "text-fallback";
+    this.ui.stageLabel.textContent = failed ? "" : label; // the row above says it, with its retry
+    this.ui.alert.hidden = !failed;
+    this.ui.alertText.textContent = v.unavailable;
+    this.ui.alertRetry.hidden = !failed || this.ui.mic.hidden;
+    const open = !this.ui.panel.hidden;
     // The orb look keeps its orb in view (it is the microphone); the others show it with voice.
-    const on = (voiceOn || this.dataset.look === "orb") && !this.ui.panel.hidden && !this.ui.mic.hidden;
+    const on = (voice !== "off" || this.dataset.look === "orb") && open && !this.ui.mic.hidden;
     this.ui.stage.hidden = !on;
-    this.ui.stage.querySelector(".stage-orb").setAttribute("aria-label", voiceOn ? this.t.voice.stop : this.t.voice.start);
+    this.ui.stage.querySelector(".stage-orb").setAttribute("aria-label", voice !== "off" ? v.stop : v.start);
     if (!on) {
       this.face?.stop();
       return this.orb.stop();
     }
-    const thinking = this.dataset.thinking !== undefined && state === "listening";
-    const hearing = this.dataset.speech !== undefined && state === "listening";
-    this.ui.stageLabel.textContent = !voiceOn ? this.t.voice.start
-      : thinking ? this.t.thinking : hearing ? this.t.voice.hearing : this.t.voice[state] || "";
     this.orb.start();
     this.face?.start();
   }
@@ -558,8 +609,7 @@ class AgentWidget extends HTMLElement {
   async mountAvatar() {
     const { Avatar } = await import(new URL("avatar.js", BASE).href);
     const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const state = () => (this.dataset.thinking !== undefined ? "checking" : this.dataset.voice);
-    this.face = new Avatar(this.faceSlot, () => this.voice?.levels?.() ?? {}, state, reduce);
+    this.face = new Avatar(this.faceSlot, () => this.voice?.levels?.() ?? {}, () => this.dataset.phase, reduce);
     this.launcherFace = new Avatar(this.shadowRoot.querySelector(".launcher-face"), () => ({}), () => "off", reduce);
     if (!this.ui.stage.hidden) this.face.start();
     if (!this.ui.launcher.hidden) this.launcherFace.start();
