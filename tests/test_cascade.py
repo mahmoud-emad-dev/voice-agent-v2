@@ -143,6 +143,21 @@ async def test_an_utterance_over_the_agent_without_a_takeover_is_not_a_turn() ->
     assert holds == ["hold", "release"] and not w.browser.of("interrupted")
 
 
+async def test_partial_words_are_live_captions_but_never_while_the_agent_is_heard() -> None:
+    w = World(tts=FakeTts(chunks=20, gap_s=0.05))
+    stream = await w.start()
+    stream.hear("بكام")
+    stream.hear("بكام البكسل")
+    assert (await w.browser.wait("partial", 2))["text"] == "بكام البكسل"
+    stream.say("بكام البكسل؟")
+    await w.browser.wait("state")
+    await asyncio.sleep(0.2)  # the reply is playing: what the STT hears may be its echo
+    stream.hear("echo of the reply")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert [m["text"] for m in w.browser.of("partial")] == ["بكام", "بكام البكسل"]
+
+
 async def test_a_takeover_stops_the_agent_and_its_words_start_the_next_turn() -> None:
     w = World(tts=FakeTts(chunks=40, gap_s=0.05))
     stream = await w.start()

@@ -1,0 +1,625 @@
+{
+ "brands": {
+  "amazon": {
+   "aliases": [
+    "امازون"
+   ],
+   "lines": [
+    "kindle",
+    "كيندل"
+   ]
+  },
+  "amazon-basics": {
+   "aliases": [
+    "امازون بيسكس",
+    "امازون"
+   ]
+  },
+  "anker": {
+   "aliases": [
+    "انكر"
+   ]
+  },
+  "apple": {
+   "aliases": [
+    "ابل",
+    "آبل"
+   ],
+   "lines": [
+    "iphone",
+    "ايفون",
+    "ipad",
+    "ايباد",
+    "macbook",
+    "ماك بوك",
+    "ماكبوك",
+    "airpods",
+    "ايربودز",
+    "اير بودز"
+   ]
+  },
+  "bose": {
+   "aliases": [
+    "بوز"
+   ]
+  },
+  "dji": {
+   "aliases": [
+    "دي جي اي"
+   ]
+  },
+  "fairphone": {
+   "aliases": [
+    "فيرفون"
+   ]
+  },
+  "google": {
+   "aliases": [
+    "جوجل",
+    "قوقل"
+   ],
+   "lines": [
+    "pixel",
+    "بكسل",
+    "بيكسل",
+    "chromecast",
+    "كروم كاست"
+   ]
+  },
+  "gopro": {
+   "aliases": [
+    "جوبرو",
+    "قوبرو"
+   ]
+  },
+  "jbl": {
+   "aliases": [
+    "جي بي ال"
+   ]
+  },
+  "kobo": {
+   "aliases": [
+    "كوبو"
+   ]
+  },
+  "logitech": {
+   "aliases": [
+    "لوجيتك"
+   ]
+  },
+  "meta": {
+   "aliases": [
+    "ميتا"
+   ],
+   "lines": [
+    "quest",
+    "كويست"
+   ]
+  },
+  "microsoft": {
+   "aliases": [
+    "مايكروسوفت"
+   ],
+   "lines": [
+    "xbox",
+    "اكس بوكس",
+    "surface",
+    "سيرفس"
+   ]
+  },
+  "nintendo": {
+   "aliases": [
+    "نينتندو"
+   ],
+   "lines": [
+    "nintendo switch",
+    "switch lite",
+    "switch oled",
+    "سويتش"
+   ]
+  },
+  "nothing": {
+   "aliases": [
+    "ناثنج"
+   ]
+  },
+  "philips-hue": {
+   "aliases": [
+    "فيليبس هيو",
+    "فيلبس"
+   ],
+   "lines": [
+    "hue",
+    "هيو"
+   ]
+  },
+  "raspberry-pi": {
+   "aliases": [
+    "راسبيري باي"
+   ]
+  },
+  "samsung": {
+   "aliases": [
+    "سامسونج",
+    "سامسونغ"
+   ],
+   "lines": [
+    "galaxy",
+    "جالكسي",
+    "جالاكسي",
+    "قالكسي",
+    "جلاكسي"
+   ]
+  },
+  "sonos": {
+   "aliases": [
+    "سونوس"
+   ]
+  },
+  "sony": {
+   "aliases": [
+    "سوني"
+   ],
+   "lines": [
+    "playstation",
+    "بلايستيشن",
+    "بلاي ستيشن",
+    "ps5",
+    "dualsense",
+    "دول سنس"
+   ]
+  }
+ },
+ "categories": {
+  "phones-tablets": {
+   "ar": "الجوالات والأجهزة اللوحية والساعات"
+  },
+  "smartphones": {
+   "ar": "الجوالات",
+   "aliases": [
+    "phone",
+    "phones",
+    "smartphone",
+    "mobile",
+    "cellphone",
+    "جوال",
+    "جوالات",
+    "موبايل",
+    "موبايلات",
+    "تليفون",
+    "تلفون",
+    "هاتف",
+    "هواتف"
+   ]
+  },
+  "tablets": {
+   "ar": "الأجهزة اللوحية والقارئات",
+   "aliases": [
+    "tablet",
+    "tablets",
+    "ipad",
+    "e-reader",
+    "ereader",
+    "تابلت",
+    "ايباد",
+    "لوحي",
+    "قارئ"
+   ]
+  },
+  "smartwatches": {
+   "ar": "الساعات الذكية",
+   "aliases": [
+    "smartwatch",
+    "watch",
+    "watches",
+    "ساعه",
+    "ساعات"
+   ]
+  },
+  "computers": {
+   "ar": "الكمبيوتر والمكتب"
+  },
+  "laptops": {
+   "ar": "اللابتوبات والأجهزة 2 في 1",
+   "aliases": [
+    "laptop",
+    "laptops",
+    "notebook",
+    "لابتوب",
+    "لاب توب",
+    "لابتوبات",
+    "حاسوب محمول",
+    "كمبيوتر محمول"
+   ]
+  },
+  "keyboards-mice": {
+   "ar": "الكيبوردات والماوس",
+   "aliases": [
+    "keyboard",
+    "keyboards",
+    "mouse",
+    "mice",
+    "كيبورد",
+    "لوحه مفاتيح",
+    "ماوس",
+    "فاره"
+   ]
+  },
+  "hubs-docks": {
+   "ar": "الموزعات ومحطات التوصيل",
+   "aliases": [
+    "hub",
+    "dock",
+    "docking",
+    "هب",
+    "موزع",
+    "هارد",
+    "drive"
+   ]
+  },
+  "stands-mounts": {
+   "ar": "الحوامل والقواعد",
+   "aliases": [
+    "stand",
+    "stands",
+    "mount",
+    "holder",
+    "ستاند",
+    "حامل",
+    "قاعده"
+   ]
+  },
+  "audio": {
+   "ar": "الصوتيات"
+  },
+  "headphones": {
+   "ar": "سماعات الرأس",
+   "aliases": [
+    "headphone",
+    "headphones",
+    "headset",
+    "سماعه",
+    "سماعات",
+    "هيدفون",
+    "سماعه راس",
+    "سماعات راس",
+    "over-ear",
+    "over ear",
+    "on-ear",
+    "on ear"
+   ]
+  },
+  "earbuds": {
+   "ar": "سماعات الأذن",
+   "aliases": [
+    "earbuds",
+    "earphones",
+    "earbud",
+    "headphones",
+    "headphone",
+    "سماعه",
+    "سماعات",
+    "ايربودز",
+    "سماعه اذن",
+    "سماعات اذن",
+    "في الاذن",
+    "buds",
+    "بودز",
+    "in-ear",
+    "in ear"
+   ]
+  },
+  "speakers": {
+   "ar": "مكبرات الصوت",
+   "aliases": [
+    "speaker",
+    "speakers",
+    "سماعه",
+    "سماعات",
+    "مكبر صوت",
+    "سبيكر"
+   ]
+  },
+  "microphones": {
+   "ar": "الميكروفونات",
+   "aliases": [
+    "microphone",
+    "mic",
+    "mics",
+    "مايك",
+    "مايكروفون",
+    "ميكروفون"
+   ]
+  },
+  "audio-accessories": {
+   "ar": "إكسسوارات الصوت"
+  },
+  "smart-home-tv": {
+   "ar": "المنزل الذكي والتلفزيون"
+  },
+  "smart-speakers": {
+   "ar": "السماعات والشاشات الذكية",
+   "aliases": [
+    "smart speaker",
+    "smart display",
+    "سماعه ذكيه",
+    "شاشه ذكيه"
+   ]
+  },
+  "smart-lighting": {
+   "ar": "الإضاءة الذكية",
+   "aliases": [
+    "bulb",
+    "bulbs",
+    "lights",
+    "lighting",
+    "لمبه",
+    "لمبات",
+    "اضاءه"
+   ]
+  },
+  "tvs-streaming": {
+   "ar": "التلفزيونات وأجهزة البث",
+   "aliases": [
+    "tv",
+    "television",
+    "streaming",
+    "تلفزيون",
+    "تلفاز",
+    "شاشه تلفزيون"
+   ]
+  },
+  "gaming": {
+   "ar": "الألعاب والواقع الافتراضي"
+  },
+  "consoles": {
+   "ar": "أجهزة الألعاب",
+   "aliases": [
+    "console",
+    "consoles",
+    "بلايستيشن",
+    "اكس بوكس",
+    "جهاز العاب",
+    "playstation",
+    "ps5",
+    "xbox",
+    "nintendo switch",
+    "switch lite",
+    "switch oled",
+    "سويتش"
+   ]
+  },
+  "controllers": {
+   "ar": "يدّات التحكم",
+   "aliases": [
+    "controller",
+    "gamepad",
+    "يد تحكم",
+    "دراع",
+    "جوستيك"
+   ]
+  },
+  "vr": {
+   "ar": "نظارات الواقع الافتراضي",
+   "aliases": [
+    "vr",
+    "headset vr",
+    "نظاره واقع افتراضي"
+   ]
+  },
+  "gaming-accessories": {
+   "ar": "إكسسوارات الألعاب"
+  },
+  "cameras-drones": {
+   "ar": "الكاميرات والدرونز"
+  },
+  "cameras": {
+   "ar": "الكاميرات",
+   "aliases": [
+    "camera",
+    "cameras",
+    "كاميرا",
+    "كاميرات"
+   ]
+  },
+  "drones": {
+   "ar": "الدرونز",
+   "aliases": [
+    "drone",
+    "drones",
+    "درون",
+    "درونز",
+    "طائره"
+   ]
+  },
+  "camera-accessories": {
+   "ar": "إكسسوارات الكاميرا"
+  },
+  "accessories": {
+   "ar": "الشحن والإكسسوارات"
+  },
+  "chargers": {
+   "ar": "الشواحن",
+   "aliases": [
+    "charger",
+    "chargers",
+    "شاحن",
+    "شواحن"
+   ]
+  },
+  "power-banks": {
+   "ar": "الباور بانك",
+   "aliases": [
+    "power bank",
+    "powerbank",
+    "باور بانك",
+    "باوربانك",
+    "شاحن متنقل"
+   ]
+  },
+  "batteries": {
+   "ar": "البطاريات",
+   "aliases": [
+    "battery",
+    "batteries",
+    "بطاريه",
+    "بطاريات",
+    "حجارة"
+   ]
+  },
+  "cables-adapters": {
+   "ar": "الكابلات والمحولات",
+   "aliases": [
+    "cable",
+    "cables",
+    "adapter",
+    "adapters",
+    "كابل",
+    "كيبل",
+    "سلك",
+    "وصله",
+    "محول"
+   ]
+  },
+  "cases-sleeves": {
+   "ar": "الأغطية والحقائب",
+   "aliases": [
+    "case",
+    "cases",
+    "sleeve",
+    "cover",
+    "bag",
+    "جراب",
+    "كفر",
+    "شنطه",
+    "حقيبه"
+   ]
+  }
+ },
+ "other_brands": [
+  "Lenovo",
+  "لينوفو",
+  "Xiaomi",
+  "شاومي",
+  "شاومى",
+  "Redmi",
+  "ريدمي",
+  "Huawei",
+  "هواوي",
+  "Honor",
+  "هونر",
+  "Oppo",
+  "اوبو",
+  "Vivo",
+  "فيفو",
+  "Realme",
+  "ريلمي",
+  "OnePlus",
+  "ون بلس",
+  "Motorola",
+  "موتورولا",
+  "Nokia",
+  "نوكيا",
+  "Dell",
+  "ديل",
+  "HP",
+  "اتش بي",
+  "Asus",
+  "اسوس",
+  "Acer",
+  "ايسر",
+  "MSI",
+  "Razer",
+  "ريزر",
+  "LG",
+  "ال جي",
+  "Hisense",
+  "هايسنس",
+  "TCL",
+  "Panasonic",
+  "باناسونيك",
+  "Canon",
+  "كانون",
+  "Nikon",
+  "نيكون",
+  "Fujifilm",
+  "فوجي",
+  "Garmin",
+  "جارمن",
+  "Fitbit",
+  "فيتبيت",
+  "Beats",
+  "بيتس",
+  "Sennheiser",
+  "سنهايزر",
+  "Marshall",
+  "مارشال",
+  "Belkin",
+  "بيلكن",
+  "Ugreen",
+  "يوجرين",
+  "Baseus",
+  "باسيوس",
+  "Nvidia",
+  "انفيديا",
+  "AMD",
+  "Intel",
+  "انتل",
+  "Tecno",
+  "تكنو",
+  "Infinix",
+  "انفنكس",
+  "GeForce",
+  "RTX",
+  "Radeon",
+  "Ryzen"
+ ],
+ "other_categories": [
+  "refrigerator",
+  "refrigerators",
+  "fridge",
+  "fridges",
+  "ثلاجه",
+  "ثلاجات",
+  "تلاجه",
+  "تلاجات",
+  "washing machine",
+  "washing machines",
+  "غساله",
+  "غسالات",
+  "air conditioner",
+  "air conditioners",
+  "مكيف",
+  "مكيفات",
+  "تكييف",
+  "microwave",
+  "ميكروويف",
+  "مايكرويف",
+  "oven",
+  "فرن",
+  "vacuum cleaner",
+  "مكنسه كهربائيه",
+  "printer",
+  "printers",
+  "طابعه",
+  "طابعات",
+  "graphics card",
+  "graphics cards",
+  "كرت شاشه",
+  "كارت شاشه",
+  "كروت شاشه",
+  "router",
+  "راوتر",
+  "projector",
+  "بروجكتور",
+  "بروجكتر",
+  "perfume",
+  "perfumes",
+  "عطر",
+  "عطور",
+  "furniture",
+  "اثاث",
+  "clothes",
+  "ملابس"
+ ]
+}

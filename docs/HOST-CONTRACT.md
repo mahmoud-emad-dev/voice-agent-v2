@@ -1,7 +1,8 @@
 # Host contract: embedding the agent widget
 
-The widget is one module script. A site loads it and implements a small page API; the
-widget never edits the site's DOM. It reads what the visitor sees, asks the page to show
+The widget is one module script. A site loads it and implements a small page API (or, on a
+WooCommerce shop, declares its page actions, below); the widget never edits the site's DOM
+outside that contract. It reads what the visitor sees, asks the page to show
 things through that API, and draws its own highlight around elements the page locates.
 
 ```html
@@ -78,17 +79,70 @@ The agent's server sends only these semantic commands, derived from verified too
 
 | command | widget action |
 |---|---|
-| `show_products` | `showSearch(search)`, so the page shows the same filters, order and products the agent used |
+| `show_products` | `showSearch(search)`, so the page shows the same filters, order and products the agent used; its `cards` (the first three products) are shown by the widget as a row of cards in the conversation, each with Open; hosts ignore them |
 | `highlight_products` | `locate(id, {reveal: true})` for each id, scroll the first into view, draw numbered rings; replaced by the next highlight, removed when the element leaves the page, at the next message, or after a few seconds |
-| `show_product_preview` | a card in the conversation (photo, name, price, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
+| `show_product_preview` | a card in the conversation (photo, name, price and old price when on sale, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart()` |
 | `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart`, reads the storefront's cart (same origin) and says "added" only when the line is there (otherwise "added to another cart: reload", acked as a failed `cart_mirror`), and fires the storefront's `wc-blocks_added_to_cart` event ([ADR 0009](adr/0009-shop-cart.md)) |
 
 | `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
 | `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
+| `navigate` | `{page, product_id?, options?, category?, topic?}`: show one of the shop's pages, `product` (with these options selected), `quick_view` (the product in a window over the page), `category`, `cart`, `checkout`, `home`, or `policy` (with `topic`: the shop's page for the policy the agent answered from). A host with `navigate(command)` maps it to its own address; others get `openProduct`, `openCart` or a category search. An opened product is framed |
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.
+
+## WooCommerce: page actions without host code
+
+A WooCommerce shop needs no `AgentHost` of its own: it declares what the agent may do on its
+pages, and the widget's bridge (`web/widget/woo.js`) does it on the shop's real pages.
+`clients/woocommerce/vagent-companion.php` is a must-use plugin that prints everything below;
+a theme can print the markers itself and change the selectors with the `vagent_page_actions`
+filter.
+
+```html
+<script type="application/json" id="vagent-site">
+{"version": 1, "platform": "woocommerce",
+ "actions": ["navigate", "search", "highlight", "quick_view", "select_options", "cart_drawer"],
+ "content": "#content", "cart_drawer": ".site-header-cart", "cart_count": ".site-header-cart .count",
+ "urls": {"home": "/", "shop": "/shop/", "cart": "/cart/", "checkout": "/checkout/"},
+ "policies": {"returns": "/refund_returns/#returns", "warranty": "/refund_returns/#warranty"}}
+</script>
+```
+
+| field | meaning |
+|---|---|
+| `actions` | the allow-list; anything else is refused and acked as failed. `navigate`: open product, category, cart, checkout and home pages; `search`: show searches on the listing (filters, sort); `quick_view`; `select_options`: choose a product's options on its page; `cart_drawer`: open the cart after the visitor added a line; `highlight`: frame products |
+| `content` | the element that holds a page's content: it is swapped when a page opens in the tab |
+| `cart_drawer`, `cart_count` | the theme's cart drawer (opened with the classes `vagent-open` and `focus`) and cart count |
+| `urls` | the shop's own addresses; only this origin is ever opened |
+| `policies` | optional: the shop's page for each policy topic, with the section's id after `#`. After answering from a policy the agent opens that page and frames the section; a topic with no page is declined quietly (acked `rejected`) |
+
+The shop's pages carry `<span hidden data-vagent-sku="SKU">` in each product card and on the
+product page, and optionally `data-vagent-section="name"` on sections. A listing URL with
+`?vagent_ids=SKU,SKU` shows exactly those products in that order (with the shop's other
+filters). The bridge reads product and category addresses from the Store API
+(`/wp-json/wc/store/v1/products?sku=`, `/products/categories`).
+
+Searches use the shop's own filters where they exist (category page, `product_brand`,
+`min_price`, `max_price`, `orderby`); a search the filters cannot express (words, a use, a
+colour, an option, stock) or a complete answer shows exactly the agent's products.
+
+Pages open in the tab: the bridge fetches the page, swaps `content` (and the header cart),
+updates the address and the history, starts WooCommerce's variation forms and gallery, and
+fires `vagent:navigated` on `document` for the theme's own scripts. The widget, and a voice
+conversation, live on; while voice is on, the visitor's own clicks on the shop's links (not
+checkout) open in the tab too, and the voice session is told the new page. A page that
+cannot be fetched or swapped is loaded normally (voice then ends; the conversation does not).
+
+## Language
+
+The widget shows an AR/EN switch. Its default is the page's language (`<html lang>`, by its
+prefix: `en-US` is English); a visitor's choice is kept in `localStorage`
+(`vagent:<site>:lang`) and sent as the page state's `lang`. The agent replies only in Arabic
+or English, in the site's dialect for Arabic; to any other language it replies in the chosen
+one. Voice speaks the chosen language; while voice is on the switch waits, and a press on it
+says to stop voice first.
 
 ## What the widget keeps in the browser
 
@@ -96,7 +150,8 @@ On load the widget asks the agent for a visitor token for its site
 (`POST /api/v1/widget/bootstrap`) and keeps it in the site's `localStorage`
 (`vagent:<site>:visitor`), so a returning browser is the same anonymous visitor; every call
 then carries it as `Authorization: Bearer`. The current conversation's session id is kept
-in `sessionStorage` (the tab). Neither holds anything about the person.
+in `sessionStorage` (the tab). Where the visitor moved the panel is kept in `localStorage`
+(`vagent:<site>:pos`). None of these holds anything about the person.
 
 ## Voice
 
@@ -120,8 +175,10 @@ the browser's echo cancellation, noise suppression and gain control; on the sock
 echo cancellation is not available, it is muted while the agent speaks (the agent can then
 not be interrupted by voice); over WebRTC there is no such fallback. While the visitor
 speaks the microphone button shows the level and their words appear as they speak where
-the browser can recognise speech from the microphone track (desktop Chrome); the agent's own
-transcript replaces them once the turn ends. Spoken turns are saved to the same conversation as
+the browser can recognise speech from the microphone track (desktop Chrome); when the agent
+streams the visitor's words itself (a voice message `{"type": "partial", "text": ...}`, the
+words so far), those are shown instead, on every device, and the browser's recognizer is not
+used for that session. The agent's final transcript replaces them once the turn ends. Spoken turns are saved to the same conversation as
 typed ones. While voice is on, typing waits (stop voice to type); when voice ends (the
 visitor, its time limit, or an error) the text box works as before. Page commands from a
 spoken turn are the same as from a typed one, with one exception: `go_to_page` waits
@@ -129,7 +186,20 @@ until voice ends (opening another page would end the conversation), so during vo
 agent names the section aloud and the page opens when the visitor stops. Voice never adds
 to the cart: the offer card's button does, as in text. If the connection drops (a network
 change, or the service restarting for a release), the widget reconnects to the same
-conversation for up to about 30 seconds before it ends voice.
+conversation for up to about 30 seconds before it ends voice. When voice cannot start or
+ends with an error, the panel says so in a row with a "try voice again" button, and the
+text box takes the caret.
+
+## Panel
+
+The panel can be minimised without ending anything (voice goes on): a pill at its corner,
+or on a phone a peek bar at the bottom, shows what the agent is doing and its current words;
+a tap or Enter brings it back. On a phone the panel is a bottom sheet (half or full height)
+dragged by its handle or header, and kept above the on-screen keyboard. On wider screens it
+is dragged by its header or moved with Alt + arrow keys, always inside the window; a double
+click on the header puts it back in its corner. `agent-widget` carries `data-phase`
+(`launcher`, `idle`, `opening`, `listening`, `hearing`, `thinking`, `speaking`,
+`interrupted`, `reconnecting`, `error`, `text-fallback`) for a site's own styling or tests.
 
 ## Page state the widget adds
 

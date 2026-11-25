@@ -137,6 +137,7 @@ export class LiveKitLink extends VoiceLink {
   agentLevel(rms) {
     if (!this.ctx) return;
     const now = performance.now();
+    this.agentRms = rms;
     if (rms > SOUND_RMS) {
       this.lastSound = now;
       if (!this.playing) this.playerEvent({ type: "started", at: this.ctx.currentTime });
@@ -163,15 +164,33 @@ export class LiveKitLink extends VoiceLink {
           timing.concealedMs = Math.max(0, Math.round((audible(now) - audible(before)) / 48));
           timing.concealments = Math.max(0, (now.concealmentEvents || 0) - (before.concealmentEvents || 0));
         }
+        return this.route(track, timing);
       },
       () => {},
     ).finally(() => super.report(turnId));
+  }
+
+  /** How the agent's audio arrives (UDP or TCP, direct or relayed) and how long the browser
+   * buffers it: a phone that falls back to TCP is choppy whatever the agent does. */
+  async route(track, timing) {
+    const report = await track.receiver?.getStats().catch(() => null);
+    if (!report) return;
+    let pair;
+    report.forEach((s) => {
+      if (s.type === "candidate-pair" && s.state === "succeeded" && (s.nominated || !pair)) pair = s;
+      if (s.type === "inbound-rtp" && s.kind === "audio" && s.jitterBufferEmittedCount) {
+        timing.jitterBufferMs = Math.round((1000 * s.jitterBufferDelay) / s.jitterBufferEmittedCount);
+      }
+    });
+    const local = pair && report.get(pair.localCandidateId);
+    if (local?.protocol && local?.candidateType) timing.route = `${local.protocol}/${local.candidateType}`;
   }
 
   releaseAgent() {
     this.meter?.disconnect();
     this.agentTrack_?.detach().forEach((element) => element.remove());
     this.meter = this.agentAudio = this.agentTrack_ = this.lastStats = null;
+    this.agentRms = 0;
   }
 
   shutdown(reason) {

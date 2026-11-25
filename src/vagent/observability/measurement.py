@@ -422,6 +422,11 @@ class VoiceClientMetric(BaseModel):
     # since the previous turn, silence excluded: a choppy reply, as the visitor heard it.
     concealed_ms: int | None = Field(default=None, ge=0, le=3_600_000)
     concealment_events: int | None = Field(default=None, ge=0, le=1_000_000)
+    # WebRTC only: how the agent's audio reached the browser ("udp/host", "tcp/relay", ...):
+    # TCP or a relay alone can make a reply choppy on a phone network.
+    route: str | None = Field(default=None, max_length=40, pattern=r"^[a-z]{2,5}/[a-z]{2,6}$")
+    # WebRTC only: the browser's average jitter buffer delay for the agent's audio so far.
+    jitter_buffer_ms: int | None = Field(default=None, ge=0, le=60000)
     # Whether the browser showed the visitor's words live while they spoke.
     live_caption: bool | None = None
 

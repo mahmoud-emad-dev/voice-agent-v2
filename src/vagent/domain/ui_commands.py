@@ -10,24 +10,42 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.domain.events import SearchFilters
+from vagent.domain.events import PageKind, SearchFilters
 
 
 class _Command(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+MAX_CARDS = 3
+
+
+class ProductCard(_Command):
+    """A product's facts for a card in the chat, from the catalog (no second lookup)."""
+
+    product_id: str
+    name: str  # in the visitor's language
+    price: float
+    regular_price: float | None = None  # only when the product is really on sale
+    currency: str
+    image: str | None  # relative to the storefront's base URL
+    key: str | None
+    in_stock: bool
+
+
 class ShowProducts(_Command):
     """Show this search on the listing: filters, order and the products found.
 
     One command rather than separate filter/sort/show steps, so the page never sits in a
-    half-applied state between them.
+    half-applied state between them. `cards`: the first products found, for the widget's
+    chat; the host page ignores them.
     """
 
     type: Literal["show_products"] = "show_products"
     search: SearchFilters
     product_ids: list[str]
     total: int
+    cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_CARDS)
 
 
 class HighlightProducts(_Command):
@@ -38,20 +56,10 @@ class HighlightProducts(_Command):
     reason: Literal["recommended", "referenced"]
 
 
-class ShowProductPreview(_Command):
-    """A small card for a product that is not on screen, without leaving the page.
-
-    Its facts come from the catalog, so the widget needs no second lookup.
-    """
+class ShowProductPreview(ProductCard):
+    """A small card for a product that is not on screen, without leaving the page."""
 
     type: Literal["show_product_preview"] = "show_product_preview"
-    product_id: str
-    name: str
-    price: float
-    currency: str
-    image: str | None  # relative to the storefront's base URL
-    key: str | None
-    in_stock: bool
 
 
 class OpenCart(_Command):
@@ -89,6 +97,21 @@ class HighlightSection(_Command):
     section: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
 
 
+class Navigate(_Command):
+    """Show a page of the shop in the visitor's tab: a product's page (with these options
+    selected), a quick view of a product over the current page, a category, the cart, the
+    checkout, the home page, or the shop's page for a policy the agent answered from (topic:
+    the policy id; the host shows it only if it declares a page for it). The widget maps it to
+    the site's own address for it; a voice conversation continues across it."""
+
+    type: Literal["navigate"] = "navigate"
+    page: PageKind
+    product_id: str | None = None
+    options: dict[str, str] = Field(default_factory=dict)
+    category: str | None = None
+    topic: str | None = None
+
+
 UICommand = Annotated[
     ShowProducts
     | HighlightProducts
@@ -96,7 +119,8 @@ UICommand = Annotated[
     | OpenCart
     | ShowCartProposal
     | GoToPage
-    | HighlightSection,
+    | HighlightSection
+    | Navigate,
     Field(discriminator="type"),
 ]
 UI_COMMAND_TYPES = frozenset(
@@ -108,5 +132,6 @@ UI_COMMAND_TYPES = frozenset(
         "show_cart_proposal",
         "go_to_page",
         "highlight_section",
+        "navigate",
     }
 )

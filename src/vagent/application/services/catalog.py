@@ -109,6 +109,13 @@ class CatalogService:
             if category.parent:
                 self._children.setdefault(category.parent, []).append(category.slug)
         self._categories = {c.slug: c for c in catalog.categories}
+        # A category named as the shop or a shopper names it ("Laptops", "laptop", "جوالات"),
+        # like brands below: models and visitors rarely use the slug itself.
+        self._category_words = {
+            normalize(word): c.slug
+            for c in catalog.categories
+            for word in (c.slug, c.slug.replace("-", " "), c.name.en, c.name.ar, *c.aliases)
+        }
         self._brands = {
             normalize(name): b.slug for b in catalog.brands for name in (b.slug, b.name, *b.aliases)
         }
@@ -127,6 +134,25 @@ class CatalogService:
 
     def find(self, product_id: str) -> Product | None:
         return self._by_id.get(product_id.strip().upper())
+
+    def named_in(self, text: str) -> list[Product]:
+        """The products whose full name (of at least two words, in either language) the text
+        contains: a visitor who names a product exactly means that product."""
+        words = f" {normalize(text)} "
+        return [
+            p
+            for p in self._catalog.products
+            if any(
+                len(name.split()) >= 2 and f" {name} " in words
+                for name in {normalize(p.name.en), normalize(p.name.ar)}
+            )
+        ]
+
+    def category_slug(self, name: str) -> str | None:
+        """The category a name stands for: its slug, its name in either language, an alias, or
+        the singular of an English name ("laptop" for Laptops)."""
+        word = normalize(name)
+        return self._category_words.get(word) or self._category_words.get(word + "s")
 
     def category_slugs(self) -> list[str]:
         """The categories that hold products, directly or through a sub-category: a shop's
@@ -178,7 +204,10 @@ class CatalogService:
     def _resolve(self, query: ProductQuery) -> ProductQuery:
         """Brand and colour names to slugs; reject what the catalog does not know."""
         if query.category and query.category not in self._categories:
-            raise CatalogError("unknown_category", "categories: " + ", ".join(self._categories))
+            slug = self.category_slug(query.category)
+            if slug is None:
+                raise CatalogError("unknown_category", "categories: " + ", ".join(self._categories))
+            query = replace(query, category=slug)
         brand = None
         if query.brand:
             brand = self._brands.get(normalize(query.brand))

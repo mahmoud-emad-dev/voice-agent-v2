@@ -395,6 +395,8 @@ def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> N
     )
     body = port._setup(setup)
     assert body["generationConfig"]["speechConfig"]["languageCode"] == "ar-EG"
+    # Heard as Arabic or English only: auto detection turned short Gulf phrases into German.
+    assert body["inputAudioTranscription"] == {"languageCodes": ["ar", "en"]}
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
     assert body["realtimeInputConfig"]["automaticActivityDetection"] == {
         "silenceDurationMs": 600,
@@ -609,18 +611,54 @@ async def test_a_takeover_after_the_provider_finished_still_cuts_the_stored_repl
     assert cut.endswith(" …") and len(cut) < len(reply) / 2
 
 
-async def test_speech_over_the_agent_pauses_it_at_once_and_a_takeover_then_stops_it() -> None:
+async def test_speech_over_the_agent_pauses_it_soon_and_a_takeover_then_stops_it() -> None:
     w = World(profile=APP)
     session, conn = await w.start()
     conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(4000) * 3))
     await w.browser.wait("state")
-    await session.audio(speech(100))  # speech starts: silent at once, not yet decided
+    await session.audio(speech(100))  # a first loud burst does not stop the agent yet
+    assert not w.browser.of("hold")
+    await session.audio(speech(100))  # 200 ms of speech: silent now, not yet decided
     await w.browser.wait("hold")
     assert not w.browser.of("interrupted")
     await session.audio(speech(400))  # still speaking: a takeover
     await w.browser.wait("interrupted")
     assert not w.browser.of("release")
     await w.stop()
+
+
+async def test_the_microphone_is_held_until_the_browser_says_the_agents_audio_drained() -> None:
+    # The room plays behind what was sent: past its due end the agent may still be heard,
+    # and its last words must not reach the provider as the visitor's.
+    w = World(profile=APP)
+    session, conn = await w.start()
+    conn.emit(InputText("tell me about the Sony"), AudioOut(quiet(150)))  # 0.1 s at 24 kHz
+    await w.browser.wait("state")
+    await asyncio.sleep(0.5)  # due to have ended, tail included
+    await session.audio(speech(100))
+    assert conn.audio[-1] == quiet(100)  # still held back
+    session.played_out()
+    await session.audio(speech(100))
+    assert conn.audio[-1] == speech(100)  # it has ended: straight through
+    await w.stop()
+
+
+def test_the_agents_own_echo_is_not_speech_but_a_voice_over_it_is() -> None:
+    # The agent's audio at about -15 dBFS; its echo comes back 20 dB lower (a leaky echo
+    # canceller on a speaker), louder than the fixed -40 dBFS level on its own: the line
+    # follows the agent, 10 dB above that echo.
+    agent = speech(2000)
+    echo = (np.frombuffer(agent, "<i2") // 10).astype("<i2").tobytes()
+    gate = BargeInGate(rate=16000, min_speech_ms=400, level_dbfs=-40, agent_db=-10)
+    gate.playing(agent, 16000, at=10.0)
+    assert gate.threshold(10.5) == pytest.approx(-25.2, abs=0.1)
+    assert not gate.push(echo[: 32 * 1000], now=10.5)
+    assert gate.push(speech(500), now=11.5)  # the visitor, as loud as the agent
+    # Just after it stopped, its echo still coming back is made silent; a voice is not.
+    assert gate.floor(echo[:640], now=12.5) == bytes(640)
+    assert gate.floor(speech(20), now=12.5) == speech(20)
+    # Once the agent's audio has played out, the fixed level applies again.
+    assert gate.threshold(14.5) == -40
 
 
 async def test_without_pause_on_speech_the_agent_plays_on_until_decided() -> None:

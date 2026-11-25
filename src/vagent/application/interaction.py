@@ -5,10 +5,13 @@ instruction: it maps DomainEvents, plus the page the visitor reported, to semant
 commands, the same way for every model. One dispatcher serves one turn, in two moments:
 
 - after each tool call (`on_events`), so the page moves while the answer is still coming:
-  a search shows its filters, order and products; a product looked up is highlighted if
-  it is on screen, or shown as a preview card if not; a cart read opens the cart;
+  a search shows its filters, order and products, its first products also as chat cards;
+  a product looked up is highlighted if it is on screen, or shown as a preview card if
+  not; a cart read opens the cart;
 - a help section shown (DocsSectionShown) opens its page, or frames the section when the
   visitor is on that page already;
+- a page the visitor asked for (PageRequested) is shown: product, quick view, category,
+  cart, checkout or home (`navigate`);
 - after the reply (`on_reply`): the products the reply actually names, among the products
   verified in this turn or visible on the page, are highlighted as recommended. Highlights
   therefore follow what the agent said and never point at a product from an older page.
@@ -27,16 +30,20 @@ from vagent.domain.events import (
     CartViewed,
     DocsSectionShown,
     DomainEvent,
+    PageRequested,
     PolicyViewed,
     ProductsFound,
     ProductViewed,
 )
 from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
+    MAX_CARDS,
     GoToPage,
     HighlightProducts,
     HighlightSection,
+    Navigate,
     OpenCart,
+    ProductCard,
     ShowCartProposal,
     ShowProductPreview,
     ShowProducts,
@@ -97,7 +104,10 @@ class InteractionDispatcher:
                 self._shown = list(event.product_ids)
                 return [
                     ShowProducts(
-                        search=event.search, product_ids=event.product_ids, total=event.total
+                        search=event.search,
+                        product_ids=event.product_ids,
+                        total=event.total,
+                        cards=[self._card(pid) for pid in event.product_ids[:MAX_CARDS]],
                     )
                 ]
             case ProductViewed(product_id=pid):
@@ -108,15 +118,28 @@ class InteractionDispatcher:
                     referenced = list(dict.fromkeys([*self._highlighted, pid]))[-MAX_HIGHLIGHT:]
                     self._highlighted = referenced
                     return [HighlightProducts(product_ids=referenced, reason="referenced")]
-                return [self._preview(pid)]
+                return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
                 return [OpenCart()]
-            case PolicyViewed():
-                return []
+            case PolicyViewed(topic=topic):
+                # The answer is in the reply; the shop's own page for it, if it has one, is
+                # opened beside it (the host knows its pages; one without simply declines).
+                return [Navigate(page="policy", topic=topic)]
             case DocsSectionShown(path=path, section=section):
                 if self.page and self.page.route == path:
                     return [HighlightSection(section=section)] if section else []
                 return [GoToPage(path=path, section=section)]
+            case PageRequested():
+                if event.page == "product" and event.product_id:
+                    self._found.append(event.product_id)
+                return [
+                    Navigate(
+                        page=event.page,
+                        product_id=event.product_id,
+                        options=event.options,
+                        category=event.category,
+                    )
+                ]
             case CartLineProposed():
                 assert self.catalog is not None  # only catalog tools propose lines
                 product = self.catalog.get(event.product_id)
@@ -134,13 +157,15 @@ class InteractionDispatcher:
                 ]
         return []
 
-    def _preview(self, product_id: str) -> ShowProductPreview:
-        assert self.catalog is not None  # only catalog tools view products
+    def _card(self, product_id: str) -> ProductCard:
+        """A product's card facts, named in the language the visitor chose on the page."""
+        assert self.catalog is not None  # only catalog tools find or view products
         product = self.catalog.get(product_id)
-        return ShowProductPreview(
+        return ProductCard(
             product_id=product.id,
-            name=product.name.en,
+            name=product.name.get(self.page.lang if self.page else "en"),
             price=product.price,
+            regular_price=product.regular_price if product.on_sale else None,
             currency=self.currency,
             image=product.image,
             key=", ".join(product.key_specs[:2]) or None,

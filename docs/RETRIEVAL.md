@@ -61,9 +61,15 @@ timing in the trace, and every one can be switched by the profile, so each is me
 | profile | legs | depth | fusion | top k |
 |---|---|---|---|---|
 | `products-lexical@v1` (development default) | exact + BM25 (k1 1.2, b 0.75), `full_v1` | 10 | none | 5 |
-| **`products-hybrid@v1`** (frozen candidate) | exact + BM25 + `gemini-embedding-2` at 768 dims | 10 + 10 | DBSF, equal weights | 5 |
+| **`products-hybrid@v2`** | exact + BM25 + `gemini-embedding-2` at 768 dims | 10 + 10 | DBSF, lexical weight 0.5 | 5 |
 | `policies-lexical@v1` | BM25 | 10 | none | 3 |
 | `policies-hybrid@v1` | BM25 + `gemini-embedding-2` at 768 dims | 10 + 10 | RRF k = 2 | 3 |
+
+`products-hybrid@v2` (half lexical weight) against v1 (equal weights), nDCG@5: dev .886 → .888,
+heldout .883 → .902, golden_v2 .960 → .968, release_r1 .940 → .936; on a 59-query Arabic and
+English set over a WooCommerce shop's synchronized catalog, two disjoint halves .930 → .943 and
+.916 → .966. Filters, abstention and hit@5 are unchanged on every set. Stop words on product text
+were tried too and not kept: they lowered heldout and release_r1.
 
 Reranker: off. Abstain thresholds: none (rules only). Unit vectors are stored per model, dims,
 template and text hash (`VAGENT_RETRIEVAL__VECTOR_DIR`); changing any of them rebuilds them at

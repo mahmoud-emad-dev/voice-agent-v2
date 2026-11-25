@@ -32,7 +32,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.application import live
-from vagent.application.cart import MAX_QUANTITY, mirror_cart
+from vagent.application.cart import MAX_QUANTITY, mirror_cart, options_in
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import ProductFilters, extract_filters
 from vagent.application.retrieval.service import RetrievalResult, evidence
@@ -43,10 +43,12 @@ from vagent.domain.commerce import CommerceError, OrderProof
 from vagent.domain.events import (
     CartLineProposed,
     CartViewed,
+    PageRequested,
     PolicyViewed,
     ProductsFound,
     ProductViewed,
     SearchFilters,
+    ShopPage,
 )
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
@@ -69,11 +71,22 @@ class SearchProductsArgs(_Args):
             "already given as category, brand, color, price or use."
         ),
     )
-    category: str | None = Field(default=None, json_schema_extra={"vocab": "category"})
+    category: str | None = Field(
+        default=None,
+        json_schema_extra={"vocab": "category"},
+        description=(
+            "The shop's category for the kind of product the visitor names (laptops, "
+            "headphones, gaming...), whatever language they use; the page then shows it."
+        ),
+    )
     brand: str | None = Field(
         default=None,
         max_length=40,
-        description="One brand name; a product line names its brand (Galaxy: Samsung).",
+        description=(
+            "One brand name, the maker of the products wanted; a product line names its brand "
+            "(Galaxy: Samsung). Accessories for a device are often made by others: for them "
+            "name the device in the query, not its brand here."
+        ),
     )
     color: str | None = Field(default=None, max_length=30, description="One color, in English.")
     min_price: float | None = Field(
@@ -205,6 +218,10 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         request.query, filters, within=[p.id for p in valid.products], limit=request.limit
     )
     products = [catalog.get(h.id) for h in result.hits]  # the catalog's price and stock
+    # A product named in full comes first even when a guessed category or brand left it out
+    # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
+    named = catalog.named_in(request.query)
+    products = list({p.id: p for p in [*named, *products]}.values())[: request.limit]
     products, _, verified = await _live(ctx, products, len(products), q)
     applied: dict[str, str | float | bool] = {"query": request.query}
     for key, value in (
@@ -221,7 +238,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied[key] = value
     applied["sort"] = "relevance"
     note = None
-    if result.trace.abstained:
+    if result.trace.abstained and not named:
         reason = result.trace.abstain_reason
         note = f"{reason}: say so; do not suggest products that were not returned"
     found = ProductsFound(
@@ -618,6 +635,74 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     )
 
 
+# ---- open_page ----------------------------------------------------------------------
+
+
+class OpenPageArgs(_Args):
+    page: ShopPage = Field(
+        description=(
+            "product: the product's own page; quick_view: the product in a window over the "
+            "page they are on; category: a category listing; cart; checkout; home."
+        )
+    )
+    product_id: str | None = Field(
+        default=None, max_length=40, description="For product and quick_view: the product id."
+    )
+    variant: str | None = Field(
+        default=None,
+        max_length=60,
+        description=(
+            'For product: the option values to select on its page, e.g. "black 256" '
+            "(from get_product options). Leave out what they have not chosen."
+        ),
+    )
+    category: str | None = Field(
+        default=None,
+        json_schema_extra={"vocab": "category"},
+        description="For category: the shop's category for the section they name (any language).",
+    )
+
+
+class PageResult(BaseModel):
+    shown: ShopPage
+    product: str | None = None
+    options: dict[str, str] | None = None
+    category: str | None = None
+    note: str = "Shown on the visitor's screen now. Nothing was added or bought."
+
+
+async def open_page(args: OpenPageArgs, ctx: ToolContext) -> ToolOutput:
+    """Checks what the page names against the catalog; the browser does the showing."""
+    catalog = _catalog(ctx)
+    product, options, category = None, {}, None
+    if args.page in ("product", "quick_view"):
+        if not args.product_id:
+            raise CatalogError("unknown_product", "give the id of the product to open")
+        product = catalog.get(args.product_id)
+        if args.page == "product" and args.variant:
+            options = options_in(product, args.variant, catalog)
+    elif args.page == "category":
+        category = catalog.category_slug(args.category or "")
+        if category not in catalog.category_slugs():
+            raise CatalogError("unknown_category", "use one of the shop's categories")
+    return ToolOutput(
+        PageResult(
+            shown=args.page,
+            product=product.name.en if product else None,
+            options=options or None,
+            category=category,
+        ),
+        (
+            PageRequested(
+                page=args.page,
+                product_id=product.id if product else None,
+                options=options,
+                category=category,
+            ),
+        ),
+    )
+
+
 # ---- lookup_order -----------------------------------------------------------------------
 
 # Failed lookups a conversation may make: the proof is not guessable, but a model talked
@@ -761,6 +846,23 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=propose_add_to_cart,
             requires=frozenset({"catalog", "cart"}),
+        ),
+        ToolSpec(
+            name="open_page",
+            description=(
+                "Show the visitor a page of this shop in their browser: a product's page "
+                "(with the options they chose selected), a quick view of a product, a "
+                "category, the cart, the checkout or the home page. Use it when they ask to "
+                "open, go to or see one ('open it', 'take me to the cart', 'show me the "
+                "headphones section'). To list, filter or sort products use search_products: "
+                "the page follows a search by itself. It only shows a page: nothing is added, "
+                "bought or paid."
+            ),
+            args=OpenPageArgs,
+            authority="read",
+            group="catalog",
+            handler=open_page,
+            requires=frozenset({"catalog"}),
         ),
         ToolSpec(
             name="lookup_order",

@@ -6,7 +6,9 @@ sentence by sentence as the model writes it (`Sentences`: none released while a 
 -> spoken form (application/spoken.py) -> TTS -> browser audio
 
 It speaks the browser protocol of VoiceSession (ready, heard, said, state, ui, interrupted,
-turn_done, closed), so the same widget and socket serve both lanes. It owns no business
+turn_done, closed), so the same widget and socket serve both lanes, plus `partial`: the
+streaming STT's words so far, a live caption the browser replaces each time (a widget that
+does not know it ignores it). It owns no business
 behaviour: a spoken turn is a typed turn whose message came from STT and whose reply is
 spoken. It owns the session like native voice does (`voice_active`): typed turns wait while
 it is open, and its own turns pass `spoken_by` so they are stored on channel "voice".
@@ -46,6 +48,7 @@ from vagent.application.interruption import (
 from vagent.application.ports import ModelError
 from vagent.application.speech import (
     Final,
+    Partial,
     SttConfig,
     STTPort,
     SttStream,
@@ -56,6 +59,7 @@ from vagent.application.speech import (
 from vagent.application.spoken import complete_sentences, first_chunk, spoken_form
 from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart
 from vagent.application.voice import PLAYBACK_TAIL_S, AudioBudget, EndReason, VoiceClient
+from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionKey, SessionMessage
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
@@ -238,6 +242,14 @@ class CascadeSession:
         with contextlib.suppress(ModelError):
             await self._stream.send_audio(pcm)
 
+    def played_out(self) -> None:
+        """The browser's playback drained: the cascade's gate keeps its own estimate."""
+
+    async def page_changed(self, page: PageState) -> None:
+        """The visitor's page moved: each cascade turn reads the session's page."""
+        if self._start is not None:
+            await self._service.voice_page(self._start, page)
+
     async def mic_paused(self) -> None:
         if self._stream is not None:
             with contextlib.suppress(ModelError):
@@ -247,6 +259,12 @@ class CascadeSession:
         if self._paused_at is not None:  # the rest waits in the browser until decided
             return True
         return time.monotonic() < self._playing_until + PLAYBACK_TAIL_S
+
+    def _captioned(self) -> bool:
+        """Whether words heard now are shown as the visitor's live caption. Not while the
+        agent is audible before a takeover: that speech may be its own echo or a backchannel,
+        and the visitor must never see the agent's words captioned as theirs."""
+        return self._took_over or not self._audible()
 
     def _talked_over(self, utterance: Final) -> bool:
         """Whether the utterance began while the agent was audible."""
@@ -323,6 +341,9 @@ class CascadeSession:
     async def _read(self, stream: SttStream) -> None:
         async for event in stream.events():
             self._words_heard(event.text, isinstance(event, Final))
+            if isinstance(event, Partial) and event.text.strip() and self._captioned():
+                # Live captions: the words so far (the browser replaces, never appends).
+                await self._client.message("partial", text=event.text[:MAX_MESSAGE_CHARS])
             if not isinstance(event, Final) or not event.text.strip():
                 continue
             if (

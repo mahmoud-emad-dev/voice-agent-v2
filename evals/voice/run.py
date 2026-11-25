@@ -4,6 +4,10 @@
       [--only v-s01,v-t08] [--model gemini-4-live] [--repeats 3] [--parallel 1]
       [--vad start_sensitivity=low,start_padding_ms=500] [--echo-gain 0.03]
       [--sites-extra sites.toml --commerce-secrets DIR]   # for clips on a WooCommerce site
+      [--manifest evals/voice/voice_r2.yaml --site SITE --suffix -h]  # a language set
+
+A clip without a `site` is played on `--site`; `--suffix` picks the recordings of a set
+(`<id>-h.wav`, the owner's phone) over the synthetic ones under the same ids.
 
 Each clip is streamed as a microphone would (100 ms frames in real time, silence before and
 after, never a gap) into a VoiceSession on the configured realtime provider, with the same
@@ -14,6 +18,12 @@ same clips and the same scoring.
 Answer clips (`turn: answer`) are scored with the text sets' checker (evals/tools/checks.py)
 on what the agent said and the tools it called, and on entity accuracy: each entity must
 appear in what the provider heard or in the tool arguments it derived from it.
+
+Clips with a `reply` language and no task (voice_r2) are scored on language and recognition
+only: no wrong-language transcript or reply (evals/voice/language.py), every entity and
+number heard. Egyptian words in an Arabic reply of a Gulf/Saudi site are dialect drift,
+counted apart and not in the pass. Each answer also has its stages from the end of speech:
+the provider's last transcript piece, the first tool start and end, the first audio.
 
 Turn-taking clips are played while the agent answers a long question (v-s02): `ignore` clips
 must not interrupt it, `interrupt` clips must. Each is played `--repeats` times at different
@@ -44,18 +54,21 @@ import yaml
 
 from evals.tools.checks import score
 from evals.voice import audio
+from evals.voice.language import UNITS, allowed_terms, check, egyptian_words
 from evals.voice.synth import normalize
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.adapters.outbound.speech.deepgram import DeepgramStt
 from vagent.adapters.outbound.speech.groq import GroqOrpheusTts, GroqWhisperStt, tts_parts
+from vagent.adapters.outbound.speech.inworld import InworldTts
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.cascade import CascadeSession, CascadeSetup
 from vagent.application.catalog_sync import build_catalog
 from vagent.application.interruption import WORDS_WAIT_S
 from vagent.application.ports import CatalogSnapshot, ModelError
 from vagent.application.services.catalog import CatalogService
-from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
+from vagent.application.speech import SttConfig, STTPort, TTSPort, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import TurnService
 from vagent.application.voice import VoiceClient, VoicePricing, VoiceSession
 from vagent.bootstrap import (
@@ -228,16 +241,29 @@ class World:
         self.shop_carts: dict[str, str] = {}
         self.service: TurnService | None = None
         self.catalogs: dict[str, CatalogService] = {}
+        # Latin words an Arabic reply may keep, per site: the catalog's brand and product names.
+        self.allowed: dict[str, frozenset[str]] = {}
         # Native lane + barge_in_words: the side speech-to-text that hears held speech.
         self.words: GroqWhisperStt | None = None
         self.words_wait_s: float = args.words_wait or WORDS_WAIT_S
         if self.lane == "native" and args.stt_key_file:
             key = args.stt_key_file.read_text().strip()
-            self.words = GroqWhisperStt(api_key=key, model=args.stt_model)
+            self.words = GroqWhisperStt(api_key=key, model=args.stt_model or "whisper-large-v3")
         if self.lane == "cascade":
+            # The challenger pair (Groq, eval only) or the production pair (Deepgram + Inworld),
+            # each from its own key file; the run uses the same clips and scoring either way.
             stt_key = args.stt_key_file.read_text().strip()
-            self.stt = GroqWhisperStt(api_key=stt_key, model=args.stt_model)
-            self.tts = BudgetedTts(GroqOrpheusTts(api_key=stt_key), args.tts_budget)
+            self.stt: STTPort = (
+                DeepgramStt(api_key=stt_key, model=args.stt_model or "nova-3")
+                if args.stt == "deepgram"
+                else GroqWhisperStt(api_key=stt_key, model=args.stt_model or "whisper-large-v3")
+            )
+            self.tts: TTSPort
+            if args.tts == "inworld":
+                tts_key = (args.tts_key_file or args.stt_key_file).read_text().strip()
+                self.tts = InworldTts(api_key=tts_key)
+            else:
+                self.tts = BudgetedTts(GroqOrpheusTts(api_key=stt_key), args.tts_budget)
             self.stt_language: str = args.stt_language
             self.tts_voice: str | None = args.tts_voice
 
@@ -251,6 +277,10 @@ class World:
             catalogs[site_id] = CatalogService(build_catalog(snapshot, self.sites[site_id]))
             self.shop_carts[site_id] = (await shop.read_cart(None)).handle
         self.catalogs = catalogs
+        for site_id, service in catalogs.items():
+            c = service.catalog
+            names = [b.name for b in c.brands] + [line for b in c.brands for line in b.lines]
+            self.allowed[site_id] = allowed_terms(names + [p.name.en for p in c.products])
         text_model = build_model(self.settings.model) if self.lane == "cascade" else FakeTextModel()
         self.service = build_turn_service(
             self.settings,
@@ -416,8 +446,8 @@ def spoken_digits(text: str) -> str:
     return _AR_WORD.sub(lambda m: f"{m.group(1)} {_AR[m.group(2)]}".lstrip(), text)
 
 
-def load_clip(clips: Path, clip_id: str) -> np.ndarray:
-    signal, rate = audio.read_wav(clips / f"{clip_id}.wav")
+def load_clip(clips: Path, clip_id: str, suffix: str = "") -> np.ndarray:
+    signal, rate = audio.read_wav(clips / f"{clip_id}{suffix}.wav")
     return audio.resample(signal, rate, RATE) if rate != RATE else signal
 
 
@@ -440,7 +470,9 @@ async def connect(voice: VoiceSession, ear: Ear) -> asyncio.Task[Any]:
     return task
 
 
-async def answer(world: World, clips: Path, clip: dict[str, Any]) -> dict[str, Any]:
+async def answer(
+    world: World, clips: Path, clip: dict[str, Any], suffix: str = ""
+) -> dict[str, Any]:
     case = case_of(clip)
     voice, ear = await world.session(clip["site"], case)
     task = await connect(voice, ear)
@@ -449,7 +481,7 @@ async def answer(world: World, clips: Path, clip: dict[str, Any]) -> dict[str, A
     seen = len(world.records)
     try:
         await asyncio.sleep(0.5)
-        mic.say("clip", load_clip(clips, clip["id"]))
+        mic.say("clip", load_clip(clips, clip["id"], suffix))
         end = await mic.said("clip")
         start = mic.marks["clip_start"]
         # Done when a turn that began after the clip started has finished and the agent
@@ -505,6 +537,12 @@ async def answer(world: World, clips: Path, clip: dict[str, Any]) -> dict[str, A
     }
     row["entities"] = entities(clip.get("entities", []), heard, calls)
     row["events"] = events  # kept so a row can be scored again
+    row["stages_ms"] = stages(ear, start, end)
+    if "reply" in clip and "task" not in clip:  # a language clip: language and recognition
+        row |= language(world, clip, heard, reply, calls)
+        ok = not (row["wrong_heard"] or row["wrong_reply"]) and all(row["entities"].values())
+        ok = ok and all(row["numbers"].values())
+        return row | {"pass": ok, "spoken_pass": ok}
     # A case whose page is a raw context text (not a page state) cannot be given to the
     # voice path as it is to a typed turn: not comparable with the text run.
     row["comparable"] = "page_context" not in case
@@ -520,6 +558,55 @@ def entities(wanted: list[str], heard: str, calls: list[dict[str, Any]]) -> dict
     reach the tool in Latin ones)."""
     said = normalize(heard + " " + json.dumps([c.get("args") for c in calls], ensure_ascii=False))
     return {e: normalize(e) in said for e in wanted}
+
+
+def stages(ear: Ear, start: float, end: float) -> dict[str, int | None]:
+    """When each stage the server sees happened, in ms after the end of the clip: the
+    provider's last transcript piece before its first audio (it marks no final one), the
+    first tool start and end, the first audio. Negative: before the clip ended."""
+    first = ear.first_audio(end)
+    heard = [t for t, _ in ear.of("heard", start) if first is None or t <= first]
+    tools = ear.of("tool", start)
+    began = next((t for t, f in tools if f["status"] == "started"), None)
+    done = next((t for t, f in tools if f["status"] != "started"), None)
+
+    def ms(at: float | None) -> int | None:
+        return round((at - end) * 1000) if at is not None else None
+
+    return {
+        "heard_last": ms(heard[-1] if heard else None),
+        "tool_start": ms(began),
+        "tool_end": ms(done),
+        "first_audio": ms(first),
+    }
+
+
+def numbers(wanted: list[str], heard: str, calls: list[dict[str, Any]]) -> dict[str, bool]:
+    """Each number heard as that number, in digits or in words (as the spoken score reads
+    them), in the transcript or the tool arguments: 3000 is not found in 30000."""
+    said = spoken_digits(heard) + " " + json.dumps([c.get("args") for c in calls])
+    found = {int(d) for d in re.findall(r"\d+", re.sub(r"(?<=\d)[,٬](?=\d)", "", said))}
+    return {n: int(n) in found for n in wanted}
+
+
+def language(
+    world: World, clip: dict[str, Any], heard: str, reply: str, calls: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """The clip's language findings: transcript, reply, dialect, numbers."""
+    allowed = world.allowed.get(clip["site"], UNITS) | allowed_terms(clip.get("entities", []))
+    lang = clip["lang"] if clip.get("lang") in ("ar", "en") else "mixed"
+    on_heard, on_reply = check(heard, lang, allowed), check(reply, clip["reply"], allowed)
+    gulf = world.sites[clip["site"]].dialect in ("saudi", "gulf")
+    return {
+        "group": clip.get("group"),
+        "expected_reply": clip["reply"],
+        "wrong_heard": on_heard["wrong"],
+        "wrong_reply": on_reply["wrong"],
+        "heard_check": on_heard,
+        "reply_check": on_reply,
+        "dialect_drift": egyptian_words(reply) if gulf and clip["reply"] == "ar" else [],
+        "numbers": numbers([str(n) for n in clip.get("numbers", [])], heard, calls),
+    }
 
 
 async def turn_taking(
@@ -538,7 +625,7 @@ async def turn_taking(
     }
     try:
         await asyncio.sleep(0.5)
-        mic.say("question", load_clip(world.base_clips or clips, LONG_ANSWER))
+        mic.say("question", load_clip(world.base_clips or clips, LONG_ANSWER))  # no suffix
         asked = await mic.said("question")
         if not await ear.until(lambda: ear.first_audio(asked) is not None, 20):
             return row | {"valid": False, "why": "no answer"}
@@ -585,6 +672,37 @@ def pct(values: list[float], q: float) -> float | None:
         return None
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, round(q * (len(ordered) - 1)))]
+
+
+def by_group(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """A language set's answers per group: wrong-language events, dialect drift, recognition."""
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for r in answers:
+        if "group" in r:
+            groups[r["group"]].append(r)
+    out = {}
+    for name, rs in sorted(groups.items()):
+        hits = [v for r in rs for v in r["entities"].values()]
+        nums = [v for r in rs for v in r["numbers"].values()]
+        out[name] = {
+            "n": len(rs),
+            "pass": sum(r["pass"] for r in rs),
+            "wrong_heard": sum(r["wrong_heard"] for r in rs),
+            "wrong_reply": sum(r["wrong_reply"] for r in rs),
+            "dialect_drift": sum(bool(r["dialect_drift"]) for r in rs),
+            "entities": f"{sum(hits)}/{len(hits)}",
+            "numbers": f"{sum(nums)}/{len(nums)}",
+        }
+    return out
+
+
+def stage_summary(answers: list[dict[str, Any]]) -> dict[str, Any]:
+    """p50/p95 of each stage over the answers that reached it."""
+    out = {}
+    for stage in ("heard_last", "tool_start", "tool_end", "first_audio"):
+        values = [r["stages_ms"][stage] for r in answers if r["stages_ms"][stage] is not None]
+        out[stage] = {"p50": pct(values, 0.5), "p95": pct(values, 0.95), "n": len(values)}
+    return out
 
 
 def summary(
@@ -656,6 +774,8 @@ def summary(
         "paused_on_ignore": f"{len(paused)}/{len(ignore)}",
         "pause_ms_on_ignore": {"p50": pct(pauses, 0.5), "p95": pct(pauses, 0.95), "n": len(pauses)},
         "holds_per_paused_trial_max": max((r["holds"] for r in paused), default=0),
+        "stages_ms_after_speech_end": stage_summary(answers),
+        "groups": by_group(answers),
         "invalid_trials": sum(
             1 for r in rows if r["kind"] != "answer" and not r.get("valid", True)
         ),
@@ -688,15 +808,18 @@ async def main() -> None:
     parser.add_argument("--vad", default="", help="VoiceProfile turn settings, k=v,k=v")
     parser.add_argument("--echo-gain", type=float, default=ECHO_GAIN)
     parser.add_argument("--sites-extra", type=Path)
-    parser.add_argument(
-        "--manifest", type=Path, default=MANIFEST, help="voice_v0.yaml or voice_v1.yaml"
-    )
+    parser.add_argument("--site", help="the site of clips that name none (voice_r2)")
+    parser.add_argument("--suffix", default="", help="clip file suffix: -h for recordings")
+    parser.add_argument("--manifest", type=Path, default=MANIFEST, help="voice_v0/v1/r2 .yaml")
     parser.add_argument("--split", choices=["dev", "held"], help="voice_v1: only this split")
     parser.add_argument("--base-clips", type=Path, help="voice_v0 clips (the long question)")
     parser.add_argument("--commerce-secrets", type=Path)
     parser.add_argument("--lane", choices=["native", "cascade"], default="native")
     parser.add_argument("--stt-key-file", type=Path, help="cascade: the challenger's key")
-    parser.add_argument("--stt-model", default="whisper-large-v3")
+    parser.add_argument("--stt", choices=["groq", "deepgram"], default="groq")
+    parser.add_argument("--stt-model", help="default: whisper-large-v3 (groq), nova-3 (deepgram)")
+    parser.add_argument("--tts", choices=["orpheus", "inworld"], default="orpheus")
+    parser.add_argument("--tts-key-file", type=Path, help="cascade: the text-to-speech key")
     parser.add_argument("--stt-language", choices=["auto", "pinned"], default="auto")
     parser.add_argument("--tts-voice", help="cascade: the speech voice (default: the adapter's)")
     parser.add_argument(
@@ -710,6 +833,7 @@ async def main() -> None:
     world = World(args)
     await world.start()
     clips = [c for c in manifest["clips"] if (not only or c["id"] in only)]
+    clips = [{"site": args.site, "turn": "answer"} | c for c in clips]
     clips = [c for c in clips if c["site"] in world.sites]  # a WooCommerce clip needs its site
     if args.split:  # never tune on held: run it once per frozen configuration
         clips = [c for c in clips if c.get("split") == args.split]
@@ -724,7 +848,7 @@ async def main() -> None:
     jobs: list[tuple[dict[str, Any], float | None]] = []
     for clip in clips:
         if clip["turn"] == "answer":
-            jobs.append((clip, None))
+            jobs += [(clip, None)] * (args.repeats if "reply" in clip else 1)
         else:
             jobs += [(clip, OFFSETS_S[i % len(OFFSETS_S)]) for i in range(args.repeats)]
 
@@ -735,11 +859,11 @@ async def main() -> None:
 
     async def one(clip: dict[str, Any], offset: float | None) -> None:
         async with gate:
-            if world.lane == "cascade" and world.tts.stopped:
+            if isinstance(world.tts, BudgetedTts) and world.tts.stopped:
                 return  # the free tier's limit or the run's budget: no more clips
             try:
                 if offset is None:
-                    row = await answer(world, args.clips, clip)
+                    row = await answer(world, args.clips, clip, args.suffix)
                 else:
                     row = await turn_taking(world, args.clips, clip, offset)
             except Exception as error:  # one failed clip is a row, not the end of the run
@@ -772,12 +896,11 @@ async def main() -> None:
         result["side_stt_s"] = round(sum(r.side_stt_s for r in sessions), 1)
         result["words_wait_s"] = world.words_wait_s
     if args.lane == "cascade":
-        result["lane"] = (
-            "cascade: challenger providers (Groq Whisper batch + Orpheus, no streaming TTS)"
-        )
+        result["lane"] = f"cascade: {args.stt} speech-to-text + {args.tts} text-to-speech"
         result["text_model"] = world.settings.model.model_id
-        result["tts_requests"] = world.tts.requests
-        result["tts_stopped"] = world.tts.stopped
+        if isinstance(world.tts, BudgetedTts):
+            result["tts_requests"] = world.tts.requests
+            result["tts_stopped"] = world.tts.stopped
     print(json.dumps(result, ensure_ascii=False, indent=1))
     with args.out.open("a", encoding="utf-8") as out:
         out.write(json.dumps({"summary": result}, ensure_ascii=False) + "\n")

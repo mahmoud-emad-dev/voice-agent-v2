@@ -22,7 +22,9 @@
 // after the visitor stops), so where the browser can listen to this same microphone track
 // (Chrome's SpeechRecognition.start(track)) its own words fill a caption as the visitor
 // speaks ("caption"). They are shown only; the provider's words replace them and are the
-// ones stored.
+// ones stored. A server that streams the visitor's words itself sends "partial" (the words so
+// far, each replacing the last); from the first one the browser's recognizer is stopped for
+// the session: one source of live words, and the same on every phone.
 
 const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
@@ -57,6 +59,7 @@ export class VoiceLink {
     this.closedReason = null;
     this.reconnects = 0;
     this.wasReady = false;
+    this.serverPartials = false;
     this.start_ = { page, shopCart };
     try {
       await this.openAudio();
@@ -140,15 +143,25 @@ export class VoiceLink {
         this.reconnects = 0;
         this.on.ready?.(msg);
         this.setState("listening");
-        if (!this.captions) this.startCaptions();
+        if (!this.captions && !this.serverPartials) this.startCaptions();
         break;
       case "state":
         if (msg.state === "speaking") this.setState("speaking");
         else if (msg.state === "reconnecting") this.setState("reconnecting");
         break;
       case "heard":
-        this.captionFrom = this.captionCount; // the provider's words replace the caption
+        // The provider's words replace the caption. The recognizer starts over for the next
+        // turn: its results are a short window it keeps rewriting (none final), which runs on
+        // across turns, so they cannot be split by index.
+        this.captions?.abort();
         this.on.heard?.(msg.text);
+        break;
+      case "partial":
+        if (!this.serverPartials) {
+          this.serverPartials = true;
+          this.stopCaptions();
+        }
+        if (typeof msg.text === "string" && msg.text.trim()) this.on.caption?.(msg.text.trim());
         break;
       case "said":
         this.on.said?.(msg.text);
@@ -204,15 +217,14 @@ export class VoiceLink {
   shutdown(reason) {
     if (!this.active) return;
     this.endCue();
-    const captions = this.captions;
-    this.captions = null;
-    captions?.abort();
+    this.stopCaptions();
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ctx?.close();
-    this.ctx = this.stream = this.mic = this.player = null;
+    this.ctx = this.stream = this.mic = this.player = this.outMeter = null;
+    this.micRms = 0;
     this.state = "off";
     this.on.closed?.(reason);
   }
@@ -240,6 +252,11 @@ export class VoiceLink {
     source.connect(this.mic).connect(sink).connect(this.ctx.destination);
     this.player = new AudioWorkletNode(this.ctx, "vagent-player", { numberOfInputs: 0, outputChannelCount: [1] });
     this.player.connect(this.ctx.destination);
+    // The agent's voice as played, for the widget's orb (WebRTC sets agentRms instead).
+    this.outMeter = this.ctx.createAnalyser();
+    this.outMeter.fftSize = 512;
+    this.player.connect(this.outMeter);
+    this.micRms = 0;
     this.mic.port.onmessage = ({ data }) => this.micFrame(data);
     this.player.port.onmessage = ({ data }) => this.playerEvent(data);
     this.playing = false;
@@ -262,7 +279,8 @@ export class VoiceLink {
       this.timing.speechEnd = this.lastSpeech;
       this.on.speech?.(false, this.playing);
     }
-    this.on.level?.(live ? rms : 0);
+    this.micRms = live ? rms : 0;
+    this.on.level?.(this.micRms);
     if (!live) return;
     // Half duplex without echo cancellation: silence instead of the agent's own voice.
     const out = !this.echoCancellation && this.playing ? new ArrayBuffer(pcm.byteLength) : pcm;
@@ -271,6 +289,19 @@ export class VoiceLink {
     // faster than speech (the server closes such a connection). Old audio is useless
     // anyway: drop frames while more than about a second is waiting.
     if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_QUEUED_BYTES) socket.send(out);
+  }
+
+  /** Levels now (RMS): the visitor's microphone and the agent's voice. */
+  levels() {
+    let agent = this.agentRms;
+    if (agent === undefined && this.outMeter) {
+      const buf = (this.levelBuf ??= new Float32Array(this.outMeter.fftSize));
+      this.outMeter.getFloatTimeDomainData(buf);
+      let sum = 0;
+      for (const v of buf) sum += v * v;
+      agent = Math.sqrt(sum / buf.length);
+    }
+    return { mic: this.micRms || 0, agent: agent || 0 };
   }
 
   play(buffer) {
@@ -302,6 +333,9 @@ export class VoiceLink {
       this.setState("speaking");
     } else if (data.type === "drained") {
       this.playing = false;
+      // The server holds the microphone back while the agent may still be heard: this tells
+      // it when the agent's audio really ended (the room plays behind what was sent).
+      this.send({ type: "drained" });
       if (this.state === "speaking") this.setState("listening");
     } else if (data.type === "flushed") {
       // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.
@@ -331,7 +365,9 @@ export class VoiceLink {
       echo_cancellation: this.echoCancellation,
       concealed_ms: t.concealedMs,
       concealment_events: t.concealments,
-      live_caption: this.captions !== null,
+      route: t.route,
+      jitter_buffer_ms: t.jitterBufferMs,
+      live_caption: this.captions !== null || this.serverPartials,
     });
     this.timing = {};
   }
@@ -367,14 +403,13 @@ export class VoiceLink {
     } catch {
       rec.processLocally = false;
     }
-    if (this.captions !== rec || !this.active) return;
+    if (this.captions !== rec || !this.active || this.serverPartials) return;
     rec.continuous = true;
     rec.interimResults = true;
     let failures = 0;
     rec.onresult = (event) => {
       let text = "";
-      for (let i = this.captionFrom; i < event.results.length; i++) text += event.results[i][0].transcript;
-      this.captionCount = event.results.length;
+      for (const result of event.results) text += result[0].transcript;
       // While the agent speaks the microphone may still carry a trace of its voice: no caption.
       if (text.trim() && (!this.playing || this.speaking)) this.on.caption?.(text.trim());
     };
@@ -385,19 +420,23 @@ export class VoiceLink {
     rec.onend = () => {
       if (this.captions !== rec || !this.active) return;
       if (failures >= 3) return void (this.captions = null); // not allowed here, or no service
-      this.captionFrom = this.captionCount = 0;
       try {
         rec.start(track);
       } catch {
         this.captions = null;
       }
     };
-    this.captionFrom = this.captionCount = 0;
     try {
       rec.start(track);
     } catch {
       this.captions = null;
     }
+  }
+
+  stopCaptions() {
+    const captions = this.captions;
+    this.captions = null; // first: its "end" then does not start it again
+    captions?.abort();
   }
 
   // ---- spoken wait -----------------------------------------------------------------------

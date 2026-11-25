@@ -24,7 +24,7 @@ from vagent.application.retrieval.text import (
     normalize,
     tokens,
 )
-from vagent.application.services.catalog import CatalogService
+from vagent.application.services.catalog import CatalogService, size_gb
 from vagent.domain.catalog import Product
 
 FilterSource = Literal["none", "tool_args", "rules"]
@@ -56,6 +56,9 @@ _ACCESSORY_CUES = {
     "accessories", "accessory", "for", "case", "cover", "charger", "cable", "stand",
     "اكسسوارات", "اكسسوار", "ل", "لل", "جراب", "كفر", "شاحن", "كابل", "حامل",
 }  # fmt: skip
+# "for" alone is a cue only when a device or brand follows it ("something for my laptop"),
+# not for a use ("a laptop for study", "جوال للتصوير").
+_BARE_FOR = {"for", "ل", "لل"}
 _ACCESSORY_CATEGORIES = {
     "chargers", "power-banks", "batteries", "cables-adapters", "cases-sleeves",
     "stands-mounts", "hubs-docks", "gaming-accessories", "camera-accessories",
@@ -153,6 +156,22 @@ def _amount(number: str, thousands: str | None) -> float:
     return value * 1000 if thousands else value
 
 
+def _names_after(cue: str, text: str, catalog: CatalogService) -> bool:
+    """Whether a category or brand is named after the word `cue` in the (normalized) text."""
+    m = re.search(rf"(?:^|\s){cue}\s(.+)$", text)
+    if not m:
+        return False
+    tail = m[1]
+    words = set(re.findall(r"\w+(?:-\w+)*", tail))
+    if _categories_named(tail, words, catalog):
+        return True
+    return any(
+        _phrase_in(normalize(n), tail, words)
+        for b in catalog.catalog.brands
+        for n in (b.name, *b.aliases, *b.lines)
+    )
+
+
 def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     """The unambiguous constraints in a visitor's text (rule mode)."""
     text = normalize(raw)
@@ -177,7 +196,11 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
     if "amazon-basics" in brands and "amazon" in brands and "basics" in words:
         brands.remove("amazon")
     categories = _categories_named(text, words, catalog)
-    accessory = bool(words & _ACCESSORY_CUES) or any(c in _ACCESSORY_CATEGORIES for c in categories)
+    accessory = (
+        bool(words & (_ACCESSORY_CUES - _BARE_FOR))
+        or any(_names_after(cue, text, catalog) for cue in words & _BARE_FOR)
+        or any(c in _ACCESSORY_CATEGORIES for c in categories)
+    )
     if accessory:
         # The device describes what the accessory is for, not what is wanted.
         devices = [c for c in categories if c not in _ACCESSORY_CATEGORIES]
@@ -260,7 +283,8 @@ def allowed(product: Product, filters: ProductFilters, catalog: CatalogService) 
             continue
         if filters.max_price is not None and price > filters.max_price:
             continue
-        if filters.storage and options.get("storage") != filters.storage:
+        # By size, however the catalog spells it ("512" in a fixture, "512-gb" from a shop).
+        if filters.storage and size_gb(options.get("storage", "")) != size_gb(filters.storage):
             continue
         if filters.in_stock and stock == "outofstock":
             continue

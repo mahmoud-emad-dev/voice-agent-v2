@@ -14,6 +14,7 @@ from vagent.bootstrap import (
     load_policies,
     load_retrieval_profiles,
     load_sites,
+    load_vocabularies,
 )
 from vagent.config import RetrievalSettings
 
@@ -78,3 +79,22 @@ def test_the_index_build_has_its_own_timeout_and_a_second_start_embeds_nothing(
     Recorder.made.clear()
     asyncio.run(build_retrieval(settings, catalogs, policies))
     assert sum(r.calls for r in Recorder.made) == 0  # cache first: the restart sends nothing
+
+
+def test_a_commerce_site_reads_the_policy_book_in_its_data_folder() -> None:
+    shop = SITES["demo-electronics"].model_copy(update={"catalog": None, "data": "nabd-store"})
+
+    book = load_policies({"shop": shop})["shop"]
+
+    assert {"returns", "shipping", "warranty"} <= {p.id for p in book.policies}
+
+
+def test_a_commerce_sites_vocabulary_is_read_and_a_missing_folder_stops_startup() -> None:
+    shop = SITES["demo-electronics"].model_copy(update={"catalog": None, "data": "nabd-store"})
+
+    words = load_vocabularies({"shop": shop})["shop"]
+
+    assert "سامسونج" in words.brands["samsung"].aliases
+    assert words.categories["smartphones"].ar
+    with pytest.raises(ValueError, match="no data folder nowhere"):
+        load_vocabularies({"shop": shop.model_copy(update={"data": "nowhere"})})

@@ -110,8 +110,8 @@ def test_a_spoken_exchange_crosses_the_socket(app_client: tuple[TestClient, Fake
 def test_the_browsers_playback_report_reaches_the_records(
     app_client: tuple[TestClient, FakeVoice],
 ) -> None:
-    """What the visitor heard (timings, a choppy reply, a live caption) is kept per turn;
-    a report that is not one is dropped."""
+    """What the visitor heard (timings, a choppy reply, its network route, a live caption) is
+    kept per turn; a report that is not one is dropped."""
     client, _ = app_client
     visitor = Visitor(client, "demo-electronics")
     with client.websocket_connect("/api/v1/voice/ws") as ws:
@@ -123,10 +123,13 @@ def test_the_browsers_playback_report_reaches_the_records(
             "speech_end_to_playback_ms": 1400,
             "concealed_ms": 380,
             "concealment_events": 12,
+            "route": "tcp/relay",
+            "jitter_buffer_ms": 240,
             "live_caption": True,
         }
         ws.send_text(json.dumps(report))
         ws.send_text(json.dumps(report | {"turn_id": "t2", "concealed_ms": -5}))
+        ws.send_text(json.dumps(report | {"turn_id": "t3", "route": "<script>"}))
         ws.send_text(json.dumps({"type": "stop"}))
         first(ws)
     ledger = client.app.state.settings.observability.turn_ledger_path  # type: ignore[attr-defined]
@@ -135,6 +138,7 @@ def test_the_browsers_playback_report_reaches_the_records(
     assert len(reports) == 1
     assert reports[0]["concealed_ms"] == 380 and reports[0]["concealment_events"] == 12
     assert reports[0]["live_caption"] is True
+    assert (reports[0]["route"], reports[0]["jitter_buffer_ms"]) == ("tcp/relay", 240)
 
 
 def test_tickets_need_a_visitor_and_a_voice_site(app_client: tuple[TestClient, FakeVoice]) -> None:
@@ -264,3 +268,26 @@ def test_a_site_with_a_voice_profile_offers_none_unless_the_deployment_names_it(
         assert bootstrap.json()["voice"] is False
         answer = Visitor(client, "demo-electronics").post("/api/v1/voice/tickets", json={})
         assert (answer.status_code, answer.json()["detail"]["code"]) == (404, "voice_unavailable")
+
+
+def test_voice_speaks_the_chosen_language_and_follows_the_page(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    """A visitor who chose English gets English speech; a page the widget moves to during
+    voice becomes the session's page (the next spoken turn plans its commands on it)."""
+    client, port = app_client
+    visitor = Visitor(client, "demo-electronics")
+    home = {"view": "home", "route": "/", "lang": "en"}
+    cart = {"view": "cart", "route": "/cart/", "lang": "en"}
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor), "page": home}))
+        ready = first(ws)
+        conn = wait(port)
+        ws.send_text(json.dumps({"type": "page", "page": cart}))
+        ws.send_text(json.dumps({"type": "page", "page": {"view": "<nonsense>"}}))  # dropped
+        ws.send_text(json.dumps({"type": "stop"}))
+        first(ws)
+    assert conn.setup.profile.language_code == "en-US"  # the site's own is ar-SA
+    store = client.app.state.turn_service._sessions  # type: ignore[attr-defined]
+    session, _ = store._sessions[ready["session_id"]]
+    assert session.page.view == "cart" and session.page.route == "/cart/"

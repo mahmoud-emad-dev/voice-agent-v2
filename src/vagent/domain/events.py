@@ -74,7 +74,29 @@ class DocsSectionShown(_Event):
     section: str | None  # the section's anchor; None: the page as a whole
 
 
+# The pages a visitor may ask for (open_page); the agent also shows a policy's page itself.
+ShopPage = Literal["product", "quick_view", "category", "cart", "checkout", "home"]
+PageKind = Literal[ShopPage, "policy"]
+
+
+class PageRequested(_Event):
+    """The visitor asked to see one of the shop's pages; its product, options and category
+    were checked against the catalog. Showing a page changes nothing in the shop."""
+
+    kind: Literal["page_requested"] = "page_requested"
+    page: ShopPage
+    product_id: str | None = None
+    options: dict[str, str] = Field(default_factory=dict)
+    category: str | None = None
+
+
 DomainEvent = Annotated[
-    ProductsFound | ProductViewed | CartViewed | PolicyViewed | CartLineProposed | DocsSectionShown,
+    ProductsFound
+    | ProductViewed
+    | CartViewed
+    | PolicyViewed
+    | CartLineProposed
+    | DocsSectionShown
+    | PageRequested,
     Field(discriminator="kind"),
 ]

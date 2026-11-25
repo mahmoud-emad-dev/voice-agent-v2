@@ -14,9 +14,17 @@ whose own turn detection then interrupts the model and hears the whole utterance
 shorter never reaches the provider, so it neither interrupts nor becomes a turn the model
 answers afterwards. Outside playback, audio goes straight through as before.
 
-The speech measure is deliberately plain (frame energy over a fixed level): it is the one
-knob P9 tunes against the turn-taking clips, and a model-based detector replaces it only if
-it measurably wins there.
+The speech measure is deliberately plain (frame energy over a level): it is the one knob P9
+tunes against the turn-taking clips, and a model-based detector replaces it only if it
+measurably wins there.
+
+Echo. On a phone's speaker the browser's echo canceller lets some of the agent's own voice
+back into the microphone. Measured (audio-iso, 2026-12): at -20 dB that echo cut every reply
+the provider judged; at -30 dB the bare model still cut itself. So the level is not fixed
+while the agent plays: a frame counts as speech only when it is at most `agent_db` below the
+agent's own audio playing around that moment (its loudest 20 ms within ECHO_WINDOW_S, as
+the application sent it). Echo stays under that line; a visitor talking over the agent,
+close to the microphone, is above it.
 """
 
 import hashlib
@@ -26,6 +34,10 @@ from collections import deque
 import numpy as np
 
 FRAME_MS = 20
+# The agent's audio heard in a microphone frame is what was due to play up to this long
+# before or after it: the room's audio source buffers up to 1 s ahead of what plays, then
+# the network and the browser add their own (measured on staging: 1-1.5 s behind).
+ECHO_WINDOW_S = (2.0, 0.3)  # (before, after)
 
 
 # Speech over the agent long enough to take over waits this long at most for its words; then
@@ -66,11 +78,14 @@ class BargeInGate:
         level_dbfs: float,
         gap_ms: int = 200,
         preroll_ms: int = 300,
+        agent_db: float | None = None,
     ) -> None:
         self._frame_bytes = 2 * rate * FRAME_MS // 1000
         self._min_frames = max(1, min_speech_ms // FRAME_MS)
         self._gap_frames = gap_ms // FRAME_MS
         self._level = level_dbfs
+        self._agent_db = agent_db
+        self._agent: deque[tuple[float, float]] = deque()  # (plays at, dBFS) per 20 ms sent
         # Enough to replay the whole takeover from just before it began.
         self._held: deque[bytes] = deque(maxlen=(preroll_ms + min_speech_ms + gap_ms) // FRAME_MS)
         self._pending = b""
@@ -78,7 +93,38 @@ class BargeInGate:
         self._silence = 0  # silent frames since the run's last speech frame
         self.rejected = 0  # speech runs that ended before they counted as a takeover
 
-    def push(self, pcm: bytes) -> bool:
+    def playing(self, pcm: bytes, rate: int, at: float) -> None:
+        """The agent's audio as sent, due to start playing at `at` (monotonic seconds)."""
+        if self._agent_db is None:
+            return
+        size = 2 * rate * FRAME_MS // 1000
+        for i in range(0, len(pcm) - size + 1, size):
+            self._agent.append((at + i / (2 * rate), level_dbfs(pcm[i : i + size])))
+
+    def threshold(self, now: float) -> float:
+        """The level speech must reach now: the fixed one, raised while the agent is loud."""
+        before, after = ECHO_WINDOW_S
+        while self._agent and self._agent[0][0] < now - before:
+            self._agent.popleft()
+        near = [db for at, db in self._agent if at <= now + after]
+        if self._agent_db is None or not near:
+            return self._level
+        return max(self._level, max(near) + self._agent_db)
+
+    def floor(self, pcm: bytes, now: float) -> bytes:
+        """The microphone audio with every 20 ms under the echo line made silent: the
+        agent's last words still coming back after it stopped, while the visitor's voice,
+        louder, passes at once."""
+        level = self.threshold(now)
+        size = self._frame_bytes
+        out = bytearray(pcm)
+        for i in range(0, len(pcm) - size + 1, size):
+            if level_dbfs(pcm[i : i + size]) < level:
+                out[i : i + size] = bytes(size)
+        return bytes(out)
+
+    def push(self, pcm: bytes, now: float = 0.0) -> bool:
+        level = self.threshold(now)
         data = self._pending + pcm
         whole = len(data) - len(data) % self._frame_bytes
         self._pending = data[whole:]
@@ -88,7 +134,7 @@ class BargeInGate:
             self._held.append(frame)
             if taken:
                 continue  # the rest of this chunk is part of the takeover
-            if level_dbfs(frame) >= self._level:
+            if level_dbfs(frame) >= level:
                 self._speech += 1
                 self._silence = 0
                 if self._speech >= self._min_frames:
@@ -105,6 +151,11 @@ class BargeInGate:
     def hearing(self) -> bool:
         """Speech has started and is not yet decided (a takeover, or rejected)."""
         return self._speech > 0
+
+    @property
+    def speech_ms(self) -> int:
+        """Speech heard in the run not yet decided."""
+        return self._speech * FRAME_MS
 
     def held(self) -> bytes:
         return b"".join(self._held) + self._pending

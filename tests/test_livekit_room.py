@@ -64,6 +64,39 @@ async def test_a_hold_puts_the_audio_livekit_had_not_sent_back_for_the_release()
 
 
 @pytest.mark.anyio
+async def test_a_chunk_that_ends_inside_a_frame_waits_for_the_next_one_not_for_silence() -> None:
+    client = RoomClient(FakeRoom(), "v-me")  # type: ignore[arg-type]
+    client._source = source = FakeSource()  # type: ignore[assignment]
+    player = asyncio.create_task(client._play(1000))  # 20 ms frames of 40 bytes
+    speech = bytes(range(1, 201))  # 5 frames of non-silent audio
+    await client.audio(speech[:150])  # the provider's chunk ends 30 bytes into a frame
+    await asyncio.sleep(0.25)  # past the pre-roll, the next chunk is late
+    assert b"".join(source.frames) == speech[:120]  # the 30 bytes wait: no silence was added
+    await client.audio(speech[150:190])
+    await asyncio.sleep(0.01)
+    assert b"".join(source.frames) == speech[:160]
+    await client.message("turn_done")  # the reply ended: its last part is padded and sent
+    await asyncio.sleep(0.01)
+    assert b"".join(source.frames) == speech[:190] + bytes(10)
+    player.cancel()
+    await client.close()
+
+
+@pytest.mark.anyio
+async def test_a_reply_starts_once_a_little_audio_is_in_hand_or_soon_after() -> None:
+    client = RoomClient(FakeRoom(), "v-me")  # type: ignore[arg-type]
+    client._source = source = FakeSource()  # type: ignore[assignment]
+    player = asyncio.create_task(client._play(1000))
+    await client.audio(bytes(range(1, 201)))  # 100 ms: under the 200 ms pre-roll
+    await asyncio.sleep(0.05)
+    assert source.frames == []  # its next chunk may follow at once
+    await asyncio.sleep(0.15)  # it did not: the reply starts anyway
+    assert len(source.frames) == 5
+    player.cancel()
+    await client.close()
+
+
+@pytest.mark.anyio
 async def test_visitor_data_beyond_the_rate_or_size_bound_is_dropped() -> None:
     room = FakeRoom()
     client = RoomClient(room, "v-me")  # type: ignore[arg-type]

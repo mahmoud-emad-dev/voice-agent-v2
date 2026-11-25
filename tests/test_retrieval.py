@@ -62,6 +62,9 @@ def test_query_keeps_raw_normalized_and_identifier_forms() -> None:
          {"category": ["gaming-accessories"], "price_max": 80.0}),
         ("جراب ايفون", {"category": ["cases-sleeves"]}),
         ("Samsung charger", {"category": ["chargers"]}),
+        # "for" alone marks an accessory only when a device or brand follows it.
+        ("laptop for study", {"category": ["laptops"]}),
+        ("something for my laptop", {}),
         # The store files a console's cases and docks under gaming accessories.
         ("جراب نينتندو سويتش", {"category": ["gaming-accessories"]}),
         # A brand that makes the accessory is the one wanted.
@@ -114,6 +117,19 @@ def test_price_and_storage_are_checked_on_the_same_variant() -> None:
     assert allowed(s23, ProductFilters(storage="512", max_price=5200), catalog())
     assert not allowed(s23, ProductFilters(storage="512", max_price=5000), catalog())
     assert allowed(s23, ProductFilters(max_price=5000), catalog())
+    # A shop's catalog spells its sizes as option slugs ("512-gb"): same size, same answer.
+    shop = s23.model_copy(
+        update={
+            "variants": [
+                v.model_copy(
+                    update={"options": {**v.options, "storage": v.options["storage"] + "-gb"}}
+                )
+                for v in s23.variants
+            ]
+        }
+    )
+    assert allowed(shop, ProductFilters(storage="512", max_price=5200), catalog())
+    assert not allowed(shop, ProductFilters(storage="512", max_price=5000), catalog())
 
 
 def test_filters_read_live_values_not_the_index() -> None:

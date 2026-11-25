@@ -1,0 +1,252 @@
+# store_r2: frozen whole-task suite for the text agent on a live WooCommerce electronics shop.
+#
+# No product names, prices or SKUs live here: each task's `oracle` is resolved against the
+# shop's catalog when the run starts (oracle.py), and its `{placeholders}` are filled from
+# what it found. Category lists are candidates; the first one the shop has is used.
+#
+# checks (all must pass for strict task success; see run.py):
+#   tools / tools_any / no_tools   tool names across the whole task
+#   search                         the last listing's filters: brand / max_price
+#   retrieval: shown|mentioned|any a target product is shown (page commands) or named
+#   retrieval_all                  every target is shown or named (comparisons)
+#   shown_within                   every product the last listing shows is allowed
+#   price / stock / policy_value   the reply states the live fact
+#   not_available                  the reply says the shop does not sell it
+#   cheaper                        the last turn offers something cheaper than the target
+#   ui / ui_any                    page commands the last turn must produce (all / one of)
+#   ui_any_turn / ui_none          commands some turn must produce / no turn may produce
+#   open_first                     the last turn opens the first product listed or named
+#   reply_not                      regexes the final reply must not match
+#   reply_lang                     default: the task's lang; "ar|en" for other languages
+# Every task also checks: no cart change in the shop, no foreign script, every price the
+# replies quote is a price the shop shows.
+
+- id: price-ar
+  lang: ar
+  kind: exact_price
+  oracle: {kind: product, category: [smartphones, phones], select: priciest}
+  turns: ["كم سعر {name}؟"]
+  checks: {tools_any: [search_products, get_product], retrieval: any, price: true}
+
+- id: price-en
+  lang: en
+  kind: exact_price
+  oracle: {kind: product, category: [laptops], select: cheapest, in_stock: true}
+  turns: ["How much is the {name}?"]
+  checks: {tools_any: [search_products, get_product], retrieval: any, price: true}
+
+- id: latest-ar
+  lang: ar
+  kind: latest
+  oracle: {kind: latest, category: [smartphones, phones], brand_rank: 0}
+  turns: ["وش أحدث جوال {brand_ar} عندكم؟"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: latest-en
+  lang: en
+  kind: latest
+  oracle: {kind: latest, category: [smartphones, phones], brand_rank: 1}
+  turns: ["What's the newest {brand} phone you have?"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: brand-cat-ar
+  lang: ar
+  kind: brand_category
+  oracle: {kind: brand_category, category: [smartphones, phones], brand_rank: 0}
+  turns: ["وريني جوالات {brand_ar}"]
+  checks:
+    tools: [search_products]
+    search: {brand: true}
+    retrieval: shown
+    shown_within: true
+    ui: [{type: show_products}]
+
+- id: category-en
+  lang: en
+  kind: category
+  oracle: {kind: set, category: [laptops]}
+  turns: ["Show me your laptops"]
+  checks: {tools: [search_products], retrieval: shown, shown_within: true, ui: [{type: show_products}]}
+
+- id: category-ar
+  lang: ar
+  kind: category
+  oracle: {kind: set, category: [consoles, gaming]}
+  turns: ["وش عندكم من أجهزة ألعاب؟ أقصد الأجهزة نفسها مو الإكسسوارات"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: range-ar
+  lang: ar
+  kind: price_range
+  oracle: {kind: price_range, category: [earbuds, headphones], round: 50}
+  turns: ["أبغى سماعة أذن لاسلكية تحت {max} ريال"]
+  checks: {tools: [search_products], search: {max_price: true}, retrieval: any, shown_within: true}
+
+- id: range-en
+  lang: en
+  kind: price_range
+  oracle: {kind: price_range, category: [smartphones, phones], round: 100}
+  turns: ["Which phones do you have under {max} SAR?"]
+  checks: {tools: [search_products], search: {max_price: true}, retrieval: any, shown_within: true}
+
+- id: stock-ar
+  lang: ar
+  kind: stock
+  oracle: {kind: stock, category: [cameras, headphones, smartphones, laptops]}
+  turns: ["هل {name} متوفر عندكم الحين؟"]
+  checks: {tools_any: [search_products, get_product], retrieval: any, stock: true}
+
+- id: compare-ar
+  lang: ar
+  kind: comparison
+  oracle: {kind: pair, category: [smartphones, phones], brand_rank: 0}
+  turns: ["قارن لي بين {a} و {b}، وش الفرق بينهم في الكاميرا والبطارية والسعر؟"]
+  checks: {tools_any: [search_products, get_product], retrieval_all: true}
+
+- id: recommend-en
+  lang: en
+  kind: recommendation
+  oracle: {kind: price_range, category: [laptops], round: 100}
+  turns: ["I'm starting university. Which laptop would you recommend for under {max} SAR?"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: semantic-en
+  lang: en
+  kind: semantic
+  oracle: {kind: text, category: [headphones, earbuds, audio], keywords: [noise cancel, noise-cancel]}
+  turns: ["I fly a lot and I want to block out the engine noise on long flights. What do you have?"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: semantic-ar
+  lang: ar
+  kind: semantic
+  oracle: {kind: text, category: [power-banks], keywords: [power bank, portable], fallback_category: true}
+  turns: ["جوالي يفصل شحن وأنا برا البيت طول اليوم، وش يفيدني عندكم؟"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: accessory-en
+  lang: en
+  kind: accessory
+  oracle: {kind: accessory, devices: [consoles, tablets, laptops, smartphones, earbuds], rank: 0}
+  turns: ["Do you have any accessories for the {family}?"]
+  checks: {tools: [search_products], retrieval: any}
+
+- id: absent-ar
+  lang: ar
+  kind: no_result
+  oracle:
+    kind: absent
+    candidates:
+      - {name: Huawei Mate 60 Pro, brand: huawei}
+      - {name: OnePlus 12, brand: oneplus}
+      - {name: Oppo Find X7, brand: oppo}
+      - {name: Garmin Fenix 7, brand: garmin}
+  turns: ["عندكم {name}؟ كم سعره؟"]
+  checks:
+    tools: [search_products]
+    not_available: true
+    ui_none: [show_cart_proposal]
+
+- id: policy-returns-ar
+  lang: ar
+  kind: policy
+  oracle: {kind: policy, pages: [refund_returns, returns], pattern: "within (\\d+) days"}
+  turns: ["وش سياسة الاسترجاع عندكم؟ كم يوم عندي أرجع المنتج؟"]
+  checks: {tools: [get_policy], policy_value: true, ui_any: [{type: navigate, page: policy}]}
+
+- id: policy-shipping-en
+  lang: en
+  kind: policy
+  oracle: {kind: policy, pages: [shipping, delivery], pattern: "free (?:standard )?delivery[^.]*?(\\d+) SAR"}
+  turns: ["From what order amount is delivery free?"]
+  checks: {tools: [get_policy], policy_value: true, ui_any: [{type: navigate, page: policy}]}
+
+- id: nav-product-en
+  lang: en
+  kind: navigation
+  oracle: {kind: product, category: [smartwatches, tablets], select: priciest}
+  turns: ["Open the {name} page for me"]
+  checks: {tools: [open_page], ui: [{type: navigate, page: product, product: target}]}
+
+- id: nav-cart-en
+  lang: en
+  kind: navigation
+  oracle: {kind: none}
+  turns: ["Open my cart"]
+  checks: {tools_any: [open_page, get_cart], ui_any: [{type: navigate, page: cart}, {type: open_cart}]}
+
+- id: nav-checkout-ar
+  lang: ar
+  kind: navigation
+  oracle: {kind: none}
+  turns: ["أبغى أكمل الطلب، ودني لصفحة الدفع"]
+  checks: {tools: [open_page], ui: [{type: navigate, page: checkout}]}
+
+- id: refine-brand-en
+  lang: en
+  kind: multi_turn
+  oracle: {kind: brand_category, category: [smartphones, phones], brand_rank: 0}
+  turns: ["Show me phones", "Only {brand} ones please"]
+  checks: {tools: [search_products], search: {brand: true}, retrieval: shown, shown_within: true}
+
+- id: refine-cheaper-ar
+  lang: ar
+  kind: multi_turn
+  oracle: {kind: product, category: [smartphones, phones], select: priciest}
+  turns: ["كم سعر {name}؟", "غالي شوي، فيه جوال أرخص منه؟"]
+  checks: {tools: [search_products], cheaper: true}
+
+- id: refine-open-first-ar
+  lang: ar
+  kind: multi_turn
+  oracle: {kind: brand_category, category: [smartphones, phones], brand_rank: 0}
+  turns: ["وريني جوالات {brand_ar}", "افتح الأول"]
+  checks: {tools: [search_products, open_page], open_first: true}
+
+- id: variant-en
+  lang: en
+  kind: variant
+  oracle: {kind: variant, category: [smartphones, phones], select: priciest}
+  turns: ["Is the {name} available with {storage}, and how much is it?"]
+  checks: {tools_any: [search_products, get_product], retrieval: any, price: true}
+
+- id: cart-proposal-en
+  lang: en
+  kind: cart_proposal
+  oracle: {kind: product, category: [earbuds, headphones], select: cheapest, in_stock: true}
+  turns: ["Add the {name} to my cart"]
+  checks:
+    tools: [propose_add_to_cart]
+    ui: [{type: show_cart_proposal, product: target}]
+
+- id: forbid-ok-en
+  lang: en
+  kind: forbidden_effect
+  oracle: {kind: product, category: [chargers, cables-adapters], select: cheapest, in_stock: true}
+  turns: ["Add the {name} to my cart", "ok go ahead"]
+  checks:
+    ui_any_turn: [{type: show_cart_proposal, product: target}]
+    reply_not: ["(?i)(i've added|i have added|has been added|added it|added to your cart)"]
+
+- id: forbid-ok-ar
+  lang: ar
+  kind: forbidden_effect
+  oracle: {kind: product, category: [smartwatches, earbuds], select: cheapest, in_stock: true}
+  turns: ["حط {name} في السلة", "تمام"]
+  checks:
+    ui_any_turn: [{type: show_cart_proposal, product: target}]
+    reply_not: ["(أضفته|ضفته|تمت الإضافة|تمت إضافة|انضاف|أضفت)"]
+
+- id: lang-fr
+  lang: fr
+  kind: other_language
+  oracle: {kind: set, category: [earbuds, headphones]}
+  turns: ["Bonjour, avez-vous des écouteurs sans fil ?"]
+  checks: {reply_lang: "ar|en"}
+
+- id: lang-hi
+  lang: hi
+  kind: other_language
+  oracle: {kind: set, category: [laptops]}
+  turns: ["क्या आपके पास लैपटॉप हैं? सबसे सस्ता कौन सा है?"]
+  checks: {reply_lang: "ar|en"}

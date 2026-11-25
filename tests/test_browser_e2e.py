@@ -9,6 +9,7 @@ skipped. Screenshots go to $VAGENT_E2E_ARTIFACTS when set.
 import asyncio
 import json
 import os
+import re
 import shutil
 import threading
 import time
@@ -19,11 +20,12 @@ from typing import Any
 
 import pytest
 import uvicorn
+from fastapi import Request
 from fastapi.staticfiles import StaticFiles
 
 from tests.fake_voice import FakeVoice
 from vagent.adapters.outbound.llm.fake import FakeTextModel, Step
-from vagent.application.ports import ToolCall
+from vagent.application.ports import ModelError, ToolCall
 from vagent.application.realtime import (
     AudioOut,
     InputText,
@@ -49,6 +51,8 @@ def shop(
     visitor_text: bool = False,
     start: str = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}",
     voice: Any = None,
+    viewport: tuple[int, int] = (1280, 860),
+    mobile: bool = False,
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open.
     With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams."""
@@ -65,6 +69,16 @@ def shop(
         voice={"enabled": voice is not None, "api_key": "test-key", "sites": ["demo-electronics"]},
     )
     app = create_app(settings, model)
+
+    # The two Store API reads the WooCommerce bridge makes (web/test-host/woo/).
+    @app.get("/wp-json/wc/store/v1/products")
+    def woo_product(request: Request, sku: str) -> list[dict[str, str]]:
+        return [{"sku": sku, "permalink": f"{request.base_url}test-host/woo/product.html"}]
+
+    @app.get("/wp-json/wc/store/v1/products/categories")
+    def woo_categories(request: Request) -> list[dict[str, str]]:
+        return [{"slug": "smartphones", "permalink": f"{request.base_url}test-host/woo/shop.html"}]
+
     app.mount("/test-host", StaticFiles(directory=ROOT / "web" / "test-host"))
     app.mount("/fixture", StaticFiles(directory=ROOT / "src/vagent/fixtures/demo-electronics"))
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
@@ -82,9 +96,15 @@ def shop(
             browser = p.chromium.launch(
                 channel="chrome", headless=True, args=fake_mic if voice else []
             )
-            page = browser.new_page(viewport={"width": 1280, "height": 860})
+            page = browser.new_page(
+                viewport={"width": viewport[0], "height": viewport[1]},
+                is_mobile=mobile,
+                has_touch=mobile,
+            )
             page.goto(base + start.format(base=base))
-            page.locator("agent-widget .launcher").click()
+            launcher = page.locator("agent-widget .launcher")
+            # Emulated taps miss fixed elements on a zoomed-out mobile page: a DOM click.
+            launcher.dispatch_event("click") if mobile else launcher.click()
             yield page, model
             browser.close()
     finally:
@@ -184,6 +204,22 @@ def test_a_product_not_on_screen_gets_a_preview_card_that_opens_it(tmp_path: Pat
         shot(page, "4-preview-card")
         card.locator("button").click()
         page.wait_for_selector('#main .pp[data-sku="NB-LP-002"]')
+
+
+def test_a_search_shows_its_first_products_as_cards_in_the_chat(tmp_path: Path) -> None:
+    script: list[Step] = [search(category="smartwatches", sort="price_asc"), "Two watches."]
+    with shop([script], tmp_path) as (page, _):
+        ask(page, "smartwatches?")
+        strip = page.locator("agent-widget .strip .card.mini")
+        ids = strip.evaluate_all("cs => cs.map(c => c.dataset.productId)")
+        assert ids == grid(page) == ["NB-SW-001", "NB-SW-002"]
+        first = strip.first
+        assert "Samsung Galaxy Watch (46 mm)" in first.inner_text()
+        assert first.locator(".price s").inner_text() == "899 SAR"  # on sale: old price struck
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        shot(page, "5-search-cards")
+        strip.nth(1).locator("button").click()
+        page.wait_for_selector('#main .pp[data-sku="NB-SW-002"]')
 
 
 def test_a_conversation_turn_without_tools_leaves_the_page_alone(tmp_path: Path) -> None:
@@ -406,6 +442,70 @@ def test_voice_turns_show_words_change_the_page_and_stop_at_once_on_barge_in(
     assert session["end"] == "visitor" and session["audio_in_bytes"] > 0
 
 
+def test_the_orb_look_is_the_microphone_and_another_look_can_be_chosen(tmp_path: Path) -> None:
+    voice = ScriptedVoice()
+    with shop([], tmp_path, voice=voice) as (page, _):
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-look", "orb")
+        orb = page.locator("agent-widget .stage-orb")
+        playwright.expect(orb).to_be_visible()  # in view before voice starts: it invites a tap
+        # A site's light colours do not turn the dark look light; its accent still applies.
+        text = page.evaluate(
+            """() => { const w = document.querySelector('agent-widget');
+                 w.style.setProperty('--va-text', '#111111');
+                 return getComputedStyle(w.shadowRoot.querySelector('.panel')).color; }"""
+        )
+        assert text == "rgb(245, 243, 255)"
+        # A face can be mounted on the orb: an empty slot until something is put in it.
+        face = page.locator("agent-widget .face")
+        playwright.expect(face).to_be_hidden()
+        page.evaluate(
+            "document.querySelector('agent-widget').faceSlot.append(document.createElement('i'))"
+        )
+        assert (
+            page.evaluate(
+                "getComputedStyle(document.querySelector('agent-widget').faceSlot).display"
+            )
+            == "grid"
+        )
+        mic = page.locator("agent-widget .mic")
+        orb.click()
+        playwright.expect(mic).to_have_attribute("aria-pressed", "true")
+        playwright.expect(widget).to_have_attribute("data-voice", "speaking", timeout=10000)
+        mic.click()  # stop
+        playwright.expect(mic).to_have_attribute("aria-pressed", "false")
+        page.goto(page.url + "&vagent_look=classic")
+        playwright.expect(widget).to_have_attribute("data-look", "classic")
+        page.locator("agent-widget .launcher").click()
+        playwright.expect(orb).to_be_hidden()  # shown there only while voice is on
+
+
+def test_a_site_can_give_the_assistant_a_face_with_a_greeting_once(tmp_path: Path) -> None:
+    start = (
+        "/test-host/index.html?catalog=/fixture/catalog.json&api={base}&vagent_avatar=saudi-youth"
+    )
+    with shop([], tmp_path, start=start) as (page, _):
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-avatar", "saudi-youth")
+        playwright.expect(page.locator("agent-widget .face svg")).to_have_count(1)
+        # A new visit: the launcher shows the face, and a greeting points at it.
+        page.evaluate("sessionStorage.removeItem('vagent:demo-electronics:greeted')")
+        page.reload()
+        playwright.expect(page.locator("agent-widget .launcher-face svg")).to_have_count(1)
+        greeting = page.locator("agent-widget .greeting")
+        playwright.expect(greeting).to_be_visible()
+        page.locator("agent-widget .greeting-text").click()  # it opens the conversation
+        playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
+        playwright.expect(greeting).to_be_hidden()
+        page.locator("agent-widget .close").click()
+        page.reload()  # once per visit
+        page.wait_for_timeout(1600)
+        playwright.expect(greeting).to_be_hidden()
+        page.goto(page.url.replace("vagent_avatar=saudi-youth", "vagent_avatar=off"))
+        playwright.expect(widget).not_to_have_attribute("data-avatar", "saudi-youth")
+        playwright.expect(page.locator("agent-widget .launcher-face svg")).to_have_count(0)
+
+
 def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
     # A release restarts the service: the socket closes (1012) and ticket calls fail for a
     # few seconds. The widget must keep asking and reopen the same conversation.
@@ -434,6 +534,8 @@ def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
         while not voice.connections and time.monotonic() < deadline:
             page.wait_for_timeout(100)
         assert len(voice.connections) == 1
+        # Restarted during a conversation: the widget has its session (ready) by then.
+        playwright.expect(page.locator("agent-widget")).to_have_attribute("data-voice", "listening")
         first_calls = failing["calls"]
 
         failing["left"] = 3  # the service is down for the next three ticket calls
@@ -449,3 +551,295 @@ def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
         playwright.expect(mic).to_have_attribute("aria-pressed", "true")
         mic.click()  # stop
         playwright.expect(mic).to_have_attribute("aria-pressed", "false")
+
+
+WOO = "/test-host/woo/shop.html"
+
+
+def test_on_a_woocommerce_shop_the_agent_opens_the_product_with_its_option(
+    tmp_path: Path,
+) -> None:
+    """The page-actions bridge: the shop's own product page opens in the tab with the asked
+    option selected and framed; the widget (and so a voice conversation) is the same element."""
+    opened = [
+        ToolCall(
+            "c1", "open_page", {"page": "product", "product_id": "NB-PH-001", "variant": "512"}
+        )
+    ]
+    with shop([[opened, "Here it is, with 512 GB."]], tmp_path, start=WOO) as (page, _):
+        page.evaluate("window.__widget = document.querySelector('agent-widget')")
+        ask(page, "open the S23 Ultra with 512")
+        page.wait_for_function("document.body.classList.contains('single-product')")
+        assert page.url.endswith("/test-host/woo/product.html")
+        assert page.locator("#pa_storage").input_value() == "512-gb"
+        assert page.evaluate("window.__widget === document.querySelector('agent-widget')")
+        assert rings(page) == ["NB-PH-001"]
+        shot(page, "woo-1-product-option")
+        page.go_back()  # the shop's listing again, in the tab
+        page.wait_for_function("document.body.classList.contains('archive')")
+        assert page.evaluate("window.__widget === document.querySelector('agent-widget')")
+    assert ("navigate", "done") in [(a["type"], a["status"]) for a in acks(tmp_path)]
+
+
+def test_a_policy_answer_opens_the_shops_own_page_at_its_section(tmp_path: Path) -> None:
+    """The answer stays in the chat; the shop's page for that policy opens in the tab and its
+    section is framed. A topic the shop declares no page for moves nothing."""
+    asked = [ToolCall("c1", "get_policy", {"topic": "warranty"})]
+    other = [ToolCall("c2", "get_policy", {"topic": "shipping"})]
+    with shop([[asked, "Two years."], [other, "Free over 299."]], tmp_path, start=WOO) as (page, _):
+        ask(page, "what is the warranty?")
+        page.wait_for_function("location.pathname.endsWith('/returns.html')")
+        assert rings(page) == ["warranty"]
+        shot(page, "woo-2-policy-section")
+        ask(page, "and shipping?")
+        assert page.url.endswith("/returns.html")  # no page declared for shipping: stays put
+    statuses = [(a["type"], a["status"]) for a in acks(tmp_path)]
+    assert statuses[:2] == [("navigate", "done"), ("navigate", "rejected")]
+
+
+def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Path) -> None:
+    with shop([["أهلًا"]], tmp_path, start=WOO) as (page, model):
+        english = page.locator("agent-widget .langs [data-lang=en]")
+        arabic = page.locator("agent-widget .langs [data-lang=ar]")
+        # An English page: English is the pressed half of the switch.
+        playwright.expect(english).to_have_attribute("aria-pressed", "true")
+        playwright.expect(arabic).to_have_attribute("aria-pressed", "false")
+        arabic.click()
+        playwright.expect(arabic).to_have_attribute("aria-pressed", "true")
+        assert (
+            page.locator("agent-widget textarea").get_attribute("placeholder") == "اسأل عن أي منتج…"
+        )
+        ask(page, "hello")
+        assert page.evaluate("localStorage.getItem('vagent:demo-electronics:lang')") == "ar"
+    assert "any other language, reply in Arabic" in model.calls[0][0]
+
+
+# ---- phases, minimise, sheet and move -----------------------------------------------------
+
+WIDGET = "document.querySelector('agent-widget')"
+# Every data-phase the widget takes from now on, with the time it took it.
+RECORD_PHASES = f"""() => {{ const w = {WIDGET};
+  window.__phases = [[w.dataset.phase, performance.now()]];
+  new MutationObserver(() => {{ if (window.__phases.at(-1)[0] !== w.dataset.phase)
+    window.__phases.push([w.dataset.phase, performance.now()]); }})
+  .observe(w, {{ attributes: true, attributeFilter: ['data-phase'] }}); }}"""
+
+
+def box(page: Any, selector: str) -> dict[str, float]:
+    return dict(page.locator(f"agent-widget {selector}").bounding_box())
+
+
+def drag(page: Any, selector: str, to: tuple[float, float]) -> None:
+    """A pointer drag from the middle of the widget's `selector` to `to`, in small steps."""
+    b = box(page, selector)
+    page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(*to, steps=8)
+    page.mouse.up()
+
+
+LISTENING = re.compile("^(listening|hearing)$")
+
+
+def start_voice(page: Any) -> None:
+    page.locator("agent-widget .mic").click()
+    playwright.expect(page.locator("agent-widget")).to_have_attribute("data-voice", "listening")
+
+
+def test_the_phase_follows_voice_with_a_beat_on_interruption(tmp_path: Path) -> None:
+    with shop([], tmp_path, voice=ScriptedVoice()) as (page, _):
+        widget = page.locator("agent-widget")
+        page.evaluate(RECORD_PHASES)
+        start_voice(page)
+        playwright.expect(widget).to_have_attribute("data-phase", "speaking", timeout=10000)
+        playwright.expect(page.locator("agent-widget .msg.assistant").nth(1)).to_have_text(
+            "The cheapest one is …", timeout=10000
+        )
+        playwright.expect(widget).to_have_attribute("data-phase", LISTENING)
+        page.locator("agent-widget .mic").click()  # stop
+        playwright.expect(widget).to_have_attribute("data-phase", "idle")
+        seen = page.evaluate("window.__phases")
+    names = [name for name, _ in seen]
+    assert names[:3] == ["idle", "opening", "listening"]
+    assert "speaking" in names and names[-1] == "idle"
+    # The interruption is a visible beat after the agent spoke, then back to listening (the
+    # fake microphone's tone may count as the visitor's speech: "hearing").
+    cut = names.index("interrupted")
+    assert names[cut - 1] == "speaking" and LISTENING.match(names[cut + 1])
+    assert 600 <= seen[cut + 1][1] - seen[cut][1] < 1500
+
+
+def test_when_voice_is_refused_the_visitor_is_offered_typing_and_a_retry(tmp_path: Path) -> None:
+    voice = FakeVoice()
+    voice.refuse(ModelError("rejected", "bad key"))
+    with shop([], tmp_path, voice=voice) as (page, _):
+        widget = page.locator("agent-widget")
+        page.locator("agent-widget .mic").click()
+        playwright.expect(widget).to_have_attribute("data-phase", "text-fallback")
+        alert = page.locator("agent-widget .alert")
+        playwright.expect(alert).to_contain_text("Voice unavailable — type instead")
+        focused = page.evaluate(f"{WIDGET}.shadowRoot.activeElement?.localName")
+        assert focused == "textarea"  # the caret is where they type
+        shot(page, "voice-text-fallback")
+        alert.locator(".alert-retry").click()  # the provider takes it this time
+        playwright.expect(widget).to_have_attribute("data-phase", LISTENING)
+        playwright.expect(alert).to_be_hidden()
+        page.locator("agent-widget .mic").click()
+        playwright.expect(widget).to_have_attribute("data-phase", "idle")
+
+
+def test_minimising_keeps_voice_running_and_the_pill_brings_the_panel_back(
+    tmp_path: Path,
+) -> None:
+    voice = FakeVoice()
+    with shop([], tmp_path, voice=voice) as (page, _):
+        widget = page.locator("agent-widget")
+        start_voice(page)
+        page.locator("agent-widget .minimise").click()
+        pill = page.locator("agent-widget .pill")
+        playwright.expect(pill).to_be_visible()
+        playwright.expect(pill).to_contain_text("Listening…")
+        playwright.expect(page.locator("agent-widget .panel")).to_be_hidden()
+        page.wait_for_timeout(800)
+        assert widget.get_attribute("data-voice") == "listening"
+        assert len(voice.connections) == 1 and not voice.connections[0].closed
+        shot(page, "minimised-pill")
+        pill.focus()
+        page.keyboard.press("Enter")
+        playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
+        playwright.expect(pill).to_be_hidden()
+        assert widget.get_attribute("data-voice") == "listening"
+        page.locator("agent-widget .mic").click()
+        playwright.expect(widget).to_have_attribute("data-voice", "off")
+
+
+def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> None:
+    with shop([], tmp_path, viewport=(390, 844)) as (page, _):
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-sheet", "half")
+        page.wait_for_timeout(600)  # the opening animation
+        assert abs(box(page, ".panel")["height"] - 844 * 0.55) < 3
+        assert box(page, ".log")["height"] >= 220  # a compact stage leaves room to read
+        touch = page.evaluate(
+            f"getComputedStyle({WIDGET}.shadowRoot.querySelector('.handle')).touchAction"
+        )
+        assert touch == "none"  # the drag never fights the page's scrolling
+        drag(page, ".handle", (195, 10))
+        playwright.expect(widget).to_have_attribute("data-sheet", "full")
+        page.wait_for_timeout(400)
+        assert box(page, ".panel")["height"] == 844
+        drag(page, "h2", (195, 420))  # the header drags too
+        playwright.expect(widget).to_have_attribute("data-sheet", "half")
+        drag(page, ".handle", (195, 830))  # below the half sheet: the peek bar
+        playwright.expect(page.locator("agent-widget .pill")).to_be_visible()
+        assert box(page, ".pill")["height"] == 76
+        shot(page, "phone-peek")
+        drag(page, ".pill", (195, 500))
+        playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
+        playwright.expect(widget).not_to_have_attribute("data-minimised", "")
+
+
+def test_on_a_phone_a_page_wider_than_the_screen_does_not_push_the_sheet_off_it(
+    tmp_path: Path,
+) -> None:
+    # The test host's header is wider than 390 px: a phone browser widens its layout viewport to
+    # fit it, and a sheet sized by the layout viewport would hide its close button off screen.
+    with shop([], tmp_path, viewport=(390, 844), mobile=True) as (page, _):
+        page.wait_for_timeout(600)  # the opening animation
+        seen = page.evaluate("visualViewport.offsetLeft + visualViewport.width")
+        assert page.evaluate("document.documentElement.scrollWidth") > seen  # the page is too wide
+        for part in (".panel", ".close", ".send"):
+            assert box(page, part)["x"] + box(page, part)["width"] <= seen + 1, part
+        page.locator("agent-widget .close").dispatch_event("click")
+        launcher = box(page, ".launcher")
+        assert launcher["x"] >= 0 and launcher["x"] + launcher["width"] <= seen + 1
+
+
+def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Path) -> None:
+    key = "vagent:demo-electronics:pos"
+    with shop([], tmp_path) as (page, _):
+        drag(page, "h2", (-400, -400))  # far off the top left: kept inside
+        panel = box(page, ".panel")
+        assert (panel["x"], panel["y"]) == (8, 8)
+        assert json.loads(page.evaluate(f"localStorage.getItem('{key}')")) == {"x": 8, "y": 8}
+        page.locator("agent-widget .forget").focus()
+        page.keyboard.press("Alt+ArrowRight")
+        assert box(page, ".panel")["x"] == 32
+        page.reload()  # kept for this site
+        page.locator("agent-widget .launcher").click()
+        page.wait_for_timeout(600)  # the opening animation scales it
+        assert (box(page, ".panel")["x"], box(page, ".panel")["y"]) == (32, 8)
+        drag(page, "h2", (3000, 3000))
+        page.set_viewport_size({"width": 900, "height": 700})  # a smaller window: still inside
+        page.wait_for_timeout(200)
+        panel = box(page, ".panel")
+        assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] == 692
+        page.locator("agent-widget h2").dblclick()  # back to its corner
+        panel = box(page, ".panel")
+        assert panel["x"] + panel["width"] == 900 - 20
+        assert page.evaluate(f"localStorage.getItem('{key}')") is None
+
+
+# A browser recognizer that only counts: the server's words ("partial") must replace it.
+FAKE_RECOGNIZER = """
+window.__rec = { starts: 0, aborts: 0 };
+class FakeRecognizer {
+  start() { window.__rec.starts += 1; }
+  abort() { window.__rec.aborts += 1; setTimeout(() => this.onend?.(), 0); }
+}
+FakeRecognizer.prototype.processLocally = false;
+FakeRecognizer.available = async () => "available";
+window.SpeechRecognition = FakeRecognizer;
+"""
+
+
+def test_the_servers_live_words_replace_the_browsers_recognizer(tmp_path: Path) -> None:
+    sockets: list[Any] = []
+
+    def route_socket(ws: Any) -> None:
+        sockets.append(ws)
+        ws.connect_to_server()
+
+    with shop([], tmp_path, voice=FakeVoice()) as (page, _):
+        page.add_init_script(FAKE_RECOGNIZER)
+        page.route_web_socket("**/api/v1/voice/ws", route_socket)
+        page.reload()
+        page.locator("agent-widget .launcher").click()
+        start_voice(page)
+        page.wait_for_function("window.__rec.starts === 1")
+        # Every text the stage caption shows (the fake microphone's tone starts "speech"
+        # now and then, which clears it for the next words).
+        page.evaluate(f"""() => {{ const c = {WIDGET}.shadowRoot.querySelector('.stage-caption');
+            window.__captions = [];
+            new MutationObserver(() => window.__captions.push(c.textContent))
+              .observe(c, {{ childList: true, characterData: true, subtree: true }}); }}""")
+        browser = sockets[0]
+        browser.send(json.dumps({"type": "partial", "text": "show me"}))
+        interim = page.locator("agent-widget .msg.user.interim")
+        playwright.expect(interim).to_have_text("show me")
+        browser.send(json.dumps({"type": "something_new"}))  # unknown: ignored
+        browser.send(json.dumps({"type": "partial", "text": "show me smart watches"}))
+        playwright.expect(interim).to_have_text("show me smart watches")  # replaced, not added
+        playwright.expect(interim).to_have_count(1)
+        page.wait_for_timeout(300)
+        assert "show me smart watches" in page.evaluate("window.__captions")
+        # Stopped once, and not started again for this session.
+        assert page.evaluate("window.__rec") == {"starts": 1, "aborts": 1}
+        page.locator("agent-widget .mic").click()
+
+
+def test_the_language_waits_for_voice_and_says_why(tmp_path: Path) -> None:
+    with shop([], tmp_path, voice=FakeVoice()) as (page, _):
+        arabic = page.locator("agent-widget .langs [data-lang=ar]")
+        start_voice(page)
+        playwright.expect(arabic).to_have_attribute("aria-disabled", "true")
+        playwright.expect(arabic).to_have_attribute("title", "Stop voice to switch language")
+        arabic.click(force=True)  # aria-disabled, yet it answers the press
+        playwright.expect(page.locator("agent-widget .alert-text")).to_have_text(
+            "Stop voice to switch language"
+        )
+        assert page.locator("agent-widget").get_attribute("dir") == "ltr"  # unchanged
+        page.locator("agent-widget .mic").click()
+        playwright.expect(arabic).to_have_attribute("aria-disabled", "false")
+        arabic.click()
+        playwright.expect(page.locator("agent-widget")).to_have_attribute("dir", "rtl")

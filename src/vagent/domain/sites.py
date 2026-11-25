@@ -68,9 +68,17 @@ class VoiceProfile(BaseModel):
     interruption: Literal["provider", "app"] = "provider"
     barge_in_ms: int = Field(default=500, ge=100, le=2000)
     barge_in_dbfs: float = Field(default=-40.0, ge=-70.0, le=-10.0)
-    # App mode: pause the agent's audio as soon as speech starts, resume it if the speech
-    # is rejected; so the agent falls silent at once while the takeover is still undecided.
+    # App mode, echo: while the agent plays, speech must also be at most this far below the
+    # agent's own audio (its loudest 20 ms around that moment), so its echo through a
+    # speaker never counts (application/interruption.py): 10 dB above an echo at -20 dB,
+    # the leak measured to cut every reply. None: the fixed level only.
+    barge_in_agent_db: float | None = Field(default=-10.0, ge=-40.0, le=0.0)
+    # App mode: pause the agent's audio once speech over it has lasted `pause_after_ms`,
+    # resume it if the speech is rejected; so the agent falls silent quickly while the
+    # takeover is still undecided. Not on the first loud frame: a cough or an echo burst
+    # would make audible stops even when the gate rejects them.
     pause_on_speech: bool = True
+    pause_after_ms: int = Field(default=200, ge=0, le=1000)
     # Cascade only (it has the transcript): speech that lasts `barge_in_ms` pauses the agent
     # and its words decide; only a backchannel ("آه", "تمام", "uh-huh") lets the agent go on.
     barge_in_words: bool = False
@@ -113,7 +121,7 @@ class Site(BaseModel):
     currency: str = Field(pattern=r"^[A-Z]{3}$")
     primary_language: Literal["ar", "en"]
     # The Arabic most visitors write, as a hint only: replies follow the visitor's own words.
-    dialect: Literal["egyptian", "gulf", "msa"] | None = None
+    dialect: Literal["saudi", "egyptian", "gulf", "msa"] | None = None
     tone: str = Field(min_length=1, max_length=300)
     capabilities: list[str] = Field(min_length=1, max_length=10)
     constraints: list[str] = Field(default=[], max_length=10)
@@ -126,6 +134,10 @@ class Site(BaseModel):
     # A real commerce backend: its catalog is synchronized into the database, its live terms
     # and cart are the authority. Exclusive with a catalog fixture.
     commerce: CommerceConfig | None = None
+    # A commerce site's own data beside its synchronized catalog (fixtures/<name>): its
+    # policy pages as a policy book (policies.json) and the words shoppers use for its brands
+    # and categories, and what it does not sell (vocabulary.json).
+    data: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$")
     # The core prompt for this site when it is not the deployment's (prompts/<name>.md): a
     # website that is not a shop, such as a help centre.
     prompt: str | None = Field(default=None, pattern=r"^[a-z0-9_]+$")

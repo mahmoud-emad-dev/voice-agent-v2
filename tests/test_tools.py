@@ -60,7 +60,7 @@ def test_declarations_are_flat_with_site_enums() -> None:
     decls = {d.name: d.parameters for d in tools().declarations}
     search = decls["search_products"]
 
-    assert set(decls) == {"search_products", "get_product", "get_policy", "get_cart"}
+    assert set(decls) == {"search_products", "get_product", "get_policy", "get_cart", "open_page"}
     assert "required" not in search  # every search field is optional
     assert "laptops" in search["properties"]["category"]["enum"]
     assert search["properties"]["sort"]["enum"][:2] == ["featured", "price_asc"]
@@ -274,3 +274,41 @@ def test_no_tool_can_change_the_cart_or_order() -> None:
     authority = {spec.name: spec.authority for spec in SHOP_TOOLS.specs}
     assert set(authority.values()) <= {"read", "proposal"}
     assert [name for name, a in authority.items() if a == "proposal"] == ["propose_add_to_cart"]
+
+
+async def test_open_page_checks_what_it_names_and_only_shows_a_page() -> None:
+    t = tools()
+
+    product = await call(
+        t, "open_page", {"page": "product", "product_id": "nb-ph-001", "variant": "512"}
+    )
+    category = await call(t, "open_page", {"page": "category", "category": "laptops"}, "c2")
+    cart = await call(t, "open_page", {"page": "cart"}, "c3")
+
+    assert product["product"] == "Samsung Galaxy S23 Ultra"
+    assert product["options"] == {"storage": "512"}
+    assert (category["category"], cart["shown"]) == ("laptops", "cart")
+    events = [e for x in t.executions for e in x.events]
+    assert [(e.page, e.product_id, e.options) for e in events] == [  # type: ignore[union-attr]
+        ("product", "NB-PH-001", {"storage": "512"}),
+        ("category", None, {}),
+        ("cart", None, {}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"page": "product"},  # which product?
+        {"page": "product", "product_id": "NB-XX-999"},
+        {"page": "product", "product_id": "NB-PH-001", "variant": "purple 64"},
+        {"page": "category", "category": "spaceships"},
+    ],
+)
+async def test_open_page_refuses_what_the_shop_does_not_have(args: dict[str, Any]) -> None:
+    t = tools()
+
+    reply = await call(t, "open_page", args)
+
+    assert reply["error"] and t.executions[0].status in ("rejected", "not_found")
+    assert not [e for x in t.executions for e in x.events]

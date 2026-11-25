@@ -4,13 +4,17 @@ from pathlib import Path
 import pytest
 
 from scripts.build_fixture import build
+from vagent.application.catalog_sync import build_catalog
+from vagent.application.ports import CatalogSnapshot
 from vagent.application.services.catalog import (
     CatalogError,
     CatalogService,
     ProductQuery,
     normalize,
 )
-from vagent.domain.catalog import Catalog
+from vagent.bootstrap import load_sites
+from vagent.domain.catalog import BrandWords, Catalog, CategoryWords, Vocabulary
+from vagent.domain.commerce import SyncedCategory, SyncedProduct
 
 FIXTURE = Path(__file__).parents[1] / "src" / "vagent" / "fixtures" / "demo-electronics"
 
@@ -159,3 +163,46 @@ def test_fixture_knows_shoppers_words_for_categories_and_unsold_brands() -> None
     categories = {c.slug: c for c in service().catalog.categories}
     assert "جوال" in categories["smartphones"].aliases
     assert "Lenovo" in service().catalog.other_brands
+
+
+def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
+    """A shop's own names are English only; the site's vocabulary gives the Arabic names,
+    the Arabic spellings of brands and what the shop does not sell."""
+    record = SyncedProduct(
+        external_id="1", sku="P-1", slug="p-1", name="Galaxy S24", kind="simple", active=True,
+        categories=("smartphones",), brands=("samsung",), price=3000, regular_price=3000,
+        stock_quantity=3, modified="2026-11-01T10:00:00",
+    )  # fmt: skip
+    snapshot = CatalogSnapshot(
+        version=1,
+        products=[record],
+        categories=[
+            SyncedCategory(external_id="9", slug="smartphones", name="Smartphones", parent=None)
+        ],
+    )
+    words = Vocabulary(
+        brands={"samsung": BrandWords(aliases=["سامسونج"])},
+        categories={"smartphones": CategoryWords(ar="الجوالات", aliases=["جوال"])},
+        other_brands=["Huawei", "هواوي"],
+    )
+    site = load_sites()["demo-electronics"]
+
+    plain = CatalogService(build_catalog(snapshot, site))
+    worded = CatalogService(build_catalog(snapshot, site, words))
+
+    assert plain.catalog.categories[0].name.ar == "Smartphones"
+    assert worded.catalog.categories[0].name.ar == "الجوالات"
+    assert worded.catalog.categories[0].aliases == ["جوال"]
+    assert worded.catalog.brands[0].aliases == ["سامسونج"]
+    assert worded.catalog.other_brands == ["Huawei", "هواوي"]
+
+
+@pytest.mark.parametrize("name", ["laptops", "Laptops", "laptop", "لابتوب", "LAPTOP"])
+def test_a_category_is_found_by_its_names_not_only_its_slug(name: str) -> None:
+    catalog = service()
+    assert catalog.search(ProductQuery(category=name)).query.category == "laptops"
+
+
+def test_an_unknown_category_is_still_refused() -> None:
+    with pytest.raises(CatalogError, match="categories"):
+        service().search(ProductQuery(category="washing machines"))

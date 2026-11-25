@@ -18,13 +18,16 @@ top_k = 5
 
 # Products, lexical + dense fused by DBSF (equal weights): the frozen candidate.
 [products-hybrid]
-version = "v1"
+version = "v2"
 unit = "product"
 template = "full_v1"
 filter_extraction = "tool_args"
 lexical = { k1 = 1.2, b = 0.75, depth = 10 }
 dense = { enabled = true, model = "gemini/gemini-embedding-2", dims = 768, depth = 10 }
-fusion = { method = "dbsf" }
+# v2: the lexical leg at half weight. On a real shop's catalog at equal weight, common words
+# in long Arabic category names pulled unrelated products up; at 0.5 the held-out and golden
+# sets also improved, and no frozen set lost more than 0.004 nDCG@5 (docs/RETRIEVAL.md).
+fusion = { method = "dbsf", lexical_weight = 0.5 }
 top_k = 5
 
 [policies-lexical]

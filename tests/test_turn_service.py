@@ -139,11 +139,13 @@ async def test_a_conversation_continues_from_the_server_session() -> None:
     # The trace names every section with its source, trust and tokens; never the text.
     assert [(s.name, s.trust, s.included) for s in record.sections] == [
         ("core", "policy", True),
+        ("language", "policy", True),
         ("site", "site_config", True),
         ("recent", "conversation", True),
         ("message", "conversation", True),
     ]
-    assert record.sections[1].source.startswith("site:demo-perfume|prompt:site_v2#")
+    assert record.sections[1].source == "site:demo-perfume|lang=ar"
+    assert record.sections[2].source.startswith("site:demo-perfume|prompt:site_v2#")
     assert (record.model_profile, record.overlay_version) == ("fake:fake-echo", None)
     assert record.estimated_input_tokens == sum(s.tokens for s in record.sections)
     assert "عود" not in record.model_dump_json()
@@ -356,8 +358,8 @@ async def test_a_model_overlay_reaches_only_its_profile_and_is_traced(tmp_path: 
 async def test_the_model_context_window_caps_the_context_budget() -> None:
     store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
     model, records = FakeTextModel(), list[TurnRecord]()
-    # 1700 window - 400 reserved for the reply = 1300 input tokens for ~920 of policy and site.
-    service = make_service(model, records, store=store, context_window=1700)
+    # 1800 window - 400 reserved for the reply = 1400 input tokens for ~1020 of policy and site.
+    service = make_service(model, records, store=store, context_window=1800)
     session = await store.create(PERFUME)
     now = datetime.now(UTC)
     long = [
@@ -373,7 +375,7 @@ async def test_the_model_context_window_caps_the_context_budget() -> None:
     [record] = records
     recent = next(s for s in record.sections if s.name == "recent")
     assert recent.trimmed == "over total budget" and recent.messages == 4  # of 8
-    assert record.estimated_input_tokens <= 1300
+    assert record.estimated_input_tokens <= 1400
 
 
 class LateUsageModel(FakeTextModel):
