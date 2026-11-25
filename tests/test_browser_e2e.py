@@ -592,10 +592,13 @@ def test_a_policy_answer_opens_the_shops_own_page_at_its_section(tmp_path: Path)
 
 def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Path) -> None:
     with shop([["أهلًا"]], tmp_path, start=WOO) as (page, model):
-        switch = page.locator("agent-widget .lang")
-        assert switch.inner_text() == "ع"  # an English page: the switch offers Arabic
-        switch.click()
-        assert switch.inner_text() == "EN"
+        english = page.locator("agent-widget .langs [data-lang=en]")
+        arabic = page.locator("agent-widget .langs [data-lang=ar]")
+        # An English page: English is the pressed half of the switch.
+        playwright.expect(english).to_have_attribute("aria-pressed", "true")
+        playwright.expect(arabic).to_have_attribute("aria-pressed", "false")
+        arabic.click()
+        playwright.expect(arabic).to_have_attribute("aria-pressed", "true")
         assert (
             page.locator("agent-widget textarea").get_attribute("placeholder") == "اسأل عن أي منتج…"
         )
@@ -752,3 +755,68 @@ def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Pat
         panel = box(page, ".panel")
         assert panel["x"] + panel["width"] == 900 - 20
         assert page.evaluate(f"localStorage.getItem('{key}')") is None
+
+
+# A browser recognizer that only counts: the server's words ("partial") must replace it.
+FAKE_RECOGNIZER = """
+window.__rec = { starts: 0, aborts: 0 };
+class FakeRecognizer {
+  start() { window.__rec.starts += 1; }
+  abort() { window.__rec.aborts += 1; setTimeout(() => this.onend?.(), 0); }
+}
+FakeRecognizer.prototype.processLocally = false;
+FakeRecognizer.available = async () => "available";
+window.SpeechRecognition = FakeRecognizer;
+"""
+
+
+def test_the_servers_live_words_replace_the_browsers_recognizer(tmp_path: Path) -> None:
+    sockets: list[Any] = []
+
+    def route_socket(ws: Any) -> None:
+        sockets.append(ws)
+        ws.connect_to_server()
+
+    with shop([], tmp_path, voice=FakeVoice()) as (page, _):
+        page.add_init_script(FAKE_RECOGNIZER)
+        page.route_web_socket("**/api/v1/voice/ws", route_socket)
+        page.reload()
+        page.locator("agent-widget .launcher").click()
+        start_voice(page)
+        page.wait_for_function("window.__rec.starts === 1")
+        # Every text the stage caption shows (the fake microphone's tone starts "speech"
+        # now and then, which clears it for the next words).
+        page.evaluate(f"""() => {{ const c = {WIDGET}.shadowRoot.querySelector('.stage-caption');
+            window.__captions = [];
+            new MutationObserver(() => window.__captions.push(c.textContent))
+              .observe(c, {{ childList: true, characterData: true, subtree: true }}); }}""")
+        browser = sockets[0]
+        browser.send(json.dumps({"type": "partial", "text": "show me"}))
+        interim = page.locator("agent-widget .msg.user.interim")
+        playwright.expect(interim).to_have_text("show me")
+        browser.send(json.dumps({"type": "something_new"}))  # unknown: ignored
+        browser.send(json.dumps({"type": "partial", "text": "show me smart watches"}))
+        playwright.expect(interim).to_have_text("show me smart watches")  # replaced, not added
+        playwright.expect(interim).to_have_count(1)
+        page.wait_for_timeout(300)
+        assert "show me smart watches" in page.evaluate("window.__captions")
+        # Stopped once, and not started again for this session.
+        assert page.evaluate("window.__rec") == {"starts": 1, "aborts": 1}
+        page.locator("agent-widget .mic").click()
+
+
+def test_the_language_waits_for_voice_and_says_why(tmp_path: Path) -> None:
+    with shop([], tmp_path, voice=FakeVoice()) as (page, _):
+        arabic = page.locator("agent-widget .langs [data-lang=ar]")
+        start_voice(page)
+        playwright.expect(arabic).to_have_attribute("aria-disabled", "true")
+        playwright.expect(arabic).to_have_attribute("title", "Stop voice to switch language")
+        arabic.click(force=True)  # aria-disabled, yet it answers the press
+        playwright.expect(page.locator("agent-widget .alert-text")).to_have_text(
+            "Stop voice to switch language"
+        )
+        assert page.locator("agent-widget").get_attribute("dir") == "ltr"  # unchanged
+        page.locator("agent-widget .mic").click()
+        playwright.expect(arabic).to_have_attribute("aria-disabled", "false")
+        arabic.click()
+        playwright.expect(page.locator("agent-widget")).to_have_attribute("dir", "rtl")

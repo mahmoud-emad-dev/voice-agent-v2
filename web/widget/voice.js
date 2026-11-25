@@ -22,7 +22,9 @@
 // after the visitor stops), so where the browser can listen to this same microphone track
 // (Chrome's SpeechRecognition.start(track)) its own words fill a caption as the visitor
 // speaks ("caption"). They are shown only; the provider's words replace them and are the
-// ones stored.
+// ones stored. A server that streams the visitor's words itself sends "partial" (the words so
+// far, each replacing the last); from the first one the browser's recognizer is stopped for
+// the session: one source of live words, and the same on every phone.
 
 const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
@@ -57,6 +59,7 @@ export class VoiceLink {
     this.closedReason = null;
     this.reconnects = 0;
     this.wasReady = false;
+    this.serverPartials = false;
     this.start_ = { page, shopCart };
     try {
       await this.openAudio();
@@ -140,7 +143,7 @@ export class VoiceLink {
         this.reconnects = 0;
         this.on.ready?.(msg);
         this.setState("listening");
-        if (!this.captions) this.startCaptions();
+        if (!this.captions && !this.serverPartials) this.startCaptions();
         break;
       case "state":
         if (msg.state === "speaking") this.setState("speaking");
@@ -152,6 +155,13 @@ export class VoiceLink {
         // across turns, so they cannot be split by index.
         this.captions?.abort();
         this.on.heard?.(msg.text);
+        break;
+      case "partial":
+        if (!this.serverPartials) {
+          this.serverPartials = true;
+          this.stopCaptions();
+        }
+        if (typeof msg.text === "string" && msg.text.trim()) this.on.caption?.(msg.text.trim());
         break;
       case "said":
         this.on.said?.(msg.text);
@@ -207,9 +217,7 @@ export class VoiceLink {
   shutdown(reason) {
     if (!this.active) return;
     this.endCue();
-    const captions = this.captions;
-    this.captions = null;
-    captions?.abort();
+    this.stopCaptions();
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
@@ -359,7 +367,7 @@ export class VoiceLink {
       concealment_events: t.concealments,
       route: t.route,
       jitter_buffer_ms: t.jitterBufferMs,
-      live_caption: this.captions !== null,
+      live_caption: this.captions !== null || this.serverPartials,
     });
     this.timing = {};
   }
@@ -395,7 +403,7 @@ export class VoiceLink {
     } catch {
       rec.processLocally = false;
     }
-    if (this.captions !== rec || !this.active) return;
+    if (this.captions !== rec || !this.active || this.serverPartials) return;
     rec.continuous = true;
     rec.interimResults = true;
     let failures = 0;
@@ -423,6 +431,12 @@ export class VoiceLink {
     } catch {
       this.captions = null;
     }
+  }
+
+  stopCaptions() {
+    const captions = this.captions;
+    this.captions = null; // first: its "end" then does not start it again
+    captions?.abort();
   }
 
   // ---- spoken wait -----------------------------------------------------------------------

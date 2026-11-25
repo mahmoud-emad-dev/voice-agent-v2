@@ -60,6 +60,7 @@ const TEXT = {
     voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
              speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…", interrupted: "Go ahead…",
              unavailable: "Voice unavailable — type instead", retry: "Try voice again",
+             langLocked: "Stop voice to switch language",
              typing: "Voice is on: stop it to type",
              ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
                       provider_error: "Voice is not available right now: you can type instead.",
@@ -98,6 +99,7 @@ const TEXT = {
     voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
              speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…", interrupted: "تفضل…",
              unavailable: "الصوت غير متاح — اكتب بدلًا منه", retry: "جرّب الصوت مرة أخرى",
+             langLocked: "أوقف الصوت لتغيير اللغة",
              typing: "الصوت يعمل: أوقفه لتكتب",
              ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
                       provider_error: "الصوت غير متاح الآن: يمكنك الكتابة.",
@@ -165,7 +167,7 @@ class AgentWidget extends HTMLElement {
       <section class="panel" role="dialog" hidden>
         <div class="handle" aria-hidden="true"></div>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
-          <button class="lang" type="button"></button>
+          <span class="langs" role="group"><button type="button" lang="ar" data-lang="ar">ع</button><button type="button" lang="en" data-lang="en">EN</button></span>
           <button class="forget" type="button">${TRASH_ICON}<span class="forget-text"></span></button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
         <p class="alert" role="alert" hidden><span class="alert-text"></span><button class="alert-retry" type="button" hidden></button></p>
@@ -178,7 +180,7 @@ class AgentWidget extends HTMLElement {
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
-                forget: $(".forget"), lang: $(".lang"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
+                forget: $(".forget"), langs: $(".langs"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
                 stageCaption: $(".stage-caption"), face: $(".face"), header: $("header"), handle: $(".handle"),
                 minimise: $(".minimise"), pill: $(".pill"), pillLabel: $(".pill-label"), pillCaption: $(".pill-caption"),
                 alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry") };
@@ -194,7 +196,7 @@ class AgentWidget extends HTMLElement {
     root.querySelector(".greeting-close").addEventListener("click", () => this.hideGreeting());
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
-    this.ui.lang.addEventListener("click", () => this.switchLanguage());
+    this.ui.langs.addEventListener("click", (e) => { if (e.target.dataset.lang) this.switchLanguage(e.target.dataset.lang); });
     this.ui.minimise.addEventListener("click", () => this.minimise(true));
     this.ui.pill.addEventListener("click", () => this.minimise(false));
     this.ui.alertRetry.addEventListener("click", () => { this.voiceProblem = null; this.toggleVoice(); });
@@ -240,10 +242,7 @@ class AgentWidget extends HTMLElement {
     this.ui.launcher.setAttribute("aria-label", this.t.open);
     this.ui.close.setAttribute("aria-label", this.t.close);
     this.paintForget(false);
-    // The switch names the other language, in that language.
-    this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
-    this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";
-    this.ui.lang.setAttribute("aria-label", this.t.switchLang);
+    this.paintLanguages();
     this.ui.minimise.setAttribute("aria-label", this.t.minimise);
     this.ui.pill.setAttribute("aria-label", this.t.restore);
     this.ui.header.title = this.placement.movable ? this.t.move : "";
@@ -268,6 +267,18 @@ class AgentWidget extends HTMLElement {
     this.ui.forget.querySelector(".forget-text").textContent = text;
     this.ui.forget.setAttribute("aria-label", text);
     this.ui.forget.classList.toggle("armed", armed);
+  }
+
+  /** The two-way switch: the current language is pressed. While voice is on it stays
+   * focusable and says why it waits, instead of being a dead button. */
+  paintLanguages() {
+    const locked = !!this.voice?.active;
+    for (const button of this.ui.langs.children) {
+      button.setAttribute("aria-pressed", String(button.dataset.lang === this.lang));
+      button.setAttribute("aria-disabled", String(locked));
+      button.title = locked ? this.t.voice.langLocked : "";
+    }
+    this.ui.langs.setAttribute("aria-label", this.t.switchLang);
   }
 
   toggle(open) {
@@ -303,9 +314,10 @@ class AgentWidget extends HTMLElement {
   /** The AR/EN switch: the widget's words and the agent's replies (by text and by voice)
    * follow it; it is kept for this visitor. While voice is on it waits (voice keeps the
    * language it started in). */
-  switchLanguage() {
-    if (this.voice?.active) return;
-    this.lang = this.lang === "ar" ? "en" : "ar";
+  switchLanguage(lang) {
+    if (lang === this.lang) return;
+    if (this.voice?.active) return this.showHint(this.t.voice.langLocked);
+    this.lang = lang;
     localStorage.setItem(this.langKey, this.lang);
     this.lastPage = null; // the server learns the choice with the next message
     this.applyLanguage();
@@ -495,7 +507,7 @@ class AgentWidget extends HTMLElement {
         this.dataset.voice = state;
         if (state !== "listening") delete this.dataset.thinking;
         this.ui.send.disabled = state !== "off";
-        this.ui.lang.disabled = state !== "off";
+        this.paintLanguages();
         this.host?.keepVoice?.(state !== "off"); // the visitor's clicks stay in the tab
         this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
@@ -529,6 +541,8 @@ class AgentWidget extends HTMLElement {
           interimTimer = setTimeout(() => { if (!interim?.textContent) dropInterim(); }, 8000);
         }
       },
+      // The visitor's words so far: the browser's recognizer, or the server's own streaming
+      // words ("partial", which replace the recognizer). Each one replaces the last.
       caption: (text) => {
         if (!heard) this.stageCaption("user", text);
         const item = heard ?? showInterim();
@@ -588,7 +602,7 @@ class AgentWidget extends HTMLElement {
         }
         this.dataset.voice = "off";
         this.ui.send.disabled = false;
-        this.ui.lang.disabled = false;
+        this.paintLanguages();
         this.host?.keepVoice?.(false);
         this.ui.input.placeholder = this.t.placeholder;
         this.ui.mic.setAttribute("aria-pressed", "false");
@@ -636,9 +650,9 @@ class AgentWidget extends HTMLElement {
     const failed = phase === "error" || phase === "text-fallback";
     this.ui.stageLabel.textContent = failed ? "" : label; // the row above says it, with its retry
     this.ui.pillLabel.textContent = label;
-    this.ui.alert.hidden = !failed;
-    this.ui.alertText.textContent = v.unavailable;
-    this.ui.alertRetry.hidden = !failed || this.ui.mic.hidden;
+    this.ui.alert.hidden = !this.hint && !failed;
+    this.ui.alertText.textContent = this.hint || v.unavailable;
+    this.ui.alertRetry.hidden = !!this.hint || !failed || this.ui.mic.hidden;
     const open = !this.ui.panel.hidden && !this.minimised;
     // The orb look keeps its orb in view (it is the microphone); the others show it with voice.
     const on = (voice !== "off" || this.dataset.look === "orb") && open && !this.ui.mic.hidden;
@@ -650,6 +664,15 @@ class AgentWidget extends HTMLElement {
     }
     this.orb.start();
     this.face?.start();
+  }
+
+  /** A short visible note in the panel (the status line is hidden in the orb look). */
+  showHint(text) {
+    this.hint = text;
+    this.setStatus(text, "busy");
+    clearTimeout(this.hintTimer);
+    this.hintTimer = setTimeout(() => { this.hint = null; this.refresh(); }, 3500);
+    this.refresh();
   }
 
   /** The assistant's face (data-avatar): over the orb, on the launcher, and a greeting
@@ -893,10 +916,6 @@ class AgentWidget extends HTMLElement {
     for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
     this.ui.log.replaceChildren();
     this.paintForget(false);
-    // The switch names the other language, in that language.
-    this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
-    this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";
-    this.ui.lang.setAttribute("aria-label", this.t.switchLang);
     this.setStatus(this.t.forgotten);
   }
 

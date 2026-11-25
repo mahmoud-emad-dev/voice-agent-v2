@@ -141,7 +141,8 @@ The widget shows an AR/EN switch. Its default is the page's language (`<html lan
 prefix: `en-US` is English); a visitor's choice is kept in `localStorage`
 (`vagent:<site>:lang`) and sent as the page state's `lang`. The agent replies only in Arabic
 or English, in the site's dialect for Arabic; to any other language it replies in the chosen
-one. Voice speaks the chosen language; the switch waits while voice is on.
+one. Voice speaks the chosen language; while voice is on the switch waits, and a press on it
+says to stop voice first.
 
 ## What the widget keeps in the browser
 
@@ -174,8 +175,10 @@ the browser's echo cancellation, noise suppression and gain control; on the sock
 echo cancellation is not available, it is muted while the agent speaks (the agent can then
 not be interrupted by voice); over WebRTC there is no such fallback. While the visitor
 speaks the microphone button shows the level and their words appear as they speak where
-the browser can recognise speech from the microphone track (desktop Chrome); the agent's own
-transcript replaces them once the turn ends. Spoken turns are saved to the same conversation as
+the browser can recognise speech from the microphone track (desktop Chrome); when the agent
+streams the visitor's words itself (a voice message `{"type": "partial", "text": ...}`, the
+words so far), those are shown instead, on every device, and the browser's recognizer is not
+used for that session. The agent's final transcript replaces them once the turn ends. Spoken turns are saved to the same conversation as
 typed ones. While voice is on, typing waits (stop voice to type); when voice ends (the
 visitor, its time limit, or an error) the text box works as before. Page commands from a
 spoken turn are the same as from a typed one, with one exception: `go_to_page` waits
