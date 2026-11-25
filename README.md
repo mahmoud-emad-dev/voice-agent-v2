@@ -400,6 +400,11 @@ Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a 
 
 Every phase fixes its targets and evaluation set before any code is written, and ends at a numeric gate.
 
+**Planned after P12** (not part of the current stack):
+
+- **LangGraph orchestration:** durable, graph-based workflows for the agent's roles.
+- **AWS deployment:** running the service and its database on AWS.
+
 ---
 
 ## Documentation
