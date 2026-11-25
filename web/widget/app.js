@@ -7,6 +7,7 @@
 import { Effects } from "./effects.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
+import { Placement } from "./placement.js";
 import { AgentApi } from "./stream.js";
 import { VoiceLink } from "./voice.js";
 
@@ -25,6 +26,10 @@ const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="t
 const SPARKLE_ICON = `<svg class="sparkle" viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" fill="currentColor">
   <path d="M12 2.5c.6 4.6 2.9 6.9 7.5 7.5-4.6.6-6.9 2.9-7.5 7.5-.6-4.6-2.9-6.9-7.5-7.5 4.6-.6 6.9-2.9 7.5-7.5z"/>
   <path d="M19 15.5c.3 1.9 1.1 2.7 3 3-1.9.3-2.7 1.1-3 3-.3-1.9-1.1-2.7-3-3 1.9-.3 2.7-1.1 3-3z" opacity=".8"/></svg>`;
+const MIN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="2.2" stroke-linecap="round"><path d="M6 13h12"/></svg>`;
+const TRASH_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`;
 const SEND_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">
   <path d="M3.4 20.4 21 12 3.4 3.6l-.1 6.5L15 12 3.3 13.9z"/></svg>`;
 
@@ -50,6 +55,8 @@ const TEXT = {
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…" },
+    minimise: "Minimise", restore: "Open the assistant", move: "Drag to move (Alt + arrow keys); double-click to reset",
+    resize: "Drag to resize",
     voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
              speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…", interrupted: "Go ahead…",
              unavailable: "Voice unavailable — type instead", retry: "Try voice again",
@@ -86,6 +93,8 @@ const TEXT = {
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…" },
+    minimise: "تصغير", restore: "افتح المساعد", move: "اسحب للتحريك (Alt + الأسهم)؛ نقرتان لإعادته",
+    resize: "اسحب لتغيير الحجم",
     voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
              speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…", interrupted: "تفضل…",
              unavailable: "الصوت غير متاح — اكتب بدلًا منه", retry: "جرّب الصوت مرة أخرى",
@@ -151,9 +160,13 @@ class AgentWidget extends HTMLElement {
       <div class="fx" aria-hidden="true"></div>
       <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}<span class="launcher-face"></span></button>
       <p class="greeting" hidden><button class="greeting-text" type="button"></button><button class="greeting-close" type="button">×</button></p>
+      <button class="pill" type="button" hidden><span class="pill-dot"></span><span class="pill-label"></span>
+        <span class="pill-caption" dir="auto"></span></button>
       <section class="panel" role="dialog" hidden>
+        <div class="handle" aria-hidden="true"></div>
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
-          <button class="lang" type="button"></button><button class="forget" type="button"></button><button class="close" type="button">×</button></header>
+          <button class="lang" type="button"></button>
+          <button class="forget" type="button">${TRASH_ICON}<span class="forget-text"></span></button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
         <p class="notice" hidden></p>
         <p class="alert" role="alert" hidden><span class="alert-text"></span><button class="alert-retry" type="button" hidden></button></p>
         <div class="stage" hidden><button class="stage-orb" type="button"><canvas aria-hidden="true"></canvas></button>
@@ -166,7 +179,8 @@ class AgentWidget extends HTMLElement {
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
                 forget: $(".forget"), lang: $(".lang"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
-                stageCaption: $(".stage-caption"), face: $(".face"),
+                stageCaption: $(".stage-caption"), face: $(".face"), header: $("header"), handle: $(".handle"),
+                minimise: $(".minimise"), pill: $(".pill"), pillLabel: $(".pill-label"), pillCaption: $(".pill-caption"),
                 alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry") };
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
@@ -181,7 +195,10 @@ class AgentWidget extends HTMLElement {
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
     this.ui.lang.addEventListener("click", () => this.switchLanguage());
+    this.ui.minimise.addEventListener("click", () => this.minimise(true));
+    this.ui.pill.addEventListener("click", () => this.minimise(false));
     this.ui.alertRetry.addEventListener("click", () => { this.voiceProblem = null; this.toggleVoice(); });
+    this.placement = new Placement(this, `vagent:${SITE}:pos`);
     this.ui.mic.addEventListener("click", () => this.toggleVoice());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
     // Typed text takes its own direction; the empty field (its placeholder) the widget's.
@@ -222,11 +239,15 @@ class AgentWidget extends HTMLElement {
     this.ui.title.textContent = this.t.title;
     this.ui.launcher.setAttribute("aria-label", this.t.open);
     this.ui.close.setAttribute("aria-label", this.t.close);
-    this.ui.forget.textContent = this.t.forget;
+    this.paintForget(false);
     // The switch names the other language, in that language.
     this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
     this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";
     this.ui.lang.setAttribute("aria-label", this.t.switchLang);
+    this.ui.minimise.setAttribute("aria-label", this.t.minimise);
+    this.ui.pill.setAttribute("aria-label", this.t.restore);
+    this.ui.header.title = this.placement.movable ? this.t.move : "";
+    this.ui.handle.title = this.t.resize;
     this.ui.alertRetry.textContent = this.t.voice.retry;
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
@@ -240,15 +261,41 @@ class AgentWidget extends HTMLElement {
     this.refresh();
   }
 
+  /** On a phone the button is an icon; armed (a second press deletes) it shows its words there
+   * too, so the visitor sees what the next press does. */
+  paintForget(armed) {
+    const text = armed ? this.t.forgetSure : this.t.forget;
+    this.ui.forget.querySelector(".forget-text").textContent = text;
+    this.ui.forget.setAttribute("aria-label", text);
+    this.ui.forget.classList.toggle("armed", armed);
+  }
+
   toggle(open) {
+    this.minimised = false;
+    delete this.dataset.minimised;
+    this.ui.pill.hidden = true;
     this.ui.panel.hidden = !open;
     this.ui.launcher.hidden = open;
     if (open) this.hideGreeting();
     if (open) this.launcherFace?.stop();
     else this.launcherFace?.start();
+    if (open) this.placement.restore();
     this.refresh();
     if (open) this.ui.input.focus();
     else this.ui.launcher.focus();
+  }
+
+  /** Out of the way without ending anything: voice goes on, the pill (a peek bar on a
+   * phone) shows its state and words; a tap or Enter on it brings the panel back. */
+  minimise(on) {
+    if (this.ui.panel.hidden && !this.minimised) return;
+    this.minimised = on;
+    if (on) this.placement.pinPill(this.ui.pill);
+    this.toggleAttribute("data-minimised", on);
+    this.ui.pill.hidden = !on;
+    this.refresh();
+    if (on) this.ui.pill.focus();
+    else this.ui.input.focus();
   }
 
   // ---- page state ----------------------------------------------------------------------
@@ -554,7 +601,7 @@ class AgentWidget extends HTMLElement {
         this.voiceProblem = this.t.voice.error[reason] ? "error"
           : ended && reason !== "superseded" ? "text-fallback" : null;
         this.refresh();
-        if (this.voiceProblem && !this.ui.panel.hidden) this.ui.input.focus();
+        if (this.voiceProblem && !this.ui.panel.hidden && !this.minimised) this.ui.input.focus();
         this.effects.leave();
       },
     };
@@ -564,7 +611,7 @@ class AgentWidget extends HTMLElement {
    * turn's signals (never stored on its own), set as data-phase for the orb, the face, the
    * labels and the stylesheet. */
   phase() {
-    if (this.ui.panel.hidden) return "launcher";
+    if (this.ui.panel.hidden && !this.minimised) return "launcher";
     const voice = this.dataset.voice || "off";
     if (voice === "off") return this.voiceProblem || (this.busy ? "thinking" : "idle");
     if (this.interruptTimer) return "interrupted";
@@ -575,8 +622,8 @@ class AgentWidget extends HTMLElement {
   }
 
   /** Brings everything that reads the phase up to date: the stage (shown with its orb
-   * running while voice is on, or always in the orb look, with the panel open), its label
-   * and the "type instead" row. */
+   * running while voice is on, or always in the orb look, with the panel open), its label,
+   * the minimised pill's label and the "type instead" row. */
   refresh() {
     const phase = this.phase();
     this.dataset.phase = phase;
@@ -588,10 +635,11 @@ class AgentWidget extends HTMLElement {
                     "text-fallback": v.unavailable }[phase] || "";
     const failed = phase === "error" || phase === "text-fallback";
     this.ui.stageLabel.textContent = failed ? "" : label; // the row above says it, with its retry
+    this.ui.pillLabel.textContent = label;
     this.ui.alert.hidden = !failed;
     this.ui.alertText.textContent = v.unavailable;
     this.ui.alertRetry.hidden = !failed || this.ui.mic.hidden;
-    const open = !this.ui.panel.hidden;
+    const open = !this.ui.panel.hidden && !this.minimised;
     // The orb look keeps its orb in view (it is the microphone); the others show it with voice.
     const on = (voice !== "off" || this.dataset.look === "orb") && open && !this.ui.mic.hidden;
     this.ui.stage.hidden = !on;
@@ -632,6 +680,7 @@ class AgentWidget extends HTMLElement {
     // A long reply: its tail, from a word start, so the words being spoken stay in view.
     const tail = text.length > 110 ? `… ${text.slice(-110).replace(/^\S*\s/, "")}` : text;
     this.ui.stageCaption.textContent = tail;
+    this.ui.pillCaption.textContent = tail;
   }
 
   /** Move the panel to the other side of the screen when it would cover highlighted products.
@@ -639,6 +688,7 @@ class AgentWidget extends HTMLElement {
   dockAway(elements) {
     const panel = this.ui.panel.getBoundingClientRect();
     if (this.ui.panel.hidden || panel.width >= innerWidth * 0.9) return; // closed, or a mobile sheet
+    if (this.placement.moved) return; // the visitor put it where they want it
     const covered = (left, right) =>
       elements.filter((e) => { const r = e.getBoundingClientRect(); return r.left < right && r.right > left; }).length;
     const flipped = innerWidth - panel.right; // the panel's left edge on the other side
@@ -833,8 +883,8 @@ class AgentWidget extends HTMLElement {
   async forget() {
     if (!this.forgetArmed) {
       this.forgetArmed = true;
-      this.ui.forget.textContent = this.t.forgetSure;
-      setTimeout(() => { this.forgetArmed = false; this.ui.forget.textContent = this.t.forget; }, 5000);
+      this.paintForget(true);
+      setTimeout(() => { this.forgetArmed = false; this.paintForget(false); }, 5000);
       return;
     }
     this.forgetArmed = false;
@@ -842,7 +892,7 @@ class AgentWidget extends HTMLElement {
     if (!ok) { this.setStatus(this.t.failed, "error"); return; }
     for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
     this.ui.log.replaceChildren();
-    this.ui.forget.textContent = this.t.forget;
+    this.paintForget(false);
     // The switch names the other language, in that language.
     this.ui.lang.textContent = this.lang === "ar" ? "EN" : "ع";
     this.ui.lang.lang = this.lang === "ar" ? "en" : "ar";

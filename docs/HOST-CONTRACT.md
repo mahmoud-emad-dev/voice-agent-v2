@@ -149,7 +149,8 @@ On load the widget asks the agent for a visitor token for its site
 (`POST /api/v1/widget/bootstrap`) and keeps it in the site's `localStorage`
 (`vagent:<site>:visitor`), so a returning browser is the same anonymous visitor; every call
 then carries it as `Authorization: Bearer`. The current conversation's session id is kept
-in `sessionStorage` (the tab). Neither holds anything about the person.
+in `sessionStorage` (the tab). Where the visitor moved the panel is kept in `localStorage`
+(`vagent:<site>:pos`). None of these holds anything about the person.
 
 ## Voice
 
@@ -185,6 +186,17 @@ change, or the service restarting for a release), the widget reconnects to the s
 conversation for up to about 30 seconds before it ends voice. When voice cannot start or
 ends with an error, the panel says so in a row with a "try voice again" button, and the
 text box takes the caret.
+
+## Panel
+
+The panel can be minimised without ending anything (voice goes on): a pill at its corner,
+or on a phone a peek bar at the bottom, shows what the agent is doing and its current words;
+a tap or Enter brings it back. On a phone the panel is a bottom sheet (half or full height)
+dragged by its handle or header, and kept above the on-screen keyboard. On wider screens it
+is dragged by its header or moved with Alt + arrow keys, always inside the window; a double
+click on the header puts it back in its corner. `agent-widget` carries `data-phase`
+(`launcher`, `idle`, `opening`, `listening`, `hearing`, `thinking`, `speaking`,
+`interrupted`, `reconnecting`, `error`, `text-fallback`) for a site's own styling or tests.
 
 ## Page state the widget adds
 

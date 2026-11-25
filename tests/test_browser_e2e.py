@@ -51,6 +51,7 @@ def shop(
     visitor_text: bool = False,
     start: str = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}",
     voice: Any = None,
+    viewport: tuple[int, int] = (1280, 860),
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open.
     With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams."""
@@ -94,7 +95,7 @@ def shop(
             browser = p.chromium.launch(
                 channel="chrome", headless=True, args=fake_mic if voice else []
             )
-            page = browser.new_page(viewport={"width": 1280, "height": 860})
+            page = browser.new_page(viewport={"width": viewport[0], "height": viewport[1]})
             page.goto(base + start.format(base=base))
             page.locator("agent-widget .launcher").click()
             yield page, model
@@ -603,7 +604,7 @@ def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Pa
     assert "any other language, reply in Arabic" in model.calls[0][0]
 
 
-# ---- phases and the type-instead row ------------------------------------------------------
+# ---- phases, minimise, sheet and move -----------------------------------------------------
 
 WIDGET = "document.querySelector('agent-widget')"
 # Every data-phase the widget takes from now on, with the time it took it.
@@ -612,6 +613,19 @@ RECORD_PHASES = f"""() => {{ const w = {WIDGET};
   new MutationObserver(() => {{ if (window.__phases.at(-1)[0] !== w.dataset.phase)
     window.__phases.push([w.dataset.phase, performance.now()]); }})
   .observe(w, {{ attributes: true, attributeFilter: ['data-phase'] }}); }}"""
+
+
+def box(page: Any, selector: str) -> dict[str, float]:
+    return dict(page.locator(f"agent-widget {selector}").bounding_box())
+
+
+def drag(page: Any, selector: str, to: tuple[float, float]) -> None:
+    """A pointer drag from the middle of the widget's `selector` to `to`, in small steps."""
+    b = box(page, selector)
+    page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(*to, steps=8)
+    page.mouse.up()
 
 
 LISTENING = re.compile("^(listening|hearing)$")
@@ -662,3 +676,79 @@ def test_when_voice_is_refused_the_visitor_is_offered_typing_and_a_retry(tmp_pat
         playwright.expect(alert).to_be_hidden()
         page.locator("agent-widget .mic").click()
         playwright.expect(widget).to_have_attribute("data-phase", "idle")
+
+
+def test_minimising_keeps_voice_running_and_the_pill_brings_the_panel_back(
+    tmp_path: Path,
+) -> None:
+    voice = FakeVoice()
+    with shop([], tmp_path, voice=voice) as (page, _):
+        widget = page.locator("agent-widget")
+        start_voice(page)
+        page.locator("agent-widget .minimise").click()
+        pill = page.locator("agent-widget .pill")
+        playwright.expect(pill).to_be_visible()
+        playwright.expect(pill).to_contain_text("Listening…")
+        playwright.expect(page.locator("agent-widget .panel")).to_be_hidden()
+        page.wait_for_timeout(800)
+        assert widget.get_attribute("data-voice") == "listening"
+        assert len(voice.connections) == 1 and not voice.connections[0].closed
+        shot(page, "minimised-pill")
+        pill.focus()
+        page.keyboard.press("Enter")
+        playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
+        playwright.expect(pill).to_be_hidden()
+        assert widget.get_attribute("data-voice") == "listening"
+        page.locator("agent-widget .mic").click()
+        playwright.expect(widget).to_have_attribute("data-voice", "off")
+
+
+def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> None:
+    with shop([], tmp_path, viewport=(390, 844)) as (page, _):
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-sheet", "half")
+        page.wait_for_timeout(600)  # the opening animation
+        assert abs(box(page, ".panel")["height"] - 844 * 0.55) < 3
+        assert box(page, ".log")["height"] >= 220  # a compact stage leaves room to read
+        touch = page.evaluate(
+            f"getComputedStyle({WIDGET}.shadowRoot.querySelector('.handle')).touchAction"
+        )
+        assert touch == "none"  # the drag never fights the page's scrolling
+        drag(page, ".handle", (195, 10))
+        playwright.expect(widget).to_have_attribute("data-sheet", "full")
+        page.wait_for_timeout(400)
+        assert box(page, ".panel")["height"] == 844
+        drag(page, "h2", (195, 420))  # the header drags too
+        playwright.expect(widget).to_have_attribute("data-sheet", "half")
+        drag(page, ".handle", (195, 830))  # below the half sheet: the peek bar
+        playwright.expect(page.locator("agent-widget .pill")).to_be_visible()
+        assert box(page, ".pill")["height"] == 76
+        shot(page, "phone-peek")
+        drag(page, ".pill", (195, 500))
+        playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
+        playwright.expect(widget).not_to_have_attribute("data-minimised", "")
+
+
+def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Path) -> None:
+    key = "vagent:demo-electronics:pos"
+    with shop([], tmp_path) as (page, _):
+        drag(page, "h2", (-400, -400))  # far off the top left: kept inside
+        panel = box(page, ".panel")
+        assert (panel["x"], panel["y"]) == (8, 8)
+        assert json.loads(page.evaluate(f"localStorage.getItem('{key}')")) == {"x": 8, "y": 8}
+        page.locator("agent-widget .forget").focus()
+        page.keyboard.press("Alt+ArrowRight")
+        assert box(page, ".panel")["x"] == 32
+        page.reload()  # kept for this site
+        page.locator("agent-widget .launcher").click()
+        page.wait_for_timeout(600)  # the opening animation scales it
+        assert (box(page, ".panel")["x"], box(page, ".panel")["y"]) == (32, 8)
+        drag(page, "h2", (3000, 3000))
+        page.set_viewport_size({"width": 900, "height": 700})  # a smaller window: still inside
+        page.wait_for_timeout(200)
+        panel = box(page, ".panel")
+        assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] == 692
+        page.locator("agent-widget h2").dblclick()  # back to its corner
+        panel = box(page, ".panel")
+        assert panel["x"] + panel["width"] == 900 - 20
+        assert page.evaluate(f"localStorage.getItem('{key}')") is None
