@@ -272,9 +272,9 @@ class SessionStore(Protocol):
         ...
 
     async def update(self, key: SessionKey, change: Callable[[Session], Session]) -> Session:
-        """Replace the session state (page, cart, offers) with `change(session)` atomically: no
-        other write lands in between, so check-then-write effects (a cart confirmation)
-        happen once. `change` must not block and must leave messages and summary alone
+        """Replace the session state (page, cart, offers, role) with `change(session)`
+        atomically: no other write lands in between, so check-then-write effects (a cart
+        confirmation) happen once. `change` must not block and must leave messages and summary alone
         (ValueError otherwise). Returns the new session. Raises UnknownSession.
         """
         ...

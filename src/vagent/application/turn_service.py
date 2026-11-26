@@ -53,8 +53,9 @@ from vagent.application.ports import (
     ToolDeclaration,
     UnknownSession,
 )
-from vagent.application.prompts import PromptRegistry, render_language
+from vagent.application.prompts import Fragment, PromptRegistry, render_language
 from vagent.application.retrieval.service import SiteRetrieval
+from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer
@@ -65,6 +66,7 @@ from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState
+from vagent.domain.roles import ROLES, RoleProfile
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
@@ -201,6 +203,7 @@ class TurnService:
         memory: tuple[PreferenceStore, MemoryPolicy] | None = None,
         commerce: Mapping[str, CommercePort] | None = None,
         docs: Mapping[str, DocsService] | None = None,
+        router: Router | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -227,6 +230,8 @@ class TurnService:
         self._tools = tools if profile.tools else None
         # Visitor preferences: read for every turn with a visitor, written by the memory tools.
         self._memory = memory
+        # Which role answers a turn on a site with roles; None: always the single agent.
+        self._router = router
         # Records waiting for usage that arrives after the reply (see _record_late).
         self._pending: set[asyncio.Future[None]] = set()
         # Sessions with an open voice connection in this process (one worker per deployment):
@@ -329,7 +334,12 @@ class TurnService:
         request = request.model_copy(update={"message": VOICE_INPUT})
         remembered = await self._remembered(session)
         tools = self._turn_tools(site, session, request)
-        sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
+        # A native voice connection keeps one prompt and tool set for its whole life, so it
+        # is answered by the single agent: roles apply to text and cascade turns.
+        core = self._prompts.core_for(site)
+        sections = self._sections(
+            site, session, request, page, remembered, core, tools=tools is not None
+        )
         context = assemble(sections, self._context.budget)
         voice_rules = self._voice_rules(site, self._prompts.voice.text)
         return VoiceStart(
@@ -482,13 +492,19 @@ class TurnService:
         session, summary = await self._summarizer.compress(session, lease=lease)
         if summary and summary.error_kind:
             logger.warning("summary failed", error_kind=summary.error_kind)
+        route, role = await self._route(site, session, request.message)
+        core = (
+            self._prompts.core_named(role.prompt) if role.prompt else self._prompts.core_for(site)
+        )
         remembered = await self._remembered(session)
-        tools = self._turn_tools(site, session, request)
+        tools = self._turn_tools(site, session, request, role.tools)
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
-        sections = self._sections(site, session, request, page, remembered, tools=tools is not None)
+        sections = self._sections(
+            site, session, request, page, remembered, core, tools=tools is not None
+        )
         context = assemble(sections, self._context.budget)
         system = context.system
-        prompt_version = self._prompts.core_for(site).version
+        prompt_version = core.version
         if spoken:
             system = f"{system}\n\n{self._voice_rules(site, self._prompts.cascade.text)}"
             prompt_version = f"{prompt_version}+{self._prompts.cascade.version}"
@@ -500,7 +516,7 @@ class TurnService:
             session_new=request.session_id is None,
             site_id=site.site_id,
             prompt_version=prompt_version,
-            prompt_sha=self._prompts.prompt_sha(self._overlay, self._prompts.core_for(site)),
+            prompt_sha=self._prompts.prompt_sha(self._overlay, core),
             overlay_version=self._overlay.version if self._overlay else None,
             context_policy=self._context.id,
             model_profile=self._profile.id,
@@ -516,6 +532,11 @@ class TurnService:
             **_context_fields(context),
             **_page_fields(page_source, rendered),
             **self._tool_set_fields(site, tools),
+            role=role.name,
+            route_source=route.source,
+            route_cue=route.cue,
+            route_ms=route.model_ms,
+            model_tier=role.model_tier,
         )
 
         text_at: list[float] = []
@@ -564,7 +585,9 @@ class TurnService:
         # visitor heard it, like a native voice reply.
         await self._sessions.append(session.key, stored, lease=lease)
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
-        result = self._result(turn_id, session, response, record.recent_messages, summary_used)
+        result = self._result(
+            turn_id, session, response, record.recent_messages, summary_used, core.version
+        )
         if tools:
             result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
         if dispatcher:
@@ -593,7 +616,26 @@ class TurnService:
         )
         return result
 
-    def _turn_tools(self, site: Site, session: Session, request: TurnRequest) -> TurnTools | None:
+    async def _route(self, site: Site, session: Session, message: str) -> tuple[Route, RoleProfile]:
+        """The role for this turn. The session keeps it, so a short follow-up continues it;
+        it is written only when it changes (one short update)."""
+        if self._router is None or not site.roles:
+            return Route("general", "single"), ROLES["general"]
+        route = await self._router.route(message, ("general", *site.roles), session.role)
+        if route.role != session.role:
+            role_name = route.role
+            await self._sessions.update(
+                session.key, lambda s: s.model_copy(update={"role": role_name})
+            )
+        return route, ROLES[route.role]
+
+    def _turn_tools(
+        self,
+        site: Site,
+        session: Session,
+        request: TurnRequest,
+        allowed: frozenset[str] | None = None,
+    ) -> TurnTools | None:
         if self._tools is None:
             return None
         catalog, policies = self._catalogs.get(site.site_id), self._policies.get(site.site_id)
@@ -611,7 +653,7 @@ class TurnService:
             shop_cart=request.shop_cart,
             docs=self._docs.get(site.site_id),
         )
-        tools = self._tools.for_turn(context, site_vocab(catalog, policies))
+        tools = self._tools.for_turn(context, site_vocab(catalog, policies), allowed)
         return tools if tools.declarations else None
 
     async def _remembered(self, session: Session) -> list[Preference]:
@@ -689,11 +731,11 @@ class TurnService:
         request: TurnRequest,
         page: PageContext | None,
         remembered: list[Preference],
+        core: Fragment,
         *,
         tools: bool,
     ) -> list[ContextSection]:
         prompts, overlay, summary = self._prompts, self._overlay, session.summary
-        core = prompts.core_for(site)
         sections = [ContextSection("system_policy", "core", core.source, core.text)]
         if overlay:
             sections.append(
@@ -742,6 +784,7 @@ class TurnService:
         response: ModelResponse,
         recent_messages: int,
         summary_used: bool,
+        prompt_version: str,
     ) -> TurnResult:
         info = self._model.info.model_copy(update={"reported_model": response.reported_model})
         return TurnResult(
@@ -749,7 +792,7 @@ class TurnService:
             session_id=session.session_id,
             reply=response.text,
             model=info,
-            prompt_version=self._prompts.core_for(self._sites[session.site_id]).version,
+            prompt_version=prompt_version,
             recent_messages=recent_messages,
             summary_used=summary_used,
             usage=response.usage,

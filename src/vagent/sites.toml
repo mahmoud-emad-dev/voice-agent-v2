@@ -43,6 +43,8 @@ tool_constraints = [
   "cannot place orders or take payment",
   "cannot add to the cart itself: only the visitor's click on the offer card does",
 ]
+# Roles a turn may be routed to when the deployment routes (router.mode): shopping and support.
+roles = ["sales", "support"]
 
 # Native voice (used when the deployment enables voice): model, voice and its accent.
 [demo-electronics.voice]

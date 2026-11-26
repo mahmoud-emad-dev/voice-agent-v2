@@ -14,6 +14,7 @@ from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, Pricing
 from vagent.application.ports import ModelError, ModelResponse, ToolCall, UnknownSession
 from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
 from vagent.application.tools.docs import DOCS_TOOLS
@@ -82,6 +83,7 @@ def make_service(
     commerce: dict[str, Any] | None = None,
     docs: dict[str, Any] | None = None,
     catalogs: dict[str, CatalogService] | None = None,
+    router: Router | None = None,
 ) -> TurnService:
     if store is None:
         store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
@@ -102,6 +104,7 @@ def make_service(
         tools=ToolRunner(SHOP_TOOLS + DOCS_TOOLS, max_rounds=max_rounds),
         commerce=commerce,
         docs=docs,
+        router=router,
     )
 
 
@@ -439,7 +442,7 @@ async def test_a_tool_turn_runs_the_tool_and_records_the_breakdown() -> None:
     assert result.reply == "Cheapest laptop is ..."
     assert [(t.name, t.status) for t in result.tools] == [("search_products", "ok")]
     (record,) = records
-    assert record.schema_version == 5 and record.tools_version and record.tool_schema_tokens
+    assert record.schema_version == 6 and record.tools_version and record.tool_schema_tokens
     assert record.tool_rounds == 1 and record.model_calls == 2
     (call,) = record.tool_calls
     assert call.args == {"category": "laptops", "sort": "price_asc", "limit": 5}

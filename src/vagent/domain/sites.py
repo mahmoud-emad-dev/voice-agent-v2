@@ -149,6 +149,8 @@ class Site(BaseModel):
     allowed_origins: list[str] = Field(default=[], max_length=10)
     # Native voice for this site; None: text only.
     voice: VoiceProfile | None = None
+    # Roles a turn may be routed to besides the single agent (domain/roles.py); empty: none.
+    roles: list[Literal["sales", "support"]] = Field(default=[], max_length=2)
 
     @model_validator(mode="after")
     def _one_catalog_source(self) -> Self:

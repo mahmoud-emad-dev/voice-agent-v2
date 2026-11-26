@@ -213,13 +213,23 @@ class ToolRunner:
         self.registry = registry
         self.max_rounds = max_rounds
 
-    def for_turn(self, context: ToolContext, vocab: Mapping[str, Sequence[str]]) -> TurnTools:
+    def for_turn(
+        self,
+        context: ToolContext,
+        vocab: Mapping[str, Sequence[str]],
+        allowed: frozenset[str] | None = None,
+    ) -> TurnTools:
+        """`allowed`: a role's tool subset (None: every tool the site can serve). A call to a
+        tool outside it is refused as unknown_tool, like any tool not offered."""
         available = {data for data in _SITE_DATA if context.has(data)}
+        declarations = self.registry.declarations(available, vocab)
+        if allowed is not None:
+            declarations = [d for d in declarations if d.name in allowed]
         return TurnTools(
             registry=self.registry,
             context=context,
             max_rounds=self.max_rounds,
-            declarations=self.registry.declarations(available, vocab),
+            declarations=declarations,
         )
 
 

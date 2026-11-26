@@ -42,6 +42,7 @@ from vagent.application.retrieval.service import (
     policy_retriever,
     product_retriever,
 )
+from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer, SummaryPolicy
@@ -446,4 +447,14 @@ def build_turn_service(
         commerce=commerce,
         cart=CartService(sessions, settle=timedelta(seconds=settings.commerce.effect_settle_s)),
         docs=docs if docs is not None else load_docs(sites, settings),
+        router=build_router(settings, model),
     )
+
+
+def build_router(settings: Settings, model: TextModelPort) -> Router | None:
+    """The router, unless routing is off. The small model is the turn model itself: the one
+    model a deployment is cleared to call."""
+    mode = settings.router.mode
+    if mode == "off":
+        return None
+    return Router(mode, model if mode == "small_model" else None)

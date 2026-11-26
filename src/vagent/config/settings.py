@@ -159,6 +159,17 @@ class ToolSettings(_Group):
     only: list[str] | None = None
 
 
+class RouterSettings(_Group):
+    """Which role answers a turn on a site with roles (application/routing.py).
+
+    off: every turn is answered by the single agent (all tools, the full prompt). rules:
+    cue rules, then the previous turn's role, else the single agent. small_model: as rules,
+    but a message the rules cannot place is classified by the turn model.
+    """
+
+    mode: Literal["off", "rules", "small_model"] = "off"
+
+
 class RetrievalSettings(_Group):
     """Which retrieval profiles serve free-text search, and where a dense leg embeds.
 
@@ -411,6 +422,7 @@ class Settings(BaseSettings):
     sessions: SessionSettings = SessionSettings()
     page: PageSettings = PageSettings()
     tools: ToolSettings = ToolSettings()
+    router: RouterSettings = RouterSettings()
     retrieval: RetrievalSettings = RetrievalSettings()
     database: DatabaseSettings = DatabaseSettings()
     identity: IdentitySettings = IdentitySettings()

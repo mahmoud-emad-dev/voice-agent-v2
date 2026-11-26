@@ -118,6 +118,8 @@ sessions = Table(
     Column("page", JSONB),
     Column("cart", JSONB, nullable=False, server_default=text("""'{"lines": []}'::jsonb""")),
     Column("proposals", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    # The role of the last routed turn (migration 0008); NULL: not routed yet.
+    Column("role", Text),
     # One turn at a time per session, across processes: the running turn's lease.
     Column("lease_token", Text),
     Column("lease_until", DateTime(timezone=True)),

@@ -1,0 +1,52 @@
+"""Roles: which slice of the agent's context answers a turn.
+
+A role is a context slice, not an agent: a smaller core prompt, the subset of the site's
+tools that job needs, and a model tier. The same TurnService, session, authority and tools
+serve every role; only what the model is shown changes. `general` is the single agent every
+site had before roles: the site's full prompt and every tool it serves.
+"""
+
+from dataclasses import dataclass
+from typing import Literal
+
+RoleName = Literal["general", "sales", "support"]
+# cheap: the deployment's default model. strong: a stronger one, when configured (P11).
+ModelTier = Literal["cheap", "strong"]
+
+
+@dataclass(frozen=True)
+class RoleProfile:
+    name: RoleName
+    # The core prompt (prompts/<name>.md); None: the site's own core prompt.
+    prompt: str | None
+    # The tools the role may be offered (a subset of what the site serves); None: all of them.
+    tools: frozenset[str] | None
+    model_tier: ModelTier = "cheap"
+
+
+GENERAL = RoleProfile(name="general", prompt=None, tools=None)
+
+# Commerce roles. Both keep the cart and policy reads: a shopper asks about delivery while
+# choosing, and a support question often starts from what is in the cart.
+SALES = RoleProfile(
+    name="sales",
+    prompt="sales_v1",
+    tools=frozenset(
+        {
+            "search_products",
+            "get_product",
+            "get_policy",
+            "get_cart",
+            "propose_add_to_cart",
+            "remember_preference",
+            "forget_preference",
+        }
+    ),
+)
+SUPPORT = RoleProfile(
+    name="support",
+    prompt="support_v1",
+    tools=frozenset({"get_policy", "get_cart", "get_product", "lookup_order", "request_return"}),
+)
+
+ROLES: dict[RoleName, RoleProfile] = {r.name: r for r in (GENERAL, SALES, SUPPORT)}
