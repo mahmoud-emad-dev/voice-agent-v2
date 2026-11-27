@@ -1,0 +1,150 @@
+# returns_v0: the return-request workflow's scenarios, written before either engine exists.
+# Every scenario runs against both engines (plain PostgreSQL state machine, LangGraph with a
+# PostgreSQL checkpointer) with the same fake shop; both must give the same states.
+#
+# Flow: start -> validate -> awaiting_confirmation -> (visitor's click) confirm -> revalidate
+#       -> effect (the shop records the return, once) -> completed with a receipt.
+# Ends: completed | rejected | cancelled | expired | failed.
+#
+# order: the shop's order at start (status, days since completed, items).
+# steps: start | confirm(key) | cancel | confirm_many(n, distinct keys, concurrently) |
+#        restart (a new engine over the same database) | crash_at(point) then restart |
+#        wait(minutes) | shop(change) | confirm_as(other visitor) | shop_down(bool) |
+#        lose_answer(landed or dropped: what became of the next effect).
+# expect: the final status, the transitions in order, and how many returns the shop holds.
+# Window: 14 days after completion (the demo shop's return policy).
+
+- id: w01
+  title: happy path
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {confirm: k1}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w02
+  title: the same click sent twice (one key)
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {confirm: k1}, {confirm: k1}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w03
+  title: two clicks with different keys
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {confirm: k1}, {confirm: k2}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w04
+  title: five confirmations at the same time
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {confirm_many: 5}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w05
+  title: cancelled, then a late confirm
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, cancel, {confirm: k1}]
+  expect: {status: cancelled, transitions: [awaiting_confirmation, cancelled], returns: 0}
+
+- id: w06
+  title: order not delivered yet
+  order: {status: processing, days: null, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start]
+  expect: {status: rejected, reason: not_completed, transitions: [rejected], returns: 0}
+
+- id: w07
+  title: past the return window
+  order: {status: completed, days: 40, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start]
+  expect: {status: rejected, reason: window_passed, transitions: [rejected], returns: 0}
+
+- id: w08
+  title: item not in the order
+  order: {status: completed, days: 3, items: [{name: Anker 65W Charger, quantity: 1}]}
+  steps: [start]
+  expect: {status: rejected, reason: item_not_in_order, transitions: [rejected], returns: 0}
+
+- id: w09
+  title: the order changed before the click (refunded in the shop)
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {shop: refunded}, {confirm: k1}]
+  expect: {status: rejected, reason: not_completed, transitions: [awaiting_confirmation, rejected], returns: 0}
+
+- id: w10
+  title: process restarted while waiting for the click
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, restart, {confirm: k1}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w11
+  title: crash after the shop recorded the return, before the receipt was saved
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {crash_at: after_effect}, restart, {wait: 2}, recover]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w12
+  title: crash after the claim, before the shop was asked
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {crash_at: before_effect}, restart, {wait: 2}, recover]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w13
+  title: another visitor sends the click
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {confirm_as: other}]
+  expect: {status: awaiting_confirmation, refused: unknown_workflow, transitions: [awaiting_confirmation], returns: 0}
+
+- id: w14
+  title: the offer expired before the click
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {wait: 20}, {confirm: k1}]
+  expect: {status: expired, transitions: [awaiting_confirmation, expired], returns: 0}
+
+- id: w15
+  title: the shop refuses the return
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}], refuse: true}
+  steps: [start, {confirm: k1}]
+  expect: {status: failed, transitions: [awaiting_confirmation, effect_pending, failed], returns: 0}
+
+- id: w16
+  title: a second return of the same item while the first is open
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {confirm: k1}, start]
+  expect: {status: rejected, reason: already_requested, transitions: [rejected], returns: 1}
+
+# Added with the final engine: what a shop on a real network does. An unanswered effect is
+# never repeated before the shop has been read back; `asked` is how often it may be asked.
+
+- id: w17
+  title: the shop does not answer the check at the click; the visitor presses again
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {shop_down: true}, {confirm: k1}, {shop_down: false}, {confirm: k2}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w18
+  title: the return was recorded but the answer was lost
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {lose_answer: landed}, {confirm: k1}, {wait: 2}, recover]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w19
+  title: the request never reached the shop, and no answer came
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {lose_answer: dropped}, {confirm: k1}, {wait: 2}, recover]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1, asked: 2}
+
+- id: w20
+  title: the answer was lost and the shop is down at the first recovery
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {lose_answer: landed}, {confirm: k1}, {shop_down: true}, {wait: 2}, recover, {shop_down: false}, {wait: 2}, recover]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w21
+  title: the answer was lost and the visitor clicks five times before any recovery
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {lose_answer: landed}, {confirm: k1}, {wait: 2}, {confirm_many: 5}]
+  expect: {status: completed, transitions: [awaiting_confirmation, effect_pending, completed], returns: 1}
+
+- id: w22
+  title: the request was lost and the order was refunded before recovery
+  order: {status: completed, days: 3, items: [{name: Sony WH-1000XM5, quantity: 1}]}
+  steps: [start, {lose_answer: dropped}, {confirm: k1}, {shop: refunded}, {wait: 2}, recover]
+  expect: {status: rejected, reason: not_completed, transitions: [awaiting_confirmation, effect_pending, rejected], returns: 0}

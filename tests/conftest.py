@@ -25,7 +25,8 @@ ROOT = Path(__file__).parents[1]
 ADMIN_URL = os.environ.get("VAGENT_TEST_DATABASE_URL")
 TABLES = (
     "webhook_inbox", "sync_runs", "catalog_state", "catalog_variants", "catalog_products",
-    "catalog_categories", "preferences", "messages", "sessions", "visitors", "sites", "tenants",
+    "catalog_categories", "workflows", "preferences", "messages", "sessions", "visitors",
+    "sites", "tenants",
 )  # fmt: skip
 # Roles belong to the whole server, not to one database: one password per role for the whole
 # test run, so creating another database never invalidates the URLs of an open one. Random,
