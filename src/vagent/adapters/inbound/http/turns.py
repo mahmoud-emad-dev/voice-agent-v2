@@ -6,6 +6,7 @@ POST /api/v1/turns/stream   the same turn as Server-Sent Events while it runs (s
                             `error` event. If the client goes away, the turn is cancelled.
 POST /api/v1/turns/{turn_id}/ui-acks   the widget's report on the turn's page commands.
 POST /api/v1/cart/proposals/{proposal_id}/confirm   the visitor's click on a cart offer.
+POST /api/v1/returns/{workflow_id}   the visitor's answer on a return card (confirm|cancel).
 
 Each needs the visitor token (adapters/inbound/http/visitor.py): the site and visitor come
 from it, so the bodies carry neither.
@@ -13,7 +14,7 @@ from it, so the bodies carry neither.
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, HTTPException, Path, Request, status
@@ -22,7 +23,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.limits import limit_turn
 from vagent.adapters.inbound.http.visitor import VisitorScope, unauthorized
-from vagent.application.ports import ModelError, StateUnavailable, UnknownSession, UnknownVisitor
+from vagent.application.ports import (
+    ModelError,
+    StateUnavailable,
+    UnknownSession,
+    UnknownVisitor,
+    WorkflowPort,
+)
 from vagent.application.turn_service import SessionBusy, TurnService, UnknownSite
 from vagent.domain.cart import CartConfirmResult
 from vagent.domain.page import PageState
@@ -36,6 +43,7 @@ from vagent.domain.turns import (
     UIAck,
     UIAckRequest,
 )
+from vagent.domain.workflows import UnknownWorkflow, UserEvent, WorkflowStatus
 
 logger = structlog.stdlib.get_logger("vagent.http")
 
@@ -176,6 +184,54 @@ async def confirm_cart(
         cart_count=done.cart.count if done.cart else None,
         subtotal=done.cart.subtotal if done.cart else None,
         detail=done.detail or None,
+    )
+
+
+class ReturnDecisionBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["confirm", "cancel"]
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+
+
+class ReturnDecisionResult(BaseModel):
+    """`busy`: another click on the same card is being applied; ask again shortly."""
+
+    status: WorkflowStatus
+    reason: str | None = None
+    return_id: str | None = None
+    busy: bool = False
+
+
+@router.post(
+    "/returns/{workflow_id}",
+    responses={404: {"description": "no such return request for this visitor"}},
+)
+async def decide_return(
+    workflow_id: Annotated[str, Path(pattern=r"^[0-9a-f-]{36}$")],
+    body: ReturnDecisionBody,
+    scope: VisitorScope,
+    request: Request,
+) -> ReturnDecisionResult:
+    """Only this endpoint sends a return, and only for this visitor's own request. A repeat
+    (double click, retry, another key) answers the state as it is and sends nothing again."""
+    workflows: WorkflowPort | None = request.app.state.returns.get(scope.site_id)
+    if workflows is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_return"})
+    event = UserEvent(type=body.decision, key=body.idempotency_key)
+    try:
+        state = await workflows.resume(scope, workflow_id, event)
+    except UnknownWorkflow as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "unknown_return"}) from error
+    except StateUnavailable as error:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, {"code": "state_unavailable"}
+        ) from error
+    return ReturnDecisionResult(
+        status=state.status,
+        reason=state.reason,
+        return_id=state.receipt.return_id if state.receipt else None,
+        busy=state.busy,
     )
 
 

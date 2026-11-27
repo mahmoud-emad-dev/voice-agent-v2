@@ -10,6 +10,8 @@ from tests.test_turn_service import make_service
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.ports import ModelError, ModelResponse, ToolCall
 from vagent.application.routing import Router, by_rules
+from vagent.application.tools.memory import MEMORY_TOOLS
+from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.domain.roles import ROLES, RoleName
 from vagent.domain.turns import Message, TurnRequest
 from vagent.observability.measurement import TurnRecord
@@ -120,3 +122,15 @@ async def test_without_a_router_every_turn_is_the_single_agent() -> None:
         "single",
         "base_v2",
     )
+
+
+def test_every_shop_tool_is_placed_in_a_role_and_no_role_names_a_missing_one() -> None:
+    """The role contract: a tool added later must be placed, not silently lost to both."""
+    sales, support = ROLES["sales"].tools, ROLES["support"].tools
+    assert sales is not None and support is not None and ROLES["general"].tools is None
+    shop = {spec.name for spec in SHOP_TOOLS.specs}
+    memory = {spec.name for spec in MEMORY_TOOLS.specs}
+    assert shop <= sales | support <= shop | memory
+    # What only one role may prepare: the cart offer is sales, an order and its return support.
+    assert "propose_add_to_cart" not in support
+    assert not sales & {"lookup_order", "request_return"}

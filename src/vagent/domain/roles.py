@@ -27,7 +27,8 @@ class RoleProfile:
 GENERAL = RoleProfile(name="general", prompt=None, tools=None)
 
 # Commerce roles. Both keep the cart and policy reads: a shopper asks about delivery while
-# choosing, and a support question often starts from what is in the cart.
+# choosing, and a support question often starts from what is in the cart. Both may show the
+# page they talk about (open_page changes nothing).
 SALES = RoleProfile(
     name="sales",
     prompt="sales_v1",
@@ -38,6 +39,7 @@ SALES = RoleProfile(
             "get_policy",
             "get_cart",
             "propose_add_to_cart",
+            "open_page",
             "remember_preference",
             "forget_preference",
         }
@@ -46,7 +48,9 @@ SALES = RoleProfile(
 SUPPORT = RoleProfile(
     name="support",
     prompt="support_v1",
-    tools=frozenset({"get_policy", "get_cart", "get_product", "lookup_order", "request_return"}),
+    tools=frozenset(
+        {"get_policy", "get_cart", "get_product", "open_page", "lookup_order", "request_return"}
+    ),
 )
 
 ROLES: dict[RoleName, RoleProfile] = {r.name: r for r in (GENERAL, SALES, SUPPORT)}

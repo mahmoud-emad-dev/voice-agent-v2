@@ -47,6 +47,7 @@ from vagent.bootstrap import (
     build_commerce,
     build_model,
     build_retrieval,
+    build_returns,
     build_turn_service,
     load_catalogs,
     load_policies,
@@ -180,6 +181,10 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 refresher = asyncio.create_task(site_catalogs.run(settings.commerce.refresh_s))
         app.state.inbox = inbox
         commerce = build_commerce(sites, settings.commerce)
+        # Return requests are durable workflows: only with the database.
+        returns = app.state.returns = (
+            build_returns(settings, sites, commerce, engine) if engine else {}
+        )
         loaded.append("retrieval")
         exporter = app.state.trace_exporter = _trace_exporter(settings)
         app.state.turn_service = build_turn_service(
@@ -194,6 +199,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             policies=policies,
             retrieval=retrieval,
             commerce=commerce,
+            returns=returns,
         )
         app.state.voice_port = _voice_port(settings)
         # The cascade lane starts only with both; speech-to-text alone still serves the

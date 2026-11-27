@@ -273,7 +273,10 @@ def test_no_tool_can_change_the_cart_or_order() -> None:
     # The model may read and propose; effects come only from the visitor's confirm click.
     authority = {spec.name: spec.authority for spec in SHOP_TOOLS.specs}
     assert set(authority.values()) <= {"read", "proposal"}
-    assert [name for name, a in authority.items() if a == "proposal"] == ["propose_add_to_cart"]
+    assert [name for name, a in authority.items() if a == "proposal"] == [
+        "propose_add_to_cart",
+        "request_return",
+    ]
 
 
 async def test_open_page_checks_what_it_names_and_only_shows_a_page() -> None:

@@ -65,6 +65,17 @@ class CartLineProposed(_Event):
     unit_price: float
 
 
+class ReturnProposed(_Event):
+    """The shop's facts allow this return; it waits for the visitor's click (a workflow)."""
+
+    kind: Literal["return_proposed"] = "return_proposed"
+    workflow_id: str
+    order_id: int
+    item: str
+    quantity: int
+    reason: str
+
+
 class DocsSectionShown(_Event):
     """A section of the site's own help pages answers the visitor: this page, this
     section, both checked against the imported pages."""
@@ -96,6 +107,7 @@ DomainEvent = Annotated[
     | CartViewed
     | PolicyViewed
     | CartLineProposed
+    | ReturnProposed
     | DocsSectionShown
     | PageRequested,
     Field(discriminator="kind"),

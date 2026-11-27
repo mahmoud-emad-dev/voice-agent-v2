@@ -53,9 +53,11 @@ def shop(
     voice: Any = None,
     viewport: tuple[int, int] = (1280, 860),
     mobile: bool = False,
+    extra: dict[str, Any] | None = None,
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open.
-    With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams."""
+    With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams.
+    `extra`: more settings groups."""
     model = FakeTextModel(scripts=scripts)
     settings = Settings(
         _env_file=None,
@@ -67,6 +69,7 @@ def shop(
         http={"widget_dir": ROOT / "web" / "widget", "docs_dir": ROOT / "web" / "docs-site"},
         limits=limits or {},
         voice={"enabled": voice is not None, "api_key": "test-key", "sites": ["demo-electronics"]},
+        **(extra or {}),
     )
     app = create_app(settings, model)
 

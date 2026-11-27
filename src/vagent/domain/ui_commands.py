@@ -81,6 +81,18 @@ class ShowCartProposal(_Command):
     image: str | None
 
 
+class ShowReturnProposal(_Command):
+    """A confirm card for a return request. Only the visitor's click on it sends the return
+    (POST .../returns/{workflow_id}); the command itself changes nothing."""
+
+    type: Literal["show_return_proposal"] = "show_return_proposal"
+    workflow_id: str
+    order_id: int
+    item: str
+    quantity: int
+    reason: str
+
+
 class GoToPage(_Command):
     """Open another page of this website, then frame `section` on it if given. The path is
     one the site serves (checked against its pages), never a URL to another site."""
@@ -118,6 +130,7 @@ UICommand = Annotated[
     | ShowProductPreview
     | OpenCart
     | ShowCartProposal
+    | ShowReturnProposal
     | GoToPage
     | HighlightSection
     | Navigate,
@@ -129,6 +142,7 @@ UI_COMMAND_TYPES = frozenset(
         "highlight_products",
         "show_product_preview",
         "open_cart",
+        "show_return_proposal",
         "show_cart_proposal",
         "go_to_page",
         "highlight_section",

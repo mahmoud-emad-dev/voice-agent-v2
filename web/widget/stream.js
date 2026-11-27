@@ -214,6 +214,22 @@ export class AgentApi {
     return { status: "error", detail: "network" };
   }
 
+  /** The visitor's answer on a return card. One retry on a network error, with the same key:
+   * the server sends the return at most once whatever repeats. */
+  async decideReturn(workflowId, decision, key) {
+    const path = `/api/v1/returns/${encodeURIComponent(workflowId)}`;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const response = await this.post(path, { decision, idempotency_key: key });
+        if (!response.ok) return { status: "error", detail: String(response.status) };
+        return await response.json();
+      } catch {
+        /* network: try again with the same key */
+      }
+    }
+    return { status: "error", detail: "network" };
+  }
+
   /** Report what happened to a turn's page commands. Best effort: never throws. */
   async ack(turnId, sessionId, acks) {
     if (!acks.length) return;

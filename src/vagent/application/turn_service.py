@@ -52,6 +52,7 @@ from vagent.application.ports import (
     TextModelPort,
     ToolDeclaration,
     UnknownSession,
+    WorkflowPort,
 )
 from vagent.application.prompts import Fragment, PromptRegistry, render_language
 from vagent.application.retrieval.service import SiteRetrieval
@@ -204,6 +205,7 @@ class TurnService:
         commerce: Mapping[str, CommercePort] | None = None,
         docs: Mapping[str, DocsService] | None = None,
         router: Router | None = None,
+        returns: Mapping[str, WorkflowPort] | None = None,
     ) -> None:
         self._model = model
         self._sites = sites
@@ -225,6 +227,7 @@ class TurnService:
         # Commerce sites' backends: live terms for tools, the cart effect on confirm.
         self._commerce = commerce or {}
         self._docs = docs or {}  # help sites' pages
+        self._returns = returns or {}  # sites that take return requests: their workflows
         self._cart = cart or CartService(sessions)
         # Tools are offered only to a model whose profile says it can call them.
         self._tools = tools if profile.tools else None
@@ -652,6 +655,7 @@ class TurnService:
             commerce=self._commerce.get(site.site_id),
             shop_cart=request.shop_cart,
             docs=self._docs.get(site.site_id),
+            returns=self._returns.get(site.site_id),
         )
         tools = self._tools.for_turn(context, site_vocab(catalog, policies), allowed)
         return tools if tools.declarations else None
