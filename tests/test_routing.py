@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from tests.test_turn_service import make_service
 from vagent.adapters.outbound.llm.fake import FakeTextModel
@@ -12,7 +13,9 @@ from vagent.application.ports import ModelError, ModelResponse, ToolCall
 from vagent.application.routing import Router, by_rules
 from vagent.application.tools.memory import MEMORY_TOOLS
 from vagent.application.tools.shop import SHOP_TOOLS
+from vagent.bootstrap import load_sites
 from vagent.domain.roles import ROLES, RoleName
+from vagent.domain.sites import Site
 from vagent.domain.turns import Message, TurnRequest
 from vagent.observability.measurement import TurnRecord
 
@@ -122,6 +125,13 @@ async def test_without_a_router_every_turn_is_the_single_agent() -> None:
         "single",
         "base_v2",
     )
+
+
+@pytest.mark.parametrize("roles", [["general"], ["sales", "sales"], ["pirate"]])
+def test_a_site_lists_known_roles_once(roles: list[str]) -> None:
+    site = load_sites()["demo-electronics"]
+    with pytest.raises(ValidationError):
+        Site.model_validate(site.model_dump() | {"roles": roles})
 
 
 def test_every_shop_tool_is_placed_in_a_role_and_no_role_names_a_missing_one() -> None:

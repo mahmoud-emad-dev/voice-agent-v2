@@ -4,6 +4,10 @@ A role is a context slice, not an agent: a smaller core prompt, the subset of th
 tools that job needs, and a model tier. The same TurnService, session, authority and tools
 serve every role; only what the model is shown changes. `general` is the single agent every
 site had before roles: the site's full prompt and every tool it serves.
+
+Sales and support are the first two profiles, not a fixed pair. Another one is a profile here,
+its prompt file, its cues in application/routing.py and its name on the sites that use it;
+TurnService, tools and authority do not change.
 """
 
 from dataclasses import dataclass

@@ -8,7 +8,9 @@ never belong here; they arrive later through tools and retrieval.
 import re
 from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from vagent.domain.roles import RoleName
 
 _URL = r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$"
 _ORIGIN = r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
@@ -150,10 +152,17 @@ class Site(BaseModel):
     # Native voice for this site; None: text only.
     voice: VoiceProfile | None = None
     # Roles a turn may be routed to besides the single agent (domain/roles.py); empty: none.
-    roles: list[Literal["sales", "support"]] = Field(default=[], max_length=2)
+    roles: list[RoleName] = []
     # Days after delivery a return may be requested through the agent; None: returns off.
     # Needs a commerce backend that records returns (WooCommerce does not: see its adapter).
     returns_window_days: int | None = Field(default=None, ge=1, le=365)
+
+    @field_validator("roles")
+    @classmethod
+    def _roles_beside_general(cls, roles: list[RoleName]) -> list[RoleName]:
+        if "general" in roles or len(set(roles)) < len(roles):
+            raise ValueError("list each role once; general is always there")
+        return roles
 
     @model_validator(mode="after")
     def _one_catalog_source(self) -> Self:
