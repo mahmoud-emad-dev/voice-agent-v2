@@ -5,12 +5,20 @@ machine, a LangGraph graph); what a valid return is and how the shop is asked li
 once. The shop is the authority: each check reads it live, nothing is taken from the model.
 """
 
+import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from vagent.application.ports import CommercePort
+import structlog
+
+from vagent.application.ports import CommercePort, StateUnavailable, WorkflowPort
 from vagent.domain.commerce import CommerceError, ReturnReceipt
+from vagent.domain.sessions import Scope
+from vagent.domain.sites import Site
 from vagent.domain.workflows import RejectReason, ReturnCase, ReturnRequest
+
+logger = structlog.stdlib.get_logger("vagent.returns")
 
 # Order statuses a return can be made from: delivered, by the shop's own word.
 _RETURNABLE = "completed"
@@ -73,3 +81,27 @@ class ReturnsDesk:
 
     shop: CommercePort
     window: timedelta
+
+
+async def run_recovery(
+    workflows: Mapping[str, WorkflowPort], sites: Mapping[str, Site], every_s: float
+) -> None:
+    """Finish what a crash or a lost answer left pending: at startup, then every `every_s`.
+    Without it such a return would wait for the visitor to click again."""
+    while True:
+        for site_id, workflow in workflows.items():
+            scope = Scope(tenant_id=sites[site_id].tenant_id, site_id=site_id)
+            try:
+                moved = await workflow.recover(scope)
+            except StateUnavailable as error:
+                logger.warning("return recovery skipped", site_id=site_id, reason=str(error))
+                continue
+            except Exception:
+                # One bad row or shop answer must not end recovery for every later return.
+                logger.exception("return recovery failed", site_id=site_id)
+                continue
+            if moved:
+                logger.info(
+                    "returns recovered", site_id=site_id, outcomes=[state.status for state in moved]
+                )
+        await asyncio.sleep(every_s)
