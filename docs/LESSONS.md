@@ -267,6 +267,20 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the side speech-to-text that judges speech over the agent is pinned to the site's language (D-088).
 **How we test against recurrence:** the voice_v1 dev turn-taking clips with word evidence, per language setting.
 
+### 2026-11-27 — A guarded write whose result nobody reads guards nothing
+**What we expected:** every write after a click's claim names the claim, so a click that lost it could not do harm.
+**What happened:** reviewing the return workflow, the write before the send was guarded but its result was ignored: a click whose claim lapsed while the shop was slow changed no row, and still sent.
+**Root cause / mental model:** the guard protects the row, not the effect. The effect must depend on the guarded write having succeeded, and the claim must be fresh when the send starts.
+**What changed:** one write records the effect as pending and renews the claim; only the caller whose write matched a row sends.
+**How we test against recurrence:** a second click takes over and finishes while the first waits on a slow shop; the shop must be asked once.
+
+### 2026-11-28 — Recovery code nobody calls
+**What we expected:** a return left pending by a crash is finished by `recover`, which every scenario tested.
+**What happened:** the tests called it; the service never did. A pending return would have waited for the visitor to click again.
+**Root cause / mental model:** scenarios prove the method, not that something runs it.
+**What changed:** the service runs recovery at startup and at every settle period, and an outage or one bad row does not end the loop.
+**How we test against recurrence:** a test leaves an effect pending and lets only the background loop finish it, after two failing passes.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
