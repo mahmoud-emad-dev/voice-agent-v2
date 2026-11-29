@@ -22,7 +22,8 @@ answer the second question with tests instead of opinion.
 - **Rules, then the previous role, then general.** Arabic and English patterns decide; a
   follow-up they cannot place keeps the previous turn's role; anything else is `general`.
   Routing a served turn never costs a model call. `router.mode` is `off` by default and a
-  deployment opts in with `rules`. `small_model` exists for measurement only: classifying by
+  deployment opts in with `rules`: the runs so far show less context and fewer tools per turn,
+  not better or worse answers ([P10](../phases/P10.md)). `small_model` exists for measurement only: classifying by
   model scored lower than the rules (0.952 against 0.975) at 1.9 s a message.
 - **Native voice stays one agent.** A Live session keeps one prompt and its tools; re-routing
   it would mean a new provider session per role change. Text and cascade turns are routed.
