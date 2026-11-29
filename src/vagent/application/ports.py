@@ -18,6 +18,8 @@ from vagent.domain.commerce import (
     OrderProof,
     OrderView,
     ProviderCart,
+    ReturnReason,
+    ReturnReceipt,
     SyncedCategory,
     SyncedProduct,
 )
@@ -25,6 +27,7 @@ from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
+from vagent.domain.workflows import ReturnRequest, UserEvent, WorkflowState
 
 # timeout: no complete answer in time. rate_limited: the provider refused for quota.
 # unavailable: provider-side or network failure. rejected: the provider refused the request
@@ -272,9 +275,9 @@ class SessionStore(Protocol):
         ...
 
     async def update(self, key: SessionKey, change: Callable[[Session], Session]) -> Session:
-        """Replace the session state (page, cart, offers) with `change(session)` atomically: no
-        other write lands in between, so check-then-write effects (a cart confirmation)
-        happen once. `change` must not block and must leave messages and summary alone
+        """Replace the session state (page, cart, offers, role) with `change(session)`
+        atomically: no other write lands in between, so check-then-write effects (a cart
+        confirmation) happen once. `change` must not block and must leave messages and summary alone
         (ValueError otherwise). Returns the new session. Raises UnknownSession.
         """
         ...
@@ -298,7 +301,8 @@ class CommercePort(Protocol):
     """A site's commerce backend: the authority for volatile shop facts and the shopper's cart.
 
     Kept to what the application does: read live terms, add a confirmed line to the
-    shopper's cart and read that cart back, and read an order the shopper proves is theirs.
+    shopper's cart and read that cart back, read an order the shopper proves is theirs, and
+    record a return the shopper confirmed (and read the order's returns back).
     Two implementations: WooCommerce, and the fixture adapter (tests, offline evaluation).
     Reads may be retried inside the adapter within its time budget; an effect never is.
     """
@@ -325,7 +329,53 @@ class CommercePort(Protocol):
         indistinguishable). Raises CommerceError when the backend cannot answer."""
         ...
 
+    async def returns(self, proof: OrderProof) -> list[ReturnReceipt]:
+        """The returns the shop holds for the order (empty when the proof matches none).
+        Raises CommerceError."""
+        ...
+
+    async def request_return(
+        self, proof: OrderProof, item: str, quantity: int, reason: ReturnReason, reference: str
+    ) -> ReturnReceipt:
+        """Ask the shop to record a return of `quantity` of the order line `item`. An effect:
+        never retried here. `reference` is its idempotency key: a shop that already holds a
+        return with it answers that return's receipt and records nothing new. Raises
+        CommerceError when the shop refused (nothing recorded) and EffectOutcomeUnknown when
+        no answer came (read `returns` to learn whether it landed)."""
+        ...
+
     async def aclose(self) -> None: ...
+
+
+class WorkflowPort(Protocol):
+    """Durable return-request workflows (domain/workflows.py), one engine per deployment
+    (`workflow.engine`). Every call acts for one scope; another scope's workflow is
+    UnknownWorkflow. An engine guarantees: the shop is asked at most once per workflow,
+    whatever clicks repeat, race or arrive after a restart, and a workflow left
+    effect_pending by a crash is finished by `recover` without a second effect.
+    """
+
+    async def start(
+        self, scope: Scope, session_id: str | None, request: ReturnRequest
+    ) -> WorkflowState:
+        """Check the request against the shop: awaiting_confirmation (a case to propose)
+        or rejected (why). Needs a visitor in the scope (ValueError otherwise)."""
+        ...
+
+    async def resume(self, scope: Scope, workflow_id: str, event: UserEvent) -> WorkflowState:
+        """Apply the visitor's answer. Confirm revalidates and sends the effect once; a
+        final workflow comes back as it is. Raises UnknownWorkflow."""
+        ...
+
+    async def get(self, scope: Scope, workflow_id: str) -> WorkflowState:
+        """Raises UnknownWorkflow."""
+        ...
+
+    async def recover(self, scope: Scope) -> list[WorkflowState]:
+        """Finish the site's workflows whose effect was claimed and then left (a crash, a
+        lost answer) once their claim has lapsed: the shop's record decides whether the
+        effect landed; if not, revalidate and send. Returns those it moved on."""
+        ...
 
 
 class CatalogSource(Protocol):

@@ -11,6 +11,7 @@ from functools import partial
 from pathlib import Path
 
 import structlog
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from vagent.adapters.outbound.commerce.woocommerce import WooClient, WooCommerce, WooConnection
 from vagent.adapters.outbound.docs.html_site import read_docs_site
@@ -18,6 +19,7 @@ from vagent.adapters.outbound.embeddings import make_embedder
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
+from vagent.adapters.outbound.postgres.returns_workflow import PostgresReturnWorkflows
 from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
 from vagent.application.cart import CartService
 from vagent.application.context import ContextBudget
@@ -30,6 +32,7 @@ from vagent.application.ports import (
     PreferenceStore,
     SessionStore,
     TextModelPort,
+    WorkflowPort,
 )
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.retrieval.dense import BuildPacing, build_index
@@ -42,6 +45,8 @@ from vagent.application.retrieval.service import (
     policy_retriever,
     product_retriever,
 )
+from vagent.application.returns import ReturnsDesk
+from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer, SummaryPolicy
@@ -398,6 +403,7 @@ def build_turn_service(
     retrieval: Retrieval | None = None,
     commerce: Mapping[str, CommercePort] | None = None,
     docs: Mapping[str, DocsService] | None = None,
+    returns: Mapping[str, WorkflowPort] | None = None,
 ) -> TurnService:
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
     app passes the PostgreSQL store when a database is configured);
@@ -446,4 +452,37 @@ def build_turn_service(
         commerce=commerce,
         cart=CartService(sessions, settle=timedelta(seconds=settings.commerce.effect_settle_s)),
         docs=docs if docs is not None else load_docs(sites, settings),
+        router=build_router(settings, model),
+        returns=returns,
     )
+
+
+def build_returns(
+    settings: Settings,
+    sites: Mapping[str, Site],
+    commerce: Mapping[str, CommercePort],
+    engine: AsyncEngine,
+) -> dict[str, WorkflowPort]:
+    """The return workflows of the sites that take returns (`returns_window_days`), by
+    site: a PostgreSQL state machine (docs/adr/0014)."""
+    desks: dict[str, ReturnsDesk] = {}
+    for site in sites.values():
+        if site.returns_window_days is None:
+            continue
+        if site.commerce is None or site.commerce.provider == "woocommerce":
+            raise ValueError(f"site {site.site_id}: returns need a shop that records them")
+        desks[site.site_id] = ReturnsDesk(
+            commerce[site.site_id], timedelta(days=site.returns_window_days)
+        )
+    settle = timedelta(seconds=settings.commerce.effect_settle_s)
+    workflows = PostgresReturnWorkflows(engine, desks, settle=settle)
+    return dict.fromkeys(desks, workflows)
+
+
+def build_router(settings: Settings, model: TextModelPort) -> Router | None:
+    """The router, unless routing is off. The small model is the turn model itself: the one
+    model a deployment is cleared to call."""
+    mode = settings.router.mode
+    if mode == "off":
+        return None
+    return Router(mode, model if mode == "small_model" else None)

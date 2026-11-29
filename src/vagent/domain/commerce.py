@@ -8,6 +8,7 @@ agent states a price or stock level, or acts on one, it asks the backend again.
 Items are addressed by the backend's own ids (ItemRef), never by names or model text.
 """
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -133,6 +134,24 @@ class OrderView(_Frozen):
     items: tuple[OrderItem, ...]
     total: float
     currency: str | None
+    # When the shop marked it completed (delivered); None: not completed, or not reported.
+    completed_at: datetime | None = None
+
+
+ReturnReason = Literal["damaged", "wrong_item", "not_as_described", "changed_mind", "other"]
+
+
+class ReturnReceipt(_Frozen):
+    """A return the shop has recorded for an order line. `reference` is the caller's own id
+    for the request (one workflow): the shop keeps it, so a request whose answer was lost
+    can be found again instead of sent twice."""
+
+    return_id: str
+    reference: str
+    order_id: int
+    item: str
+    quantity: int
+    reason: ReturnReason
 
 
 # ---- the synchronized catalog -------------------------------------------------------------

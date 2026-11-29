@@ -99,9 +99,13 @@ class PromptRegistry:
         website, never branched on in code)."""
         if site.prompt is None:
             return self.core
-        if site.prompt not in self._cores:
-            self._cores[site.prompt] = Fragment.load(self._dir, site.prompt)
-        return self._cores[site.prompt]
+        return self.core_named(site.prompt)
+
+    def core_named(self, version: str) -> Fragment:
+        """A core prompt by version: a site kind's, or a role's (domain/roles.py)."""
+        if version not in self._cores:
+            self._cores[version] = Fragment.load(self._dir, version)
+        return self._cores[version]
 
     def prompt_sha(self, overlay: Overlay | None, core: Fragment | None = None) -> str:
         """One hash for the effective instruction prompt: core, site template, overlay."""

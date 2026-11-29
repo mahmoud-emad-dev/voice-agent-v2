@@ -39,7 +39,7 @@ from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
-from vagent.domain.commerce import CommerceError, OrderProof
+from vagent.domain.commerce import CommerceError, OrderProof, ReturnReason
 from vagent.domain.events import (
     CartLineProposed,
     CartViewed,
@@ -47,9 +47,12 @@ from vagent.domain.events import (
     PolicyViewed,
     ProductsFound,
     ProductViewed,
+    ReturnProposed,
     SearchFilters,
     ShopPage,
 )
+from vagent.domain.sessions import Scope
+from vagent.domain.workflows import ReturnRequest
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
 
@@ -766,6 +769,76 @@ async def lookup_order(args: LookupOrderArgs, ctx: ToolContext) -> ToolOutput:
     )
 
 
+# ---- request_return ----------------------------------------------------------------------
+
+
+class RequestReturnArgs(LookupOrderArgs):
+    item: str = Field(
+        min_length=1,
+        max_length=200,
+        description="The item's name exactly as lookup_order lists it.",
+    )
+    quantity: int = Field(default=1, ge=1, le=20)
+    reason: ReturnReason = Field(description="Why, in the visitor's words mapped to one value.")
+
+
+class ReturnProposalResult(BaseModel):
+    workflow_id: str
+    order_id: int
+    item: str
+    quantity: int
+    status: Literal["awaiting_visitor_confirmation"] = "awaiting_visitor_confirmation"
+    note: str = (
+        "NOT requested yet. Only the visitor's click on the card's button sends the return. "
+        "Tell them to confirm on the card; never say the return was made."
+    )
+
+
+class ReturnRefused(BaseModel):
+    status: Literal["refused"] = "refused"
+    reason: str  # order_not_found, not_completed, window_passed, item_not_in_order, ...
+
+
+async def request_return(args: RequestReturnArgs, ctx: ToolContext) -> ToolOutput:
+    """Propose a return: the workflow checks it with the shop and waits for the click."""
+    assert ctx.returns is not None  # the runner checks `requires`
+    session = ctx.session
+    if _failed_lookups.get(session.session_id, 0) >= MAX_FAILED_LOOKUPS:
+        raise CatalogError("too_many_attempts", "ask the visitor to contact the shop instead")
+    request = ReturnRequest(
+        proof=OrderProof(order_id=args.order_id, order_key=args.order_key, email=args.email),
+        item=args.item,
+        quantity=args.quantity,
+        reason=args.reason,
+    )
+    scope = Scope(
+        tenant_id=session.tenant_id, site_id=session.site_id, visitor_id=session.visitor_id
+    )
+    state = await ctx.returns.start(scope, session.session_id, request)
+    if state.case is None:
+        if state.reason == "order_not_found":
+            _failed_lookups[session.session_id] = _failed_lookups.get(session.session_id, 0) + 1
+        return ToolOutput(ReturnRefused(reason=state.reason or "refused"), ())
+    case = state.case
+    return ToolOutput(
+        ReturnProposalResult(
+            workflow_id=state.workflow_id,
+            order_id=case.order_id,
+            item=case.item,
+            quantity=case.quantity,
+        ),
+        (
+            ReturnProposed(
+                workflow_id=state.workflow_id,
+                order_id=case.order_id,
+                item=case.item,
+                quantity=case.quantity,
+                reason=case.reason,
+            ),
+        ),
+    )
+
+
 def _catalog(ctx: ToolContext) -> CatalogService:
     assert ctx.catalog is not None  # the runner checks `requires`
     return ctx.catalog
@@ -879,6 +952,23 @@ SHOP_TOOLS = ToolRegistry(
             handler=lookup_order,
             requires=frozenset({"shop"}),
             timeout_s=4.0,
+        ),
+        ToolSpec(
+            name="request_return",
+            description=(
+                "Prepare a return of one item from one of the visitor's own delivered orders: "
+                "the shop checks it (delivered, within the return window, item in the order, "
+                "no return open) and, if allowed, the visitor sees a card to confirm. It does "
+                "not send anything: only their click on the card does. Needs the order number, "
+                "order key and billing email as for lookup_order, the item as the order lists "
+                "it, and the reason. If it is refused, tell them why in plain words."
+            ),
+            args=RequestReturnArgs,
+            authority="proposal",
+            group="cart",
+            handler=request_return,
+            requires=frozenset({"returns"}),
+            timeout_s=6.0,
         ),
     )
 )

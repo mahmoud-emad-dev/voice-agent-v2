@@ -141,11 +141,14 @@ class TurnRecord(BaseModel):
     caused traces back to an event.
     Schema 5 (P4) adds, on each free-text search call, the retrieval trace and its evidence
     pack (see ToolCallRecord.retrieval).
+    Schema 6 (P10) adds routing: the role that answered, how it was chosen (rule, previous
+    role, model, default, or a single-role site), the rule's cue, the classification time
+    when a model chose, and the role's model tier.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[5] = 5
+    schema_version: Literal[6] = 6
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str
@@ -185,6 +188,11 @@ class TurnRecord(BaseModel):
     tool_schema_tokens: int | None = None
     tool_rounds: int = 0
     tool_calls: list[ToolCallRecord] = []
+    role: str = "general"
+    route_source: str = "single"
+    route_cue: str | None = None
+    route_ms: float | None = None
+    model_tier: str = "cheap"
     tool_decision_ms: float | None = None
     tool_exec_ms: float | None = None
     model_resume_ms: float | None = None

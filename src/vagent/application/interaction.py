@@ -34,6 +34,7 @@ from vagent.domain.events import (
     PolicyViewed,
     ProductsFound,
     ProductViewed,
+    ReturnProposed,
 )
 from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
@@ -47,6 +48,7 @@ from vagent.domain.ui_commands import (
     ShowCartProposal,
     ShowProductPreview,
     ShowProducts,
+    ShowReturnProposal,
     UICommand,
 )
 
@@ -153,6 +155,16 @@ class InteractionDispatcher:
                         unit_price=event.unit_price,
                         currency=self.currency,
                         image=product.image,
+                    )
+                ]
+            case ReturnProposed():
+                return [
+                    ShowReturnProposal(
+                        workflow_id=event.workflow_id,
+                        order_id=event.order_id,
+                        item=event.item,
+                        quantity=event.quantity,
+                        reason=event.reason,
                     )
                 ]
         return []

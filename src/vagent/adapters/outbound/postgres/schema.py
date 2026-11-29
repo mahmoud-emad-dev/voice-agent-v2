@@ -118,6 +118,8 @@ sessions = Table(
     Column("page", JSONB),
     Column("cart", JSONB, nullable=False, server_default=text("""'{"lines": []}'::jsonb""")),
     Column("proposals", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    # The role of the last routed turn (migration 0008); NULL: not routed yet.
+    Column("role", Text),
     # One turn at a time per session, across processes: the running turn's lease.
     Column("lease_token", Text),
     Column("lease_until", DateTime(timezone=True)),
@@ -229,6 +231,46 @@ voice_usage = Table(
     ),
 )
 
+
+_WORKFLOW_STATUS = (
+    "'awaiting_confirmation', 'effect_pending', 'completed', 'rejected', 'cancelled',"
+    " 'expired', 'failed'"
+)
+
+# Durable return requests (migration 0009, domain/workflows.py): the visitor's, deleted with
+# them. One row per workflow, its whole state; `claim_*` is the one confirmation that may
+# send the effect, until it lapses (a crash) and recovery takes over.
+workflows = Table(
+    "workflows",
+    metadata,
+    Column("id", Uuid, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("site_id", Text, nullable=False),
+    Column("visitor_id", Uuid, nullable=False),
+    # Provenance only, no foreign key: the conversation expires before the record does.
+    Column("session_id", Text, nullable=True),
+    Column("status", Text, nullable=False),
+    # The request holds the visitor's order proof: needed to revalidate after a restart.
+    Column("request", JSONB, nullable=False),
+    Column("return_case", JSONB, nullable=True),
+    Column("reason", Text, nullable=True),
+    Column("receipt", JSONB, nullable=True),
+    Column("history", ARRAY(Text), nullable=False),
+    Column("confirm_key", Text, nullable=True),
+    Column("claim_token", Text, nullable=True),
+    Column("claim_until", DateTime(timezone=True), nullable=True),
+    _created_at(),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint(f"status IN ({_WORKFLOW_STATUS})", name="status_known"),
+    ForeignKeyConstraint(
+        ["tenant_id", "site_id", "visitor_id"],
+        ["visitors.tenant_id", "visitors.site_id", "visitors.id"],
+        ondelete="CASCADE",
+    ),
+    # Recovery looks for effects left pending on one site.
+    Index(None, "tenant_id", "site_id", "status"),
+)
 
 # ---- the synchronized catalog (migration 0004) ------------------------------------------------
 # A local read model of a site's commerce backend: what retrieval indexes and filters read.

@@ -54,7 +54,13 @@ const TEXT = {
              unchecked: "The shop added it: open your cart to check" },
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
-             propose_add_to_cart: "Preparing your cart…" },
+             propose_add_to_cart: "Preparing your cart…", lookup_order: "Checking your order…",
+             request_return: "Checking the return with the shop…" },
+    returns: { title: (order) => `Return from order #${order}`, send: "Request the return", sending: "Sending…",
+               completed: (id) => `Return requested (${id})`, cancelled: "No return requested",
+               expired: "This request expired: ask again", rejected: "The shop no longer allows this return",
+               failed: "The shop refused the return", effect_pending: "Sending to the shop: check back shortly",
+               busy: "Already being sent…", error: "Could not send it: try again" },
     minimise: "Minimise", restore: "Open the assistant", move: "Drag to move (Alt + arrow keys); double-click to reset",
     resize: "Drag to resize",
     voice: { beta: "Beta", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
@@ -93,7 +99,13 @@ const TEXT = {
              unchecked: "أضافه المتجر: افتح سلتك للتأكد" },
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
-             propose_add_to_cart: "أجهز السلة…" },
+             propose_add_to_cart: "أجهز السلة…", lookup_order: "أراجع طلبك…",
+             request_return: "أراجع الإرجاع مع المتجر…" },
+    returns: { title: (order) => `إرجاع من الطلب رقم ${order}`, send: "اطلب الإرجاع", sending: "جارٍ الإرسال…",
+               completed: (id) => `تم طلب الإرجاع (${id})`, cancelled: "لم يُطلب إرجاع",
+               expired: "انتهت صلاحية الطلب: اطلب مرة أخرى", rejected: "لم يعد المتجر يسمح بهذا الإرجاع",
+               failed: "رفض المتجر الإرجاع", effect_pending: "يُرسل إلى المتجر: راجع بعد قليل",
+               busy: "يُرسل الآن…", error: "تعذر الإرسال: حاول مرة أخرى" },
     minimise: "تصغير", restore: "افتح المساعد", move: "اسحب للتحريك (Alt + الأسهم)؛ نقرتان لإعادته",
     resize: "اسحب لتغيير الحجم",
     voice: { beta: "تجريبي", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
@@ -736,6 +748,7 @@ class AgentWidget extends HTMLElement {
   /** A card in the chat: a product preview, a cart offer, or the strip of a search's first
    * products (scrolls sideways inside the chat; Open is the only action on its cards). */
   addCard(card) {
+    if (card.kind === "return") return this.addReturnCard(card);
     if (card.kind === "strip") {
       const strip = document.createElement("li");
       strip.className = "strip";
@@ -807,6 +820,56 @@ class AgentWidget extends HTMLElement {
     open.addEventListener("click", () => this.host?.openProduct(card.product_id)); // a visitor click
     body.append(open);
     item.append(body);
+  }
+
+  /** A return request: nothing is sent until the visitor clicks its button (an explicit event).
+   * One key per card: a retry or second click is the same request, and the server sends once. */
+  addReturnCard(card) {
+    const t = this.t.returns;
+    const item = document.createElement("li");
+    item.className = "card offer";
+    item.dir = "auto";
+    const body = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = t.title(card.order_id);
+    const terms = document.createElement("small");
+    terms.textContent = `${card.item}  × ${card.quantity}`;
+    const note = document.createElement("small");
+    note.className = "note";
+    note.setAttribute("role", "status");
+    const send = document.createElement("button");
+    send.type = "button";
+    send.className = "primary";
+    send.textContent = t.send;
+    const later = document.createElement("button");
+    later.type = "button";
+    later.textContent = this.t.notNow;
+    const actions = document.createElement("p");
+    actions.className = "actions";
+    actions.append(send, later);
+    body.append(title, terms, actions, note);
+    item.append(body);
+    this.ui.log.append(item);
+    this.scrollLog();
+
+    const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    const decide = async (decision) => {
+      send.disabled = later.disabled = true;
+      if (decision === "confirm") send.textContent = t.sending;
+      const result = await this.api.decideReturn(card.workflow_id, decision, key);
+      // Still waiting for the visitor (the shop could not be asked just now) is also "try again".
+      if (["error", "awaiting_confirmation"].includes(result.status) || result.busy) {
+        send.disabled = later.disabled = false;
+        send.textContent = t.send;
+        note.textContent = result.busy ? t.busy : t.error;
+        return;
+      }
+      if (result.status !== "effect_pending") actions.remove();
+      const said = t[result.status];
+      note.textContent = typeof said === "function" ? said(result.return_id) : said || t.error;
+    };
+    send.addEventListener("click", () => decide("confirm"));
+    later.addEventListener("click", () => decide("cancel"));
   }
 
   /** An exact cart offer: nothing is added until the visitor clicks Add (an explicit event). */

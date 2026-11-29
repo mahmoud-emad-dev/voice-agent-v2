@@ -124,10 +124,20 @@ async def test_page_state_and_cart_are_session_state(store_factory: StoreFactory
     assert loaded.cart.count == 1 and loaded.proposals[0].confirmed_with == "click-0001"
 
 
+async def test_the_routed_role_is_kept_with_the_session(store_factory: StoreFactory) -> None:
+    async with store_factory() as store:
+        session = await store.create(SHOP)
+        assert session.role is None
+        await store.update(session.key, lambda s: s.model_copy(update={"role": "support"}))
+        loaded = await store.get(SHOP, session.session_id)
+
+    assert loaded is not None and loaded.role == "support"
+
+
 async def test_update_cannot_rewrite_the_conversation(store_factory: StoreFactory) -> None:
     async with store_factory() as store:
         session = await store.create(SHOP)
-        with pytest.raises(ValueError, match="page, cart and offers only"):
+        with pytest.raises(ValueError, match="page, cart, offers and role only"):
             await store.update(
                 session.key, lambda s: s.model_copy(update={"messages": (message("user", "x"),)})
             )

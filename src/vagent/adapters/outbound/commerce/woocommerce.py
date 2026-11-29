@@ -51,6 +51,8 @@ from vagent.domain.commerce import (
     OrderView,
     ProviderCart,
     ProviderCartLine,
+    ReturnReason,
+    ReturnReceipt,
     StockStatus,
     SyncedCategory,
     SyncedProduct,
@@ -348,6 +350,17 @@ class WooCommerce:
             )
         except (KeyError, TypeError, ValueError) as error:
             raise CommerceError("malformed", "order") from error
+
+    # Returns are not wired to WooCommerce: the core plugin has no return requests (refunds
+    # only, an admin act), and each returns plugin has its own API. A site that serves the
+    # return workflow uses a shop that records returns; on Woo sites returns stay off.
+    async def returns(self, proof: OrderProof) -> list[ReturnReceipt]:
+        return []
+
+    async def request_return(
+        self, proof: OrderProof, item: str, quantity: int, reason: ReturnReason, reference: str
+    ) -> ReturnReceipt:
+        raise CommerceError("rejected", "this shop does not take return requests")
 
     async def _cart(self, response: httpx2.Response, sent: str | None) -> ProviderCart:
         handle = response.headers.get("Cart-Token") or sent

@@ -41,12 +41,14 @@ from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCat
 from vagent.application.identity import VisitorTokens
 from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.application.realtime import RealtimeVoicePort
+from vagent.application.returns import run_recovery
 from vagent.application.speech import STTPort
 from vagent.application.voice import VoicePricing
 from vagent.bootstrap import (
     build_commerce,
     build_model,
     build_retrieval,
+    build_returns,
     build_turn_service,
     load_catalogs,
     load_policies,
@@ -180,6 +182,15 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 refresher = asyncio.create_task(site_catalogs.run(settings.commerce.refresh_s))
         app.state.inbox = inbox
         commerce = build_commerce(sites, settings.commerce)
+        # Return requests are durable workflows: only with the database.
+        returns = app.state.returns = (
+            build_returns(settings, sites, commerce, engine) if engine else {}
+        )
+        recovery = (
+            asyncio.create_task(run_recovery(returns, sites, settings.commerce.effect_settle_s))
+            if returns
+            else None
+        )
         loaded.append("retrieval")
         exporter = app.state.trace_exporter = _trace_exporter(settings)
         app.state.turn_service = build_turn_service(
@@ -194,6 +205,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             policies=policies,
             retrieval=retrieval,
             commerce=commerce,
+            returns=returns,
         )
         app.state.voice_port = _voice_port(settings)
         # The cascade lane starts only with both; speech-to-text alone still serves the
@@ -217,8 +229,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 for room in rooms:
                     room.cancel()
                 await asyncio.wait(rooms, timeout=5)
-            if refresher is not None:
-                refresher.cancel()
+            for task in (refresher, recovery):
+                if task is not None:
+                    task.cancel()
             await inbox.aclose()
             for source in sources:
                 await source.aclose()

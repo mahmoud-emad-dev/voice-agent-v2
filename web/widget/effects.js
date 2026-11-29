@@ -4,7 +4,7 @@
 // sites whose styles we do not own, and it follows the element while the page scrolls.
 
 export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
-                              "show_cart_proposal", "go_to_page", "highlight_section", "navigate"]);
+                              "show_cart_proposal", "show_return_proposal", "go_to_page", "highlight_section", "navigate"]);
 const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
 const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
 
@@ -39,6 +39,10 @@ export class Effects {
         case "show_cart_proposal":
           // Only shows the offer: the visitor's click on its button is what adds it.
           this.showCard({ kind: "offer", ...command, ...where });
+          return { status: "done" };
+        case "show_return_proposal":
+          // Only shows the request: the visitor's click on its button is what sends it.
+          this.showCard({ kind: "return", ...command });
           return { status: "done" };
         case "open_cart": {
           const result = await this.host.openCart();

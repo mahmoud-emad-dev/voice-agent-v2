@@ -28,7 +28,7 @@ from pydantic import BaseModel
 
 from vagent.application.cart import CartService
 from vagent.application.memory import VisitorMemory
-from vagent.application.ports import CommercePort, ToolDeclaration
+from vagent.application.ports import CommercePort, ToolDeclaration, WorkflowPort
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
@@ -40,7 +40,8 @@ Authority = Literal["read", "ui", "proposal", "memory"]
 Group = Literal["catalog", "policy", "cart", "navigation", "memory", "docs"]
 # visitor_memory: a known visitor and a memory store (not for evaluations without one).
 # docs: the site's own help pages (a documentation site).
-SiteData = Literal["catalog", "policies", "cart", "visitor_memory", "shop", "docs"]
+SiteData = Literal["catalog", "policies", "cart", "visitor_memory", "shop", "returns", "docs"]
+# returns: the site takes return requests (a shop that records them, a workflow engine).
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,7 @@ class ToolContext:
     commerce: CommercePort | None = None
     shop_cart: str | None = field(default=None, repr=False)  # the shopper's cart token
     docs: DocsService | None = None  # the site's help pages
+    returns: WorkflowPort | None = None  # return requests, when the site takes them
 
     def has(self, data: SiteData) -> bool:
         present = {
@@ -72,6 +74,7 @@ class ToolContext:
             "visitor_memory": self.memory,
             "shop": self.commerce,  # a real shop backend: orders, the shop's own cart
             "docs": self.docs,
+            "returns": self.returns,
         }
         return present[data] is not None
 

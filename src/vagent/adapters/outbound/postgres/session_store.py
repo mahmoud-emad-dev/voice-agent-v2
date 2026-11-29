@@ -176,7 +176,7 @@ class PostgresSessionStore:
             current = await _locked(db, key)
             session = change(current)
             if (session.messages, session.summary) != (current.messages, current.summary):
-                raise ValueError("update changes page, cart and offers only")
+                raise ValueError("update changes page, cart, offers and role only")
             await db.execute(
                 update(sessions)
                 .where(sessions.c.id == key.session_id)
@@ -184,6 +184,7 @@ class PostgresSessionStore:
                     page=session.page.model_dump(mode="json") if session.page else None,
                     cart=session.cart.model_dump(mode="json"),
                     proposals=[p.model_dump(mode="json") for p in session.proposals],
+                    role=session.role,
                     **self._touch(),
                 )
             )
@@ -287,4 +288,5 @@ def _session(row: Row[Any], history: list[dict[str, Any]] | None = None) -> Sess
         page=PageState.model_validate(row.page) if row.page is not None else None,
         cart=Cart.model_validate(row.cart),
         proposals=tuple(CartProposal.model_validate(p) for p in row.proposals),
+        role=row.role,
     )

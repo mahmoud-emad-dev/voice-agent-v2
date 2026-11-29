@@ -390,11 +390,11 @@ Lifecycle and branches are covered in [`docs/ENVIRONMENTS.md`](docs/ENVIRONMENTS
 
 ## Roadmap
 
-Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a help site, native and cascade voice, the voice widget) are done. Release 3 is next:
+Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a help site, native and cascade voice, the voice widget) are done. Release 3 has started: P10 is done, P11 and P12 are next.
 
 | Phase | Goal |
 | --- | --- |
-| **P10** | Orchestration: a router sends each turn to a role with its own context, and one durable workflow is built twice (a plain build and a graph-framework build) and measured |
+| **P10** (done) | Orchestration: a router sends each turn to a role with its own context; a return request is a durable PostgreSQL workflow, measured against a LangGraph build of the same flow, which is kept as an optional backend ([ADR 0014](docs/adr/0014-orchestration.md)) |
 | **P11** | A hybrid voice front with specialist agents behind it, as two separate gates: the voice front and the specialists must each earn their place |
 | **P12** | Production V2-FULL: security review, capacity, deployment modes and total cost of ownership |
 
@@ -402,7 +402,6 @@ Every phase fixes its targets and evaluation set before any code is written, and
 
 **Planned after P12** (not part of the current stack):
 
-- **LangGraph orchestration:** durable, graph-based workflows for the agent's roles.
 - **AWS deployment:** running the service and its database on AWS.
 
 ---

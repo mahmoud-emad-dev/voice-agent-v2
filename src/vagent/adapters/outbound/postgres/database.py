@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from vagent.config import DatabaseSettings
 
 # The newest migration in migrations/versions (a test keeps the two equal).
-SCHEMA_HEAD = "0007"
+SCHEMA_HEAD = "0009"
 
 
 class DatabaseNotReady(Exception):
