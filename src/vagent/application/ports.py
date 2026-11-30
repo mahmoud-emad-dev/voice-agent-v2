@@ -27,7 +27,13 @@ from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
-from vagent.domain.workflows import ReturnRequest, UserEvent, WorkflowState
+from vagent.domain.workflows import (
+    RejectReason,
+    ReturnCase,
+    ReturnRequest,
+    UserEvent,
+    WorkflowState,
+)
 
 # timeout: no complete answer in time. rate_limited: the provider refused for quota.
 # unavailable: provider-side or network failure. rejected: the provider refused the request
@@ -360,6 +366,10 @@ class WorkflowPort(Protocol):
     ) -> WorkflowState:
         """Check the request against the shop: awaiting_confirmation (a case to propose)
         or rejected (why). Needs a visitor in the scope (ValueError otherwise)."""
+        ...
+
+    async def check(self, scope: Scope, request: ReturnRequest) -> ReturnCase | RejectReason:
+        """Whether the shop would take this return now, or why not. Starts nothing."""
         ...
 
     async def resume(self, scope: Scope, workflow_id: str, event: UserEvent) -> WorkflowState:

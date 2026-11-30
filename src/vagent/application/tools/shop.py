@@ -769,6 +769,57 @@ async def lookup_order(args: LookupOrderArgs, ctx: ToolContext) -> ToolOutput:
     )
 
 
+# ---- check_return -------------------------------------------------------------------------
+
+
+class CheckReturnArgs(LookupOrderArgs):
+    item: str = Field(
+        min_length=1,
+        max_length=200,
+        description="The item's name exactly as lookup_order lists it.",
+    )
+    quantity: int = Field(default=1, ge=1, le=20)
+
+
+class ReturnCheck(BaseModel):
+    order_id: int
+    item: str
+    quantity: int
+    shop_accepts: bool
+    reason: str | None = None  # why not: not_completed, window_passed, too_many, ...
+    note: str = "Checked only: no return was requested."
+
+
+async def check_return(args: CheckReturnArgs, ctx: ToolContext) -> ToolOutput:
+    """Ask the shop's rules about a return without preparing one."""
+    assert ctx.returns is not None  # the runner checks `requires`
+    session = ctx.session
+    if _failed_lookups.get(session.session_id, 0) >= MAX_FAILED_LOOKUPS:
+        raise CatalogError("too_many_attempts", "ask the visitor to contact the shop instead")
+    request = ReturnRequest(
+        proof=OrderProof(order_id=args.order_id, order_key=args.order_key, email=args.email),
+        item=args.item,
+        quantity=args.quantity,
+        reason="other",  # no rule of the shop's check depends on it
+    )
+    found = await ctx.returns.check(session.key.scope, request)
+    if found == "shop_unavailable":
+        raise CatalogError("shop_unavailable", "the shop could not be asked just now")
+    if found == "order_not_found":
+        _failed_lookups[session.session_id] = _failed_lookups.get(session.session_id, 0) + 1
+        raise CatalogError("order_not_found", "no order matches that number, key and email")
+    refused = found if isinstance(found, str) else None
+    return ToolOutput(
+        ReturnCheck(
+            order_id=args.order_id,
+            item=args.item,
+            quantity=args.quantity,
+            shop_accepts=refused is None,
+            reason=refused,
+        )
+    )
+
+
 # ---- request_return ----------------------------------------------------------------------
 
 
@@ -952,6 +1003,22 @@ SHOP_TOOLS = ToolRegistry(
             handler=lookup_order,
             requires=frozenset({"shop"}),
             timeout_s=4.0,
+        ),
+        ToolSpec(
+            name="check_return",
+            description=(
+                "Ask the shop whether it would take back one item of one of the visitor's own "
+                "orders (delivered, within the return window, item in the order, no return open), "
+                "without requesting anything. Use it when they ask if something can be returned; "
+                "use request_return only when they want the return made. Needs the same order "
+                "proof as lookup_order."
+            ),
+            args=CheckReturnArgs,
+            authority="read",
+            group="cart",
+            handler=check_return,
+            requires=frozenset({"returns"}),
+            timeout_s=6.0,
         ),
         ToolSpec(
             name="request_return",

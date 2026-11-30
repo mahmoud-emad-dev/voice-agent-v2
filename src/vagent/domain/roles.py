@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 RoleName = Literal["general", "sales", "support"]
-# cheap: the deployment's default model. strong: a stronger one, when configured (P11).
+# cheap: the deployment's default model. strong: a stronger one, when configured
+# (settings strong_model). A tier changes the model, never what it is allowed to do.
 ModelTier = Literal["cheap", "strong"]
 
 
@@ -53,7 +54,15 @@ SUPPORT = RoleProfile(
     name="support",
     prompt="support_v1",
     tools=frozenset(
-        {"get_policy", "get_cart", "get_product", "open_page", "lookup_order", "request_return"}
+        {
+            "get_policy",
+            "get_cart",
+            "get_product",
+            "open_page",
+            "lookup_order",
+            "check_return",
+            "request_return",
+        }
     ),
 )
 

@@ -168,6 +168,10 @@ class LangGraphReturnWorkflows:
 
     # ---- the port -----------------------------------------------------------------------
 
+    async def check(self, scope: Scope, request: ReturnRequest) -> ReturnCase | RejectReason:
+        desk = self._desk(scope.site_id)
+        return await returns.check(desk.shop, request, desk.window, self._clock())
+
     async def start(
         self, scope: Scope, session_id: str | None, request: ReturnRequest
     ) -> WorkflowState:
