@@ -23,6 +23,7 @@ class FakeConnection:
         self.audio_arrived = asyncio.Event()
         self.replies: list[ToolReply] = []
         self.replied = asyncio.Event()
+        self.notes: list[str] = []
         self.closed = False
         self._events: asyncio.Queue[RealtimeEvent | ModelError | None] = asyncio.Queue()
 
@@ -45,6 +46,10 @@ class FakeConnection:
 
     async def send_tool_replies(self, replies: Sequence[ToolReply]) -> None:
         self.replies.extend(replies)
+        self.replied.set()
+
+    async def send_note(self, text: str) -> None:
+        self.notes.append(text)
         self.replied.set()
 
     async def events(self) -> AsyncIterator[RealtimeEvent]:

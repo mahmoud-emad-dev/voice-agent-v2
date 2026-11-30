@@ -80,6 +80,9 @@ class ToolDeclaration:
     name: str
     description: str
     parameters: Mapping[str, Any]
+    # False: a realtime model may go on talking and listening while the call runs. Text
+    # models always wait for the reply.
+    blocking: bool = True
 
 
 @dataclass(frozen=True)
@@ -98,6 +101,10 @@ class ToolReply:
     call_id: str
     name: str
     content: Mapping[str, Any]
+    # For a non-blocking call: "idle" lets the model speak about it once nobody is talking,
+    # "silent" only closes the call or adds to what the model knows. "now": a blocking call.
+    when: Literal["now", "idle", "silent"] = "now"
+    final: bool = True  # False: the call is still running, another reply follows
 
 
 class ToolHandler(Protocol):
