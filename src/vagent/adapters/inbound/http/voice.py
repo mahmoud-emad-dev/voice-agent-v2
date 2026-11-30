@@ -20,7 +20,8 @@ Frames after start. Browser -> server: binary = microphone audio (16-bit mono PC
 `{"type": "drained"}` (the agent's audio finished playing), `{"type": "page", "page": ...}`
 (the visitor's page changed while voice is on).
 Server -> browser: binary = model audio (16-bit mono PCM at `output_rate`); JSON `ready`,
-`state`, `heard`, `said`, `tool`, `ui`, `interrupted`, `turn_done`, `error`, `closed`.
+`state`, `heard`, `said`, `tool`, `ui`, `interrupted`, `turn_done`, `error`, `closed`; in a
+demonstration deployment also `execution`, the path a delegated request took.
 """
 
 import asyncio
@@ -50,6 +51,7 @@ from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import SessionBusy, UnknownSite
 from vagent.application.voice import VoiceClient, VoiceSession
 from vagent.config.settings import VoiceSettings
+from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site, VoiceProfile
@@ -217,6 +219,9 @@ class StartFrame(BaseModel):
     ticket: str = Field(min_length=10, max_length=100)
     page: PageState | None = None
     shop_cart: str | None = Field(default=None, max_length=1024, repr=False)
+    # The execution mode this connection asks for: used only where the deployment is a
+    # demonstration (execution.demo), ignored elsewhere.
+    mode: VoiceExecutionMode | None = None
 
 
 class _Socket(VoiceClient):
@@ -261,7 +266,9 @@ async def voice_socket(socket: WebSocket) -> None:
         return
     refused: str | None = "error"
     try:
-        refused = await serve(client, _frames(socket), found, start.page, start.shop_cart, state)
+        refused = await serve(
+            client, _frames(socket), found, start.page, start.shop_cart, state, mode=start.mode
+        )
     finally:
         if refused:
             logger.info("voice refused", code=refused)
@@ -278,6 +285,7 @@ async def serve(
     state: Any,
     *,
     in_room: bool = False,
+    mode: VoiceExecutionMode | None = None,
 ) -> str | None:
     """One voice connection, whatever carries it: start the session, run it while the
     browser sends audio and control messages, and count its minutes. Returns the code it
@@ -296,7 +304,7 @@ async def serve(
         page=page,
         shop_cart=shop_cart,
     )
-    voice = _session(lane, site.voice, request, client, state)
+    voice = _session(lane, site.voice, request, client, state, mode)
     try:
         await voice.begin()
     except UnknownSession, UnknownSite, UnknownVisitor:
@@ -340,8 +348,14 @@ async def serve(
 
 
 def _session(
-    lane: Lane, profile: VoiceProfile, request: TurnRequest, client: VoiceClient, state: Any
+    lane: Lane,
+    profile: VoiceProfile,
+    request: TurnRequest,
+    client: VoiceClient,
+    state: Any,
+    mode: VoiceExecutionMode | None,
 ) -> Session:
+    demo: bool = state.settings.execution.demo
     language = profile.language_code or "multi"  # set for cascade (VoiceProfile checks)
     # The site's catalog as it is now (a synchronized shop's swaps in at each sync).
     catalog = state.catalogs.get(request.site_id)
@@ -361,6 +375,8 @@ def _session(
             # the speech held over the agent (none configured: the length rule decides).
             words=state.stt_port,
             words_config=stt,
+            mode=mode if demo else None,
+            demo=demo,
         )
     return CascadeSession(
         stt=state.stt_port,
