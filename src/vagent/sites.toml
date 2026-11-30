@@ -45,6 +45,8 @@ tool_constraints = [
 ]
 # Roles a turn may be routed to when the deployment routes (router.mode): shopping and support.
 roles = ["sales", "support"]
+# Who takes the harder delegated voice work (when voice delegates: execution.voice_mode).
+specialists = ["support_returns"]
 
 # Native voice (used when the deployment enables voice): model, voice and its accent.
 [demo-electronics.voice]

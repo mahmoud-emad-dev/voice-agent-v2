@@ -23,6 +23,7 @@ from vagent.adapters.outbound.postgres.returns_workflow import PostgresReturnWor
 from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
 from vagent.application.cart import CartService
 from vagent.application.context import ContextBudget
+from vagent.application.execution import ExecutionPolicy
 from vagent.application.memory import MemoryPolicy
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
 from vagent.application.page_context import PagePolicy
@@ -394,6 +395,7 @@ def build_turn_service(
     model: TextModelPort,
     *,
     summary_model: TextModelPort | None = None,
+    strong_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
     preferences: PreferenceStore | None = None,
     record: Callable[[TurnRecord], None] | None = None,
@@ -408,6 +410,7 @@ def build_turn_service(
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
     app passes the PostgreSQL store when a database is configured);
     `preferences` to a new in-memory store (PostgreSQL likewise);
+    `strong_model`: what delegated work may escalate to (settings strong_model describes it);
     `record` (turn records) to appending to the configured turn ledger; site data to the
     fixtures; no `retrieval`: free-text search uses the catalog's word matching."""
     if sessions is None:
@@ -454,6 +457,23 @@ def build_turn_service(
         docs=docs if docs is not None else load_docs(sites, settings),
         router=build_router(settings, model),
         returns=returns,
+        strong=(
+            (
+                strong_model,
+                build_profile(strong_model.info, settings.strong_model or settings.model),
+            )
+            if strong_model
+            else None
+        ),
+        execution=ExecutionPolicy(
+            mode=settings.execution.voice_mode,
+            specialists=settings.execution.specialists,
+            escalation=settings.execution.escalation,
+            strong_available=strong_model is not None,
+            direct_max_tool_s=settings.execution.direct_max_tool_s,
+            deadline_s=settings.execution.deadline_s,
+            filler_after_s=settings.execution.filler_after_s,
+        ),
     )
 
 

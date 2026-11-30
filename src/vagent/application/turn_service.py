@@ -8,7 +8,9 @@ the scope) -> the session's turn lease -> summary of older messages if due
 Cascade voice will call this service directly. Native realtime voice has its own coordinator
 (application/voice.py) for the connection's lifecycle; it gets everything else from here:
 the session, the context (`voice_start`), the tools and dispatcher of each spoken turn
-(`voice_tools`) and the fenced append of its finished turns (`voice_append`).
+(`voice_tools`) and the fenced append of its finished turns (`voice_append`). Work a voice
+front delegates runs here too (`delegated`): the same turn, with the role or specialist and
+the model tier already chosen, and nothing stored, as the voice session stores what was said.
 """
 
 import asyncio
@@ -17,7 +19,7 @@ import json
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
@@ -33,6 +35,7 @@ from vagent.application.context import (
     assemble,
     estimate_tokens,
 )
+from vagent.application.execution import DIRECT, Decision, ExecutionPolicy, Surface
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.memory import MemoryPolicy, VisitorMemory, render, select
 from vagent.application.model_profiles import ModelProfile
@@ -54,7 +57,7 @@ from vagent.application.ports import (
     UnknownSession,
     WorkflowPort,
 )
-from vagent.application.prompts import Fragment, PromptRegistry, render_language
+from vagent.application.prompts import Fragment, Overlay, PromptRegistry, render_language
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
@@ -64,10 +67,11 @@ from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRu
 from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.catalog import PolicyBook
+from vagent.domain.delegation import DelegationRequest, Fact, VoiceExecutionMode
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState
-from vagent.domain.roles import ROLES, RoleProfile
+from vagent.domain.roles import ROLES, ModelTier, RoleProfile
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
@@ -180,6 +184,39 @@ class VoiceStart:
     estimated_tokens: int
     sections: list[SectionRecord]
     lang: Literal["ar", "en"] = "ar"  # the visitor's choice: the language voice speaks in
+    # Which tools this connection's model calls itself and which work it delegates.
+    surface: Surface = DIRECT
+
+
+@dataclass(frozen=True)
+class DelegatedTurn:
+    """What one run of delegated work produced, before anything is said about it."""
+
+    result: TurnResult
+    executions: list[ToolExecution]
+    evidence: list[Fact]  # shop facts loaded before the model ran
+    tier: ModelTier  # the tier that answered
+    model_calls: int
+    visitor_said: list[str]  # the visitor's own words this run could rest on
+
+
+@dataclass(frozen=True)
+class _Engine:
+    """A model tier ready to answer: its model, what is known of it, and what fits it."""
+
+    model: TextModelPort
+    profile: ModelProfile
+    context: ContextPolicy
+    overlay: Overlay | None  # chosen once: it belongs to a model profile, not to a request
+
+
+@dataclass(frozen=True)
+class _Work:
+    """Delegated work a turn serves, in place of routing the message."""
+
+    request: DelegationRequest
+    decision: Decision
+    evidence: list[Fact]
 
 
 class TurnService:
@@ -206,14 +243,24 @@ class TurnService:
         docs: Mapping[str, DocsService] | None = None,
         router: Router | None = None,
         returns: Mapping[str, WorkflowPort] | None = None,
+        strong: tuple[TextModelPort, ModelProfile] | None = None,
+        execution: ExecutionPolicy | None = None,
     ) -> None:
-        self._model = model
         self._sites = sites
         self._prompts = prompts
-        self._profile = profile
-        self._context = context.fitted_to(profile)
-        # Chosen once: an overlay belongs to a model profile, never to a request.
-        self._overlay = prompts.overlay_for(profile.id)
+
+        # The deployment's model and, when it has one, the stronger one some work may use.
+        def engine(model: TextModelPort, profile: ModelProfile) -> _Engine:
+            overlay = prompts.overlay_for(profile.id)
+            return _Engine(model, profile, context.fitted_to(profile), overlay)
+
+        self._engines: dict[ModelTier, _Engine] = {
+            "cheap": engine(model, profile),
+            "strong": engine(*(strong or (model, profile))),
+        }
+        self._has_strong = strong is not None
+        # How voice work is executed: what a connection does itself, what it delegates.
+        self.execution = execution or ExecutionPolicy()
         self._sessions = sessions
         self._summarizer = summarizer
         self._record = record
@@ -296,7 +343,7 @@ class TurnService:
                 send = emit or _ignore
                 send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
                 try:
-                    result = await self._run(
+                    result, _, _ = await self._run(
                         turn_id, site, session, lease, request, page, send, spoken_by is not None
                     )
                 except LeaseLost as lost:
@@ -308,11 +355,90 @@ class TurnService:
         finally:
             await self._release(key, lease)
 
-    async def voice_start(self, request: TurnRequest, *, wait_s: float = 0.0) -> VoiceStart:
+    async def delegated(
+        self,
+        start: VoiceStart,
+        request: DelegationRequest,
+        decision: Decision,
+        *,
+        shop_cart: str | None = None,
+        on_ui: Callable[[list[UICommand]], None] | None = None,
+    ) -> DelegatedTurn:
+        """Run delegated voice work once, on the role or specialist and tier `decision` names.
+
+        The session is read as stored now; nothing is written to it but what a tool writes
+        (an offer). `on_ui` gets the page commands of verified results as they come. Raises
+        UnknownSession, ModelError or ToolLoopLimit."""
+        session = await self._sessions.get(request.scope, request.session_id)
+        if session is None:
+            raise UnknownSession(request.session_id)
+        site, words = start.site, request.visitor_words[: MAX_MESSAGE_CHARS - 700]
+        # The note is the front's wording: the worker reads it as a hint beside the words.
+        note = f"(Voice assistant's note of the request: {request.task})"
+        turn = TurnRequest(
+            site_id=site.site_id,
+            visitor_id=session.visitor_id,
+            session_id=session.session_id,
+            message=f"{words}\n\n{note}" if words else note,
+            shop_cart=shop_cart,
+        )
+        lang = spoken_language(words or request.task, site.primary_language)
+        work = _Work(request, decision, self._evidence(site, decision, lang))
+        turn_id = uuid.uuid4().hex[:16]
+
+        def emit(event: TurnEvent) -> None:
+            if on_ui and isinstance(event, UICommands):
+                on_ui(event.commands)
+
+        with structlog.contextvars.bound_contextvars(
+            turn_id=turn_id, session_id=session.session_id, delegation_id=request.request_id
+        ):
+            result, tools, calls = await self._run(
+                turn_id, site, session, None, turn, None, emit, work=work
+            )
+        return DelegatedTurn(
+            result=result,
+            executions=tools.executions if tools else [],
+            evidence=work.evidence,
+            tier=self._tier(decision.tier),
+            model_calls=calls,
+            visitor_said=[words, *(m.content for m in session.messages if m.role == "user")],
+        )
+
+    def _tier(self, wanted: ModelTier) -> ModelTier:
+        return "strong" if wanted == "strong" and self._has_strong else "cheap"
+
+    def _evidence(self, site: Site, decision: Decision, lang: Literal["ar", "en"]) -> list[Fact]:
+        """The shop's policies a specialist reads before it starts (those the shop has)."""
+        book = self._policies.get(site.site_id)
+        if book is None or decision.specialist is None:
+            return []
+        found = [book.get(topic) for topic in decision.specialist.evidence_topics]
+        return [
+            Fact(
+                source="shop_policy",
+                evidence_ids=(f"policy:{policy.id}",),
+                data={
+                    "title": policy.title.get(lang),
+                    "sections": {s.h.get(lang): s.p.get(lang) for s in policy.sections},
+                },
+            )
+            for policy in found
+            if policy is not None
+        ]
+
+    async def voice_start(
+        self,
+        request: TurnRequest,
+        *,
+        wait_s: float = 0.0,
+        mode: VoiceExecutionMode | None = None,
+    ) -> VoiceStart:
         """The session (created or loaded in the request's scope) and the context a voice
         connection starts with: the same sections, budgets and fencing as a text turn, with
         the voice channel's rules added. `request.message` is ignored. The turn lease is
         waited for up to `wait_s` (a reconnect may meet its own last turn being stored).
+        `mode`: this connection's execution mode, instead of the deployment's.
         Raises UnknownSite, UnknownSession, SessionBusy."""
         site = self._sites.get(request.site_id)
         if site is None:
@@ -337,24 +463,49 @@ class TurnService:
         request = request.model_copy(update={"message": VOICE_INPUT})
         remembered = await self._remembered(session)
         tools = self._turn_tools(site, session, request)
-        # A native voice connection keeps one prompt and tool set for its whole life, so it
-        # is answered by the single agent: roles apply to text and cascade turns.
-        core = self._prompts.core_for(site)
-        sections = self._sections(
-            site, session, request, page, remembered, core, tools=tools is not None
+        surface = self.execution.surface(
+            [s for d in tools.declarations if (s := tools.registry.get(d.name))] if tools else [],
+            site.specialists,
+            mode,
         )
-        context = assemble(sections, self._context.budget)
-        voice_rules = self._voice_rules(site, self._prompts.voice.text)
+        # A native voice connection keeps one prompt and tool set for its whole life: the
+        # single agent's, or, when it delegates everything, the small front's. Roles apply
+        # to text turns, cascade turns and delegated work.
+        front = surface.direct_tools == frozenset()
+        core = self._prompts.front if front else self._prompts.core_for(site)
+        sections = self._sections(
+            site,
+            session,
+            request,
+            page,
+            remembered,
+            core,
+            tools=tools is not None,
+            overlay=self._engines["cheap"].overlay,
+        )
+        if front:  # the worker reads the page and the preferences itself
+            sections = [
+                s for s in sections if s.kind not in ("page_context", "visitor_preferences")
+            ]
+        context = assemble(sections, self._engines["cheap"].context.budget)
+        rules = [] if front else [self._prompts.voice]
+        if surface.delegated:
+            rules.append(self._prompts.delegate)
+        voice_rules = self._voice_rules(site, "\n\n".join(rule.text for rule in rules))
+        offered = list(tools.declarations) if tools else []
+        if surface.direct_tools is not None:
+            offered = [d for d in offered if d.name in surface.direct_tools]
         return VoiceStart(
             site=site,
             session=session,
             system=f"{context.system}\n\n{voice_rules}",
             history=list(context.messages),
-            tools=list(tools.declarations) if tools else [],
-            prompt_version=f"{self._prompts.core_for(site).version}+{self._prompts.voice.version}",
+            tools=offered,
+            prompt_version="+".join(f.version for f in (core, *rules)),
             estimated_tokens=context.estimated_tokens,
             sections=[SectionRecord(**asdict(section)) for section in context.sections],
             lang=chosen_language(site, session, request),
+            surface=surface,
         )
 
     async def voice_page(self, start: VoiceStart, page: PageState) -> None:
@@ -381,7 +532,7 @@ class TurnService:
             message=message[:MAX_MESSAGE_CHARS] or VOICE_INPUT,
             shop_cart=shop_cart,
         )
-        tools = self._turn_tools(start.site, session, request)
+        tools = self._turn_tools(start.site, session, request, start.surface.direct_tools)
         return tools, self._dispatcher(start.site, session.page, tools)
 
     async def voice_append(
@@ -479,12 +630,15 @@ class TurnService:
         turn_id: str,
         site: Site,
         session: Session,
-        lease: str,
+        lease: str | None,
         request: TurnRequest,
         page: PageContext | None,
         emit: Callable[[TurnEvent], object],
         spoken: bool = False,
-    ) -> TurnResult:
+        work: _Work | None = None,
+    ) -> tuple[TurnResult, TurnTools | None, int]:
+        """One turn. With `work` (delegated; no lease) the role is given, not routed, and no
+        message is stored. Returns the result, the tools it used and its model calls."""
         started = time.perf_counter()
         stored_messages = len(session.messages)
         rendered, page_source = None, "none"
@@ -492,25 +646,53 @@ class TurnService:
             page, rendered, page_source = await self._page(site, session, request)
         else:
             page_source = "text"
-        session, summary = await self._summarizer.compress(session, lease=lease)
-        if summary and summary.error_kind:
-            logger.warning("summary failed", error_kind=summary.error_kind)
-        route, role = await self._route(site, session, request.message)
-        core = (
-            self._prompts.core_named(role.prompt) if role.prompt else self._prompts.core_for(site)
-        )
+        summary = None
+        specialist = work.decision.specialist if work else None
+        if work is None:
+            assert lease is not None
+            session, summary = await self._summarizer.compress(session, lease=lease)
+            if summary and summary.error_kind:
+                logger.warning("summary failed", error_kind=summary.error_kind)
+            route, role = await self._route(site, session, request.message)
+            tier = self._tier(role.model_tier)
+        else:
+            route, role = Route(work.decision.role.name, "delegated"), work.decision.role
+            tier = self._tier(work.decision.tier)
+        engine = self._engines[tier]
+        prompt = specialist.prompt if specialist else role.prompt
+        core = self._prompts.core_named(prompt) if prompt else self._prompts.core_for(site)
         remembered = await self._remembered(session)
-        tools = self._turn_tools(site, session, request, role.tools)
+        tools = self._turn_tools(
+            site,
+            session,
+            request,
+            specialist.tools if specialist else role.tools,
+            said=work.request.visitor_words if work else None,
+            max_rounds=specialist.max_tool_rounds if specialist else None,
+            profile=engine.profile,
+        )
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
         sections = self._sections(
-            site, session, request, page, remembered, core, tools=tools is not None
+            site,
+            session,
+            request,
+            page,
+            remembered,
+            core,
+            tools=tools is not None,
+            overlay=engine.overlay,
+            evidence=work.evidence if work else (),
         )
-        context = assemble(sections, self._context.budget)
+        context = assemble(sections, engine.context.budget)
         system = context.system
         prompt_version = core.version
         if spoken:
             system = f"{system}\n\n{self._voice_rules(site, self._prompts.cascade.text)}"
             prompt_version = f"{prompt_version}+{self._prompts.cascade.version}"
+        elif work:
+            system = f"{system}\n\n{self._prompts.delegated.text}"
+            prompt_version = f"{prompt_version}+{self._prompts.delegated.version}"
+        info = engine.model.info
         record = TurnRecord(
             at=datetime.now(UTC),
             turn_id=turn_id,
@@ -519,14 +701,14 @@ class TurnService:
             session_new=request.session_id is None,
             site_id=site.site_id,
             prompt_version=prompt_version,
-            prompt_sha=self._prompts.prompt_sha(self._overlay, core),
-            overlay_version=self._overlay.version if self._overlay else None,
-            context_policy=self._context.id,
-            model_profile=self._profile.id,
-            route=self._model.info.route,
-            protocol=self._model.info.protocol,
-            lane=self._model.info.lane,
-            model_id=self._model.info.model_id,
+            prompt_sha=self._prompts.prompt_sha(engine.overlay, core),
+            overlay_version=engine.overlay.version if engine.overlay else None,
+            context_policy=engine.context.id,
+            model_profile=engine.profile.id,
+            route=info.route,
+            protocol=info.protocol,
+            lane=info.lane,
+            model_id=info.model_id,
             stored_messages=stored_messages,
             recent_messages=len(context.messages) - 1,
             message_chars=len(request.message),
@@ -539,7 +721,12 @@ class TurnService:
             route_source=route.source,
             route_cue=route.cue,
             route_ms=route.model_ms,
-            model_tier=role.model_tier,
+            model_tier=tier,
+            delegation_id=work.request.request_id if work else None,
+            execution_path=work.decision.path if work else None,
+            execution_reason=work.decision.reason if work else None,
+            escalation=work.decision.escalation if work else None,
+            specialist=specialist.name if specialist else None,
         )
 
         text_at: list[float] = []
@@ -556,7 +743,7 @@ class TurnService:
             _observe(tools, dispatcher, emit)
         model_started = time.perf_counter()
         try:
-            response = await self._model.generate(
+            response = await engine.model.generate(
                 system, context.messages, tools=tools, on_text=on_text
             )
         except (ModelError, ToolLoopLimit) as error:
@@ -573,7 +760,7 @@ class TurnService:
             )
             self._record(failed)
             logger.warning("turn failed", error_kind=kind)
-            if isinstance(error, ToolLoopLimit):
+            if isinstance(error, ToolLoopLimit) and work is None:
                 raise ModelError("malformed", "the model did not stop calling tools") from error
             raise
 
@@ -586,10 +773,11 @@ class TurnService:
             ]
         # A spoken reply is stored by its speaker once played (voice_append): as far as the
         # visitor heard it, like a native voice reply.
-        await self._sessions.append(session.key, stored, lease=lease)
+        if work is None:
+            await self._sessions.append(session.key, stored, lease=lease)
         summary_used = any(s.kind == "session_summary" and s.included for s in context.sections)
         result = self._result(
-            turn_id, session, response, record.recent_messages, summary_used, core.version
+            turn_id, session, response, record.recent_messages, summary_used, core.version, engine
         )
         if tools:
             result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
@@ -602,7 +790,9 @@ class TurnService:
         )
         if response.usage is None and response.late_usage is not None:
             # The visitor has the reply now; the record follows when the usage arrives.
-            task = asyncio.ensure_future(self._record_late(completed, response.late_usage))
+            task = asyncio.ensure_future(
+                self._record_late(completed, response.late_usage, engine.profile)
+            )
             self._pending.add(task)
             task.add_done_callback(self._pending.discard)
         else:
@@ -617,7 +807,7 @@ class TurnService:
             total_ms=result.timing.total_ms,
             output_tokens=result.usage.output_tokens if result.usage else None,
         )
-        return result
+        return result, tools, response.model_calls
 
     async def _route(self, site: Site, session: Session, message: str) -> tuple[Route, RoleProfile]:
         """The role for this turn. The session keeps it, so a short follow-up continues it;
@@ -638,26 +828,32 @@ class TurnService:
         session: Session,
         request: TurnRequest,
         allowed: frozenset[str] | None = None,
+        *,
+        said: str | None = None,
+        max_rounds: int | None = None,
+        profile: ModelProfile | None = None,
     ) -> TurnTools | None:
-        if self._tools is None:
+        """`said`: the visitor's own words, when the request's message holds more than them."""
+        if self._tools is None or (profile is not None and not profile.tools):
             return None
+        words = request.message if said is None else said
         catalog, policies = self._catalogs.get(site.site_id), self._policies.get(site.site_id)
         context = ToolContext(
             site_id=site.site_id,
             session=session,
-            lang=_language(request.message, site.primary_language),
-            message=request.message,
+            lang=spoken_language(words or request.message, site.primary_language),
+            message=words,
             catalog=catalog,
             policies=policies,
             cart=self._cart,
             retrieval=self._retrieval.get(site.site_id),
-            memory=self._visitor_memory(session, request),
+            memory=self._visitor_memory(session, words),
             commerce=self._commerce.get(site.site_id),
             shop_cart=request.shop_cart,
             docs=self._docs.get(site.site_id),
             returns=self._returns.get(site.site_id),
         )
-        tools = self._tools.for_turn(context, site_vocab(catalog, policies), allowed)
+        tools = self._tools.for_turn(context, site_vocab(catalog, policies), allowed, max_rounds)
         return tools if tools.declarations else None
 
     async def _remembered(self, session: Session) -> list[Preference]:
@@ -667,11 +863,11 @@ class TurnService:
         store, policy = self._memory
         return select(await store.current(session.key.scope), policy)
 
-    def _visitor_memory(self, session: Session, request: TurnRequest) -> VisitorMemory | None:
+    def _visitor_memory(self, session: Session, words: str) -> VisitorMemory | None:
         if self._memory is None or session.visitor_id is None:
             return None
         store, policy = self._memory
-        return VisitorMemory(store, session.key.scope, policy, session.session_id, request.message)
+        return VisitorMemory(store, session.key.scope, policy, session.session_id, words)
 
     def _dispatcher(
         self, site: Site, page: PageState | None, tools: TurnTools | None
@@ -714,7 +910,9 @@ class TurnService:
         text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
         return text, rendered, source
 
-    async def _record_late(self, record: TurnRecord, late_usage: Awaitable[Usage | None]) -> None:
+    async def _record_late(
+        self, record: TurnRecord, late_usage: Awaitable[Usage | None], profile: ModelProfile
+    ) -> None:
         usage = await late_usage
         if usage is None:
             update: dict[str, object] = {"usage_missing_reason": "not reported after the reply"}
@@ -724,7 +922,7 @@ class TurnService:
                 "input_tokens": usage.input_tokens,
                 "output_tokens": usage.output_tokens,
                 "cached_input_tokens": usage.cached_input_tokens,
-                "cost_usd": self._profile.pricing.cost_usd(usage),
+                "cost_usd": profile.pricing.cost_usd(usage),
             }
         self._record(record.model_copy(update=update))
 
@@ -738,8 +936,10 @@ class TurnService:
         core: Fragment,
         *,
         tools: bool,
+        overlay: Overlay | None = None,
+        evidence: Sequence[Fact] = (),
     ) -> list[ContextSection]:
-        prompts, overlay, summary = self._prompts, self._overlay, session.summary
+        prompts, summary = self._prompts, session.summary
         sections = [ContextSection("system_policy", "core", core.source, core.text)]
         if overlay:
             sections.append(
@@ -761,6 +961,10 @@ class TurnService:
                 "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
             )
         )
+        if evidence:
+            ids = ",".join(i for fact in evidence for i in fact.evidence_ids)
+            text = "\n\n".join(_policy_text(fact) for fact in evidence)
+            sections.append(ContextSection("evidence", "policy", f"shop:{ids}", text))
         if remembered:
             sections.append(
                 ContextSection(
@@ -771,7 +975,7 @@ class TurnService:
             sections.append(
                 ContextSection("session_summary", "summary", summary.source, summary.text)
             )
-        window = self._context.recent_max_messages
+        window = self._engines["cheap"].context.recent_max_messages
         recent = session.messages[-window:] if window else ()
         sections.append(
             ContextSection("recent_turns", "recent", "session:messages", messages=tuple(recent))
@@ -789,8 +993,9 @@ class TurnService:
         recent_messages: int,
         summary_used: bool,
         prompt_version: str,
+        engine: _Engine,
     ) -> TurnResult:
-        info = self._model.info.model_copy(update={"reported_model": response.reported_model})
+        info = engine.model.info.model_copy(update={"reported_model": response.reported_model})
         return TurnResult(
             turn_id=turn_id,
             session_id=session.session_id,
@@ -800,9 +1005,14 @@ class TurnService:
             recent_messages=recent_messages,
             summary_used=summary_used,
             usage=response.usage,
-            cost_usd=self._profile.pricing.cost_usd(response.usage) if response.usage else None,
+            cost_usd=engine.profile.pricing.cost_usd(response.usage) if response.usage else None,
             timing=response.timing,
         )
+
+
+def _policy_text(fact: Fact) -> str:
+    sections = "\n".join(f"- {heading}: {text}" for heading, text in fact.data["sections"].items())
+    return f"{fact.data['title']}\n{sections}"
 
 
 def _context_fields(context: AssembledContext) -> dict[str, object]:
@@ -938,7 +1148,7 @@ def chosen_language(site: Site, session: Session, request: TurnRequest) -> Liter
     return state.lang if state else site.primary_language
 
 
-def _language(message: str, default: Literal["ar", "en"]) -> Literal["ar", "en"]:
+def spoken_language(message: str, default: Literal["ar", "en"]) -> Literal["ar", "en"]:
     """The language of the visitor's message, for localized fields in tool results."""
     if _ARABIC.search(message):
         return "ar"

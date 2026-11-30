@@ -77,6 +77,9 @@ class PromptRegistry:
         site: str,
         voice: str = "voice_v2",
         cascade: str = "voice_cascade_v1",
+        front: str = "voice_front_v1",
+        delegate: str = "voice_delegate_v1",
+        delegated: str = "delegated_v1",
     ) -> None:
         self._dir = prompt_dir
         self.core = Fragment.load(prompt_dir, core)
@@ -87,6 +90,12 @@ class PromptRegistry:
         # The cascade lane's: its reply is also the stored text, so numbers stay digits there
         # and are turned into speech afterwards (application/spoken.py).
         self.cascade = Fragment.load(prompt_dir, cascade)
+        # Voice that delegates: the front's whole core prompt, the rules for passing work on
+        # (also added to a connection that does both), and what a delegated worker is told
+        # about its reader.
+        self.front = Fragment.load(prompt_dir, front)
+        self.delegate = Fragment.load(prompt_dir, delegate)
+        self.delegated = Fragment.load(prompt_dir, delegated)
         self._site_template = Template(self.site.text)
         self._overlays = _load_overlays(prompt_dir / "overlays.toml")
 
@@ -102,7 +111,7 @@ class PromptRegistry:
         return self.core_named(site.prompt)
 
     def core_named(self, version: str) -> Fragment:
-        """A core prompt by version: a site kind's, or a role's (domain/roles.py)."""
+        """A core prompt by version: a site kind's, a role's or a specialist's."""
         if version not in self._cores:
             self._cores[version] = Fragment.load(self._dir, version)
         return self._cores[version]

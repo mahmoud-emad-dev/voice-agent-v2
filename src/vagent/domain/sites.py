@@ -11,6 +11,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from vagent.domain.roles import RoleName
+from vagent.domain.specialists import SpecialistName
 
 _URL = r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$"
 _ORIGIN = r"^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?$"
@@ -153,6 +154,8 @@ class Site(BaseModel):
     voice: VoiceProfile | None = None
     # Roles a turn may be routed to besides the single agent (domain/roles.py); empty: none.
     roles: list[RoleName] = []
+    # Specialists delegated voice work may go to (domain/specialists.py); empty: none.
+    specialists: list[SpecialistName] = []
     # Days after delivery a return may be requested through the agent; None: returns off.
     # Needs a commerce backend that records returns (WooCommerce does not: see its adapter).
     returns_window_days: int | None = Field(default=None, ge=1, le=365)

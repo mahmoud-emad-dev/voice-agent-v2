@@ -144,11 +144,13 @@ class TurnRecord(BaseModel):
     Schema 6 (P10) adds routing: the role that answered, how it was chosen (rule, previous
     role, model, default, or a single-role site), the rule's cue, the classification time
     when a model chose, and the role's model tier.
+    Schema 7 (P11) adds delegated voice work: the delegation a turn served, its execution
+    path, why, and the specialist that answered.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[6] = 6
+    schema_version: Literal[7] = 7
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str
@@ -193,6 +195,12 @@ class TurnRecord(BaseModel):
     route_cue: str | None = None
     route_ms: float | None = None
     model_tier: str = "cheap"
+    # A turn that served delegated voice work (None: an ordinary turn).
+    delegation_id: str | None = None
+    execution_path: str | None = None
+    execution_reason: str | None = None
+    escalation: str | None = None
+    specialist: str | None = None
     tool_decision_ms: float | None = None
     tool_exec_ms: float | None = None
     model_resume_ms: float | None = None
@@ -288,8 +296,73 @@ class VoiceTurnRecord(BaseModel):
     cost_usd: float | None = None
     tool_calls: list[ToolCallRecord] = []
     cancelled_calls: list[str] = []
+    # How this connection executes work, the delegated work the turn asked for, and how many
+    # numbers the spoken reply had that no delegated result nor the visitor gave (None: no
+    # result had been given yet). A floor: numbers spoken as words are not seen.
+    execution_mode: str = "direct"
+    delegations: list[str] = []
+    unsupported_numbers: int | None = None
     events: list[EventRecord] = []
     ui_commands: list[UICommandRecord] = []
+
+
+class DelegationAttempt(BaseModel):
+    """One model run for a delegated task. Its own turn record has the details."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    turn_id: str | None
+    model_tier: str
+    model_id: str | None
+    ms: float
+    model_calls: int | None
+    input_tokens: int | None
+    output_tokens: int | None
+    cost_usd: float | None
+    error: str | None = None
+
+
+class DelegationRecord(BaseModel):
+    """One piece of work a voice front delegated: why it went where it went, what it cost and
+    how it ended. Ids, counts and timings: neither the task's words nor its facts.
+
+    `ms` runs from the front's call to the result; `filler_ms` to the moment the visitor was
+    told a check is running; `cancel_ms` from the decision to drop the job to its end.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schema_version: Literal[1] = 1
+    kind: Literal["delegation"] = "delegation"
+    at: datetime
+    delegation_id: str
+    turn_id: str  # the voice turn that asked
+    connection_id: str
+    tenant_id: str
+    site_id: str
+    session_id: str
+    generation: int
+    mode: str
+    capability: str
+    path: str
+    reason: str | None
+    role: str
+    specialist: str | None
+    model_tier: str
+    escalation: str | None
+    status: str
+    delivered: bool  # the result reached the front's model
+    confidence: str
+    errors: list[str] = []
+    evidence_ids: list[str] = []
+    workflow_id: str | None = None
+    attempts: list[DelegationAttempt] = []
+    tools: list[str] = []
+    cost_usd: float | None = None
+    ms: float
+    filler_ms: float | None = None
+    dropped: str | None = None
+    cancel_ms: float | None = None
 
 
 class CascadeTurnRecord(BaseModel):
@@ -378,6 +451,9 @@ class VoiceSessionRecord(BaseModel):
     voice: str
     # Who decided interruptions: "provider" (its turn detection) or "app" (the barge-in gate).
     interruption: str = "provider"
+    # Which work the model did itself and which it delegated, and why (execution.Surface).
+    execution_mode: str = "direct"
+    execution_reason: str | None = None
     end: str
     seconds: float
     turns: int
@@ -391,6 +467,9 @@ class VoiceSessionRecord(BaseModel):
     side_stt_s: float = 0.0
     backchannels_version: str | None = None
     cancelled_calls: int
+    delegations: int = 0
+    fillers: int = 0  # acknowledgements the application timed
+    stale_results: int = 0  # delegated results the visitor had moved on from
     provider_connections: int
     resumed: int
     rebuilt: int

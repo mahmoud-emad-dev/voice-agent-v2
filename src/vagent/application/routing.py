@@ -32,7 +32,8 @@ from vagent.domain.turns import Message
 logger = structlog.stdlib.get_logger("vagent.routing")
 
 RouterMode = Literal["rules", "small_model"]
-RouteSource = Literal["single", "rule", "previous", "model", "default"]
+# "delegated": the role came with delegated voice work (application/execution.py).
+RouteSource = Literal["single", "rule", "previous", "model", "default", "delegated"]
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,11 @@ _SMALL_TALK = _cues(
     "weather", "match", "joke", "مرحبا", "اهلا", "السلام عليكم", "شكرا", "مشكور",
     "تسلم", "صباح الخير", "مساء الخير", "مع السلامه",
 )  # fmt: skip
+_CALLED_OFF = _cues(
+    "never mind", "nevermind", "forget it", "forget that", "cancel that", "leave it",
+    "don't bother", "خلاص", "انسى الموضوع", "انس الموضوع", "مش مهم", "مو مهم", "ما يهم",
+    "ولا يهمك", "سيبك", "بلاش",
+)  # fmt: skip
 _ACK = re.compile(
     r"^\W*(?:ok|okay|yes|yeah|yes please|sure|no|hmm+|نعم|ايوه|اه|تمام|طيب|اوكي|لا)\W*$"  # noqa: RUF001
 )
@@ -131,6 +137,11 @@ def by_rules(message: str) -> tuple[RoleName | Literal["ack"], str] | None:
     if _ACK.match(text):
         return "ack", "ack"
     return None
+
+
+def called_off(message: str) -> bool:
+    """The visitor no longer wants what they asked for ("never mind", "خلاص")."""
+    return _CALLED_OFF.search(normalize(message)) is not None
 
 
 _CLASSIFY = """Classify a visitor's message on an online shop's chat into one role.

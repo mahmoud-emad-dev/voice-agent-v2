@@ -90,6 +90,13 @@ def turn_spans(record: TurnRecord, *, content: bool = False) -> list[Span]:
                     "vagent.page_source": record.page_source,
                     "vagent.tool_rounds": record.tool_rounds,
                     "vagent.cost_usd": record.cost_usd,
+                    "vagent.role": record.role,
+                    "vagent.model_tier": record.model_tier,
+                    "vagent.delegation_id": record.delegation_id,
+                    "vagent.execution_path": record.execution_path,
+                    "vagent.execution_reason": record.execution_reason,
+                    "vagent.escalation": record.escalation,
+                    "vagent.specialist": record.specialist,
                     "input.value": text.message if text else None,
                     "output.value": text.reply if text else None,
                 }

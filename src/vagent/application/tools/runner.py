@@ -80,6 +80,8 @@ class ToolExecution:
     started: float  # perf_counter, for the turn's latency breakdown
     events: tuple[DomainEvent, ...] = ()  # verified facts of an ok call
     trace: dict[str, Any] | None = None  # the handler's own trace (retrieval), record only
+    # What the model was given (ok calls only). In memory for the turn; never recorded.
+    result: dict[str, Any] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -133,6 +135,7 @@ class TurnTools:
             started=started,
             events=events,
             trace=trace,
+            result=content if status == "ok" else None,
         )
         self.executions.append(execution)
         for observer in self.on_finished:
@@ -218,6 +221,7 @@ class ToolRunner:
         context: ToolContext,
         vocab: Mapping[str, Sequence[str]],
         allowed: frozenset[str] | None = None,
+        max_rounds: int | None = None,
     ) -> TurnTools:
         """`allowed`: a role's tool subset (None: every tool the site can serve). A call to a
         tool outside it is refused as unknown_tool, like any tool not offered."""
@@ -228,7 +232,7 @@ class ToolRunner:
         return TurnTools(
             registry=self.registry,
             context=context,
-            max_rounds=self.max_rounds,
+            max_rounds=max_rounds or self.max_rounds,
             declarations=declarations,
         )
 
