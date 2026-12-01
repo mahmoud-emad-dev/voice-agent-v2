@@ -218,6 +218,7 @@ class _Work:
     request: DelegationRequest
     decision: Decision
     evidence: list[Fact]
+    lang: Literal["ar", "en"]  # of the visitor's words: the answer's language
 
 
 class TurnService:
@@ -384,7 +385,7 @@ class TurnService:
             shop_cart=shop_cart,
         )
         lang = spoken_language(words or request.task, site.primary_language)
-        work = _Work(request, decision, self._evidence(site, decision, lang))
+        work = _Work(request, decision, self._evidence(site, decision, lang), lang)
         turn_id = uuid.uuid4().hex[:16]
 
         def emit(event: TurnEvent) -> None:
@@ -729,7 +730,10 @@ class TurnService:
             system = f"{system}\n\n{self._voice_rules(site, self._prompts.cascade.text)}"
             prompt_version = f"{prompt_version}+{self._prompts.cascade.version}"
         elif work:
-            system = f"{system}\n\n{self._prompts.delegated.text}"
+            answer_in = "Arabic" if work.lang == "ar" else "English"
+            system = (
+                f"{system}\n\n{self._prompts.delegated.text}\n- Write the answer in {answer_in}."
+            )
             prompt_version = f"{prompt_version}+{self._prompts.delegated.version}"
         info = engine.model.info
         record = TurnRecord(

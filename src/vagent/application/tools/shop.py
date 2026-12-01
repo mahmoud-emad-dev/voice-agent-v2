@@ -779,6 +779,7 @@ class CheckReturnArgs(LookupOrderArgs):
         description="The item's name exactly as lookup_order lists it.",
     )
     quantity: int = Field(default=1, ge=1, le=20)
+    reason: ReturnReason = Field(default="other", description="Why, if they said it.")
 
 
 class ReturnCheck(BaseModel):
@@ -787,7 +788,11 @@ class ReturnCheck(BaseModel):
     quantity: int
     shop_accepts: bool
     reason: str | None = None  # why not: not_completed, window_passed, too_many, ...
-    note: str = "Checked only: no return was requested."
+    note: str = (
+        "Checked only: no return was requested. A yes covers the order, the dates and the "
+        "quantity; the shop has not seen the product, so the policy's conditions (opened, "
+        "used, incomplete, excluded kinds) still decide."
+    )
 
 
 async def check_return(args: CheckReturnArgs, ctx: ToolContext) -> ToolOutput:
@@ -800,7 +805,7 @@ async def check_return(args: CheckReturnArgs, ctx: ToolContext) -> ToolOutput:
         proof=OrderProof(order_id=args.order_id, order_key=args.order_key, email=args.email),
         item=args.item,
         quantity=args.quantity,
-        reason="other",  # no rule of the shop's check depends on it
+        reason=args.reason,
     )
     found = await ctx.returns.check(session.key.scope, request)
     if found == "shop_unavailable":

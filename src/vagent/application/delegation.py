@@ -17,6 +17,7 @@ click already made stands and a proposal already prepared waits for its click or
 
 import asyncio
 import contextlib
+import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -58,6 +59,13 @@ FIRST_ATTEMPT_SHARE = 0.6
 # A tool that ended in one of these gave no answer. not_found and rejected are answers.
 _NO_ANSWER = frozenset(
     {"timeout", "error", "invalid_args", "unknown_tool", "unavailable", "loop_limit"}
+)
+
+# The visitor says something about the product's state. The shop's yes to a return covers only
+# the order and the dates, so the two together need the policy read with care.
+_CONDITION = re.compile(
+    r"\b(?:opened|unsealed|used|worn|tried|seal|scratch\w*|missing)\b"
+    r"|فتحت|مفتوح|استخدمت|استعملت|مستخدم|مستعمل|جربت|لبست|الختم|مخدوش|ناقص"
 )
 
 
@@ -451,6 +459,10 @@ def doubts_about(request: DelegationRequest, turn: DelegatedTurn) -> tuple[str, 
         doubts.append("amount_in_words")
     if turn.executions and not done:
         doubts.append("tools_failed")
+    if any((e.result or {}).get("shop_accepts") for e in done) and _CONDITION.search(
+        request.visitor_words.lower()
+    ):
+        doubts.append("condition_unseen")
     asks = reply.strip().endswith(("?", "؟"))
     if not turn.executions and not turn.evidence and not asks and request.capability != "other":
         doubts.append("no_evidence")

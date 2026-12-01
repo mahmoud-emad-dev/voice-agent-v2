@@ -438,7 +438,7 @@ async def returning(run: Run, model: FakeTextModel, **more: Any) -> Delegating:
     return w
 
 
-CHECK = ToolCall("t1", "check_return", {**ORDER, "item": ITEM})
+CHECK = ToolCall("t1", "check_return", {**ORDER, "item": ITEM, "reason": "changed_mind"})
 REQUEST = ToolCall("t2", "request_return", {**ORDER, "item": ITEM, "reason": "damaged"})
 WORDS = f"ابغى ارجع {ITEM} من طلبي {PROOF.order_id} {PROOF.order_key} {PROOF.email}"
 
@@ -456,6 +456,9 @@ async def test_the_returns_specialist_gets_its_evidence_and_only_its_tools(
         assert reply.content["status"] == "ok" and "shop_accepts" in str(reply.content["facts"])
         system = model.calls[0][0]
         assert "returns and order specialist" in system and "خلال 14 يومًا" in system
+        assert system.endswith("Write the answer in Arabic.")
+        # The shop's yes does not speak for the product's condition.
+        assert "conditions" in str(reply.content["facts"])
         record = w.one("delegation")
         assert (record.path, record.specialist) == ("hybrid_specialist", "support_returns")
         assert record.model_tier == "cheap" and record.escalation is None
@@ -479,6 +482,19 @@ async def test_a_doubtful_first_attempt_is_repeated_once_on_the_stronger_model(
         assert record.path == "hybrid_specialist_strong_model"
         assert record.escalation == "unsupported_number"
         assert [a.model_tier for a in record.attempts] == ["cheap", "strong"]
+
+
+async def test_a_condition_the_shop_cannot_see_makes_its_yes_doubtful(postgres: Postgres) -> None:
+    async with shop_world(postgres) as run:
+        cheap = FakeTextModel(scripts=[[[CHECK], "ايوه تقدر ترجعها."]])
+        strong = FakeTextModel(scripts=[[[CHECK], "ما ترجع بعد فتح الختم."]])
+        w = await returning(run, cheap, strong=strong)
+        _, conn = await w.start()
+        conn.emit(InputText(f"{WORDS} بس فتحت العلبة"), ask("returns", "هل ترجع"), TurnDone())
+        (reply,) = await replies(conn)
+        await w.stop()
+        assert reply.content["answer"] == "ما ترجع بعد فتح الختم." and not reply.content["certain"]
+        assert w.one("delegation").escalation == "condition_unseen"
 
 
 async def test_a_prepared_return_waits_for_the_click_and_survives_hanging_up(
