@@ -92,6 +92,9 @@ class TurnTools:
     context: ToolContext
     max_rounds: int
     declarations: Sequence[ToolDeclaration]
+    # A call may take this long even where its tool allows less: delegated work, whose visitor
+    # is not kept in silence, can wait for a slow shop.
+    patience_s: float = 0.0
     executions: list[ToolExecution] = field(default_factory=list)
     rounds: int = 0
     # perf_counter start and end of each round: when the model's calls arrived and when
@@ -182,7 +185,7 @@ class TurnTools:
             note = {"note": "same call as earlier in this message; this is its result"}
             return "duplicate", validated, earlier | note, (), None
         try:
-            async with asyncio.timeout(spec.timeout_s):
+            async with asyncio.timeout(max(spec.timeout_s, self.patience_s)):
                 output = await spec.handler(args, self.context)
         except TimeoutError:
             return (
@@ -222,6 +225,7 @@ class ToolRunner:
         vocab: Mapping[str, Sequence[str]],
         allowed: frozenset[str] | None = None,
         max_rounds: int | None = None,
+        patience_s: float = 0.0,
     ) -> TurnTools:
         """`allowed`: a role's tool subset (None: every tool the site can serve). A call to a
         tool outside it is refused as unknown_tool, like any tool not offered."""
@@ -234,6 +238,7 @@ class ToolRunner:
             context=context,
             max_rounds=max_rounds or self.max_rounds,
             declarations=declarations,
+            patience_s=patience_s,
         )
 
 

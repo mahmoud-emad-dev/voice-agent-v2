@@ -398,6 +398,9 @@ class ExecutionSettings(_Group):
     direct_max_tool_s: float = Field(default=2.0, gt=0, le=10)
     # All attempts of one delegated task together.
     deadline_s: float = Field(default=20.0, gt=0, le=60)
+    # How long delegated work waits for one tool, where the tool's own limit is shorter: the
+    # visitor is not kept in silence meanwhile, so a slow shop can still answer.
+    tool_timeout_s: float = Field(default=10.0, ge=0, le=30)
     # A delegated task running this long is acknowledged to the visitor, once.
     filler_after_s: float = Field(default=1.2, ge=0, le=10)
 

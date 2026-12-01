@@ -472,6 +472,7 @@ def build_turn_service(
             strong_available=strong_model is not None,
             direct_max_tool_s=settings.execution.direct_max_tool_s,
             deadline_s=settings.execution.deadline_s,
+            tool_timeout_s=settings.execution.tool_timeout_s,
             filler_after_s=settings.execution.filler_after_s,
         ),
     )

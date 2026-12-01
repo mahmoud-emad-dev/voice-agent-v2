@@ -28,9 +28,9 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from vagent.application.execution import CAPABILITY_ROLES, Decision
-from vagent.application.grounding import unsupported_numbers
+from vagent.application.grounding import amount_in_words, unsupported_numbers
 from vagent.application.ports import ModelError, StateUnavailable, ToolDeclaration, UnknownSession
-from vagent.application.routing import by_rules, called_off
+from vagent.application.routing import adds_on, by_rules, called_off
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit
 from vagent.application.tools.spec import flat_schema
 from vagent.application.turn_service import DelegatedTurn, TurnService, VoiceStart
@@ -212,12 +212,14 @@ class Delegations:
             return
         off = called_off(words)
         decided = by_rules(words)
+        adds_to_it = adds_on(words)
         for job in waiting:
             topic = CAPABILITY_ROLES.get(job.request.capability)
             if off:
                 self.drop(job, "called_off")
             elif (
-                decided is not None
+                not adds_to_it
+                and decided is not None
                 and decided[0] in ("sales", "support")
                 and topic is not None
                 and decided[0] != topic
@@ -342,7 +344,7 @@ class Delegations:
 
     def _answer(self, job: Job, turn: DelegatedTurn, doubts: tuple[str, ...]) -> DelegatedResult:
         reply = turn.result.reply.strip()
-        if "unsupported_number" in doubts:
+        if {"unsupported_number", "amount_in_words"} & set(doubts):
             reply = ""  # its facts are still given: the front answers from those
         done = [e for e in turn.executions if e.status == "ok" and e.result is not None]
         facts = tuple(
@@ -445,6 +447,8 @@ def doubts_about(request: DelegationRequest, turn: DelegatedTurn) -> tuple[str, 
     doubts = []
     if unsupported_numbers(reply, facts, turn.visitor_said):
         doubts.append("unsupported_number")
+    elif amount_in_words(reply):
+        doubts.append("amount_in_words")
     if turn.executions and not done:
         doubts.append("tools_failed")
     asks = reply.strip().endswith(("?", "؟"))

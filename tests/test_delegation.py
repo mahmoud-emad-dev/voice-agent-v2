@@ -6,6 +6,7 @@ request (who serves it, what is spoken, what is dropped), not how well a model a
 
 import asyncio
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -26,6 +27,8 @@ from vagent.application.ports import (
     ToolReply,
 )
 from vagent.application.realtime import InputText, ToolCalls, TurnDone
+from vagent.application.tools.shop import SHOP_TOOLS
+from vagent.application.tools.spec import ToolRegistry
 from vagent.application.voice import VoiceSession
 from vagent.bootstrap import build_turn_service, load_sites
 from vagent.config import Settings
@@ -302,7 +305,12 @@ async def test_no_acknowledgement_when_the_model_already_spoke() -> None:
 
 
 @pytest.mark.parametrize(
-    ("words", "why"), [("خلاص انسى الموضوع", "called_off"), ("وين طلبي", "changed_subject")]
+    ("words", "why"),
+    [
+        ("خلاص انسى الموضوع", "called_off"),
+        ("Cancel everything", "called_off"),
+        ("وين طلبي", "changed_subject"),
+    ],
 )
 async def test_moving_on_stops_the_work_and_its_result_is_not_spoken(words: str, why: str) -> None:
     model = SlowModel([["عندنا."]])
@@ -319,6 +327,20 @@ async def test_moving_on_stops_the_work_and_its_result_is_not_spoken(words: str,
     record = w.one("delegation")
     assert (record.dropped, record.delivered, record.status) == (why, False, "cancelled")
     assert record.cancel_ms is not None and w.one("voice_session").stale_results == 1
+
+
+async def test_a_question_added_to_the_first_does_not_end_it() -> None:
+    model = SlowModel([["عندنا."]])
+    w = Delegating(model)
+    _, conn = await w.start()
+    conn.emit(InputText("show me watches"), ask("products", "watches"), TurnDone())
+    await asyncio.wait_for(model.started.wait(), 5)
+    await w.browser.wait("turn_done")
+    conn.emit(InputText("and how long is delivery?"), TurnDone())
+    await w.browser.wait("turn_done", 2)
+    model.go.release()
+    assert (await replies(conn))[0].content["status"] == "ok"
+    await w.stop()
 
 
 async def test_a_new_request_replaces_the_old_unless_both_are_wanted() -> None:
@@ -480,6 +502,56 @@ async def test_a_prepared_return_waits_for_the_click_and_survives_hanging_up(
         me = Scope(tenant_id="demo", site_id=SITE, visitor_id=w.visitor_id)
         done = await run.engine.resume(me, workflow_id, UserEvent(type="confirm", key="k1"))
         assert done.status == "completed" and run.shop.asked == 1
+
+
+async def test_the_model_learns_what_a_click_did_and_only_from_the_stored_outcome(
+    postgres: Postgres,
+) -> None:
+    async with shop_world(postgres) as run:
+        w = await returning(run, FakeTextModel(scripts=[[[REQUEST], "جاهز."]]))
+        session, conn = await w.start()
+        conn.emit(InputText(WORDS), ask("returns", "إرجاع السماعة"), TurnDone())
+        await replies(conn)
+        await w.browser.wait("execution")
+        workflow_id = w.one("delegation").workflow_id
+        # The browser claims a click that never reached the shop: there is nothing to tell.
+        await session.card_decided("return", workflow_id)
+        await session.card_decided("return", "made-up")
+        assert not conn.notes
+        me = Scope(tenant_id="demo", site_id=SITE, visitor_id=w.visitor_id)
+        assert run.engine is not None
+        await run.engine.resume(me, workflow_id, UserEvent(type="confirm", key="k1"))
+        conn.replied.clear()
+        await session.card_decided("return", workflow_id)
+        await session.card_decided("return", workflow_id)  # told once
+        await asyncio.wait_for(conn.replied.wait(), 5)
+        (note,) = conn.notes
+        assert "sent_to_the_shop" in note and "not the visitor" in note
+        await w.stop()
+
+
+async def test_delegated_work_waits_for_a_slow_shop_longer_than_a_direct_call(
+    postgres: Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    quick = [
+        replace(s, timeout_s=0.05) if s.name == "check_return" else s for s in SHOP_TOOLS.specs
+    ]
+    monkeypatch.setattr("vagent.bootstrap.SHOP_TOOLS", ToolRegistry(tuple(quick)))
+
+    async def slow() -> None:
+        await asyncio.sleep(0.3)
+
+    async with shop_world(postgres) as run:
+        for patience, status in ((0.0, "timeout"), (5.0, "ok")):
+            run.shop.before_order = slow
+            w = await returning(
+                run, FakeTextModel(scripts=[[[CHECK], "تمام."]]), tool_timeout_s=patience
+            )
+            _, conn = await w.start()
+            conn.emit(InputText(WORDS), ask("returns", "هل ترجع"), TurnDone())
+            await replies(conn)
+            await w.stop()
+            assert [c.status for c in w.one("turn").tool_calls] == [status]
 
 
 async def test_another_visitor_cannot_reach_a_delegated_return(postgres: Postgres) -> None:

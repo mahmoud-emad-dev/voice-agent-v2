@@ -112,8 +112,12 @@ _SMALL_TALK = _cues(
 _CALLED_OFF = _cues(
     "never mind", "nevermind", "forget it", "forget that", "cancel that", "leave it",
     "don't bother", "خلاص", "انسى الموضوع", "انس الموضوع", "مش مهم", "مو مهم", "ما يهم",
-    "ولا يهمك", "سيبك", "بلاش",
+    "ولا يهمك", "سيبك", "بلاش", "cancel everything", "وقف كل شي", "الغي كل شي",
 )  # fmt: skip
+_ADDS_ON = re.compile(
+    r"^\W*(?:and|also|plus|what about|وكمان|كمان|وبعد|وكم|وهل|وايش|وش عن|طيب وكم|و\s)\b",
+    re.IGNORECASE,
+)
 _ACK = re.compile(
     r"^\W*(?:ok|okay|yes|yeah|yes please|sure|no|hmm+|نعم|ايوه|اه|تمام|طيب|اوكي|لا)\W*$"  # noqa: RUF001
 )
@@ -137,6 +141,11 @@ def by_rules(message: str) -> tuple[RoleName | Literal["ack"], str] | None:
     if _ACK.match(text):
         return "ack", "ack"
     return None
+
+
+def adds_on(message: str) -> bool:
+    """The message asks for something more, beside what came before ("and the delivery?")."""
+    return _ADDS_ON.match(normalize(message)) is not None
 
 
 def called_off(message: str) -> bool:

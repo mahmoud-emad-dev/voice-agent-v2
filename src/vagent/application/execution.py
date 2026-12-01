@@ -76,6 +76,7 @@ class ExecutionPolicy:
     # A tool allowed to take longer than this waits on a slow backend: auto delegates it.
     direct_max_tool_s: float = 2.0
     deadline_s: float = 20.0
+    tool_timeout_s: float = 10.0  # how long delegated work waits for one slow tool
     filler_after_s: float = 1.2
 
     def surface(

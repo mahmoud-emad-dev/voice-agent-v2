@@ -892,6 +892,7 @@ class AgentWidget extends HTMLElement {
         return;
       }
       if (result.status !== "effect_pending") actions.remove();
+      this.cardAnswered("return", card.workflow_id);
       const said = t[result.status];
       note.textContent = typeof said === "function" ? said(result.return_id) : said || t.error;
     };
@@ -940,6 +941,7 @@ class AgentWidget extends HTMLElement {
         note.textContent = this.t.offer[result.status] || this.t.offer.error;
         return;
       }
+      if (result.status === "added") this.cardAnswered("cart", card.proposal_id);
       if (result.status === "added" && this.api.shop) {
         // "Added" is said only when this browser's own shop cart shows the line: a cart
         // token the shop handed out can name a session the browser does not hold (a first
@@ -969,6 +971,11 @@ class AgentWidget extends HTMLElement {
       }
       if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);
     });
+  }
+
+  /** A live voice connection learns that a card was answered; the server reads the outcome. */
+  cardAnswered(card, id) {
+    if (this.voice?.active) this.voice.send({ type: "card", card, id });
   }
 
   addError(text, retryable, message = this.t.failed) {

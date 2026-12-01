@@ -155,6 +155,7 @@ SPEAKING_TAIL_S = 1.2
 SPEAKING_MAX_S = 6.0
 # A result that finds the provider connection down waits this long for the next one.
 RECONNECT_WAIT_S = 15.0
+CARD_WAIT_S = 8.0  # the news of a clicked card waits this long for the agent to finish
 FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
 
@@ -268,11 +269,12 @@ class VoiceSession:
         self._mode = mode
         self._demo = demo
         self._delegations: Delegations | None = None
-        self._jobs: set[asyncio.Task[None]] = set()  # delegated calls not yet answered
+        self._jobs: set[asyncio.Task[None]] = set()  # delegated calls and card news under way
         self._delegated_calls: dict[str, Job] = {}  # by the provider's call id
         self._connected = asyncio.Event()
         # Everything delegated work gave the model to speak from, to check what it says.
         self._given: list[Any] = []
+        self._told: set[str] = set()  # cards whose outcome the model was told
         self._said: list[str] = []  # the visitor's finished turns, for the same check
         self.connection_id = uuid.uuid4().hex[:16]
         self.shop_cart = request.shop_cart
@@ -375,9 +377,9 @@ class VoiceSession:
             await self._close_connection()
             if self._delegations is not None:
                 await self._delegations.aclose("connection_ended")
-                for job in self._jobs:
-                    job.cancel()
-                await asyncio.gather(*self._jobs, return_exceptions=True)
+            for job in self._jobs:
+                job.cancel()
+            await asyncio.gather(*self._jobs, return_exceptions=True)
             await self._finish_turn(final=True)
             self._playing_until = 0.0  # nothing plays any more: queue held turns now
             self._paused_at = None
@@ -451,6 +453,39 @@ class VoiceSession:
         if left <= 0 and self._drained_at < self._sent_at:  # may still be playing
             left += PLAYBACK_LAG_S
         return left
+
+    async def card_decided(self, kind: Literal["return", "cart"], card_id: str) -> None:
+        """The browser says the visitor answered a card: tell the model what really happened.
+        The click went through its own endpoint; the outcome is read from the stored state,
+        so a browser can only make the model hear the truth about its own visitor's card."""
+        if self._start is None:
+            return
+        outcome = await self._service.card_outcome(self._start, kind, card_id)
+        if outcome is None or card_id in self._told:
+            return
+        self._told.add(card_id)
+        self._track(self._tell(outcome))
+
+    async def _tell(self, outcome: dict[str, Any]) -> None:
+        until = time.monotonic() + CARD_WAIT_S
+        # A note would cut what the agent is saying.
+        while time.monotonic() < until:
+            left = self._audible_s()
+            if left <= 0:
+                break
+            await asyncio.sleep(left)
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._connected.wait(), RECONNECT_WAIT_S)
+        if self._conn is None:
+            return
+        self._given.append(outcome)
+        note = json.dumps(outcome, ensure_ascii=False)
+        with contextlib.suppress(ModelError):
+            await self._conn.send_note(
+                "[From the website, not the visitor: they answered the card with a click. "
+                "Say the outcome in one short sentence. If they later ask to cancel or stop "
+                f"it, say it is already done and that only the shop can change it.] {note}"
+            )
 
     async def page_changed(self, page: PageState) -> None:
         """The visitor's page moved during the conversation: the next turn's page commands

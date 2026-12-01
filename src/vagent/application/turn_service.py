@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal
 
 import structlog
 
@@ -98,6 +98,7 @@ from vagent.domain.ui_commands import (
     ShowProducts,
     UICommand,
 )
+from vagent.domain.workflows import UnknownWorkflow
 from vagent.observability.measurement import (
     CartEffectRecord,
     EventRecord,
@@ -535,6 +536,43 @@ class TurnService:
         tools = self._turn_tools(start.site, session, request, start.surface.direct_tools)
         return tools, self._dispatcher(start.site, session.page, tools)
 
+    async def card_outcome(
+        self, start: VoiceStart, kind: Literal["return", "cart"], card_id: str
+    ) -> dict[str, Any] | None:
+        """What became of a card this visitor decided, from the stored state; None when it is
+        not theirs or nothing was decided. The voice model hears it as a fact: without it, it
+        would go on as if the click had not happened."""
+        scope = start.session.key.scope
+        if kind == "return":
+            workflows = self._returns.get(scope.site_id)
+            if workflows is None:
+                return None
+            try:
+                state = await workflows.get(scope, card_id)
+            except UnknownWorkflow:
+                return None
+            if state.status == "awaiting_confirmation":
+                return None
+            return {
+                "card": "return",
+                "status": "sent_to_the_shop" if state.status == "completed" else state.status,
+                "item": state.case.item if state.case else None,
+                "return_id": state.receipt.return_id if state.receipt else None,
+                "can_be_undone_here": False,
+            }
+        session = await self._sessions.get(scope, start.session.session_id)
+        offers = session.proposals if session else ()
+        offer = next((p for p in offers if p.proposal_id == card_id), None)
+        if offer is None or offer.confirmed_with is None or offer.effect in ("pending", "unknown"):
+            return None
+        return {
+            "card": "cart",
+            "status": "added_to_the_cart",
+            "item": offer.line.name,
+            "quantity": offer.line.quantity,
+            "can_be_undone_here": False,
+        }
+
     async def voice_append(
         self, key: SessionKey, messages: list[SessionMessage], *, wait_s: float = 30.0
     ) -> bool:
@@ -670,6 +708,7 @@ class TurnService:
             said=work.request.visitor_words if work else None,
             max_rounds=specialist.max_tool_rounds if specialist else None,
             profile=engine.profile,
+            patience_s=self.execution.tool_timeout_s if work else 0.0,
         )
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
         sections = self._sections(
@@ -832,6 +871,7 @@ class TurnService:
         said: str | None = None,
         max_rounds: int | None = None,
         profile: ModelProfile | None = None,
+        patience_s: float = 0.0,
     ) -> TurnTools | None:
         """`said`: the visitor's own words, when the request's message holds more than them."""
         if self._tools is None or (profile is not None and not profile.tools):
@@ -853,7 +893,9 @@ class TurnService:
             docs=self._docs.get(site.site_id),
             returns=self._returns.get(site.site_id),
         )
-        tools = self._tools.for_turn(context, site_vocab(catalog, policies), allowed, max_rounds)
+        tools = self._tools.for_turn(
+            context, site_vocab(catalog, policies), allowed, max_rounds, patience_s
+        )
         return tools if tools.declarations else None
 
     async def _remembered(self, session: Session) -> list[Preference]:

@@ -16,17 +16,47 @@ _STANDALONE = re.compile(r"(?<![\w.\-])\d+(?:[,٬]\d{3})*(?:\.\d+)?(?![\w\-]|\.\
 _ANY = re.compile(r"\d+(?:[,٬]\d{3})*(?:\.\d+)?")
 
 
+_CURRENCY = (
+    r"(?:SAR|EGP|AED|USD|riyals?|pounds?|dollars?|ريالا?ت?|ر\.س|جنيها?ت?|جنيه|درهم|دولار|[$€£])"
+)
+_AMOUNT = r"(\d+(?:[,٬]\d{3})*(?:\.\d+)?)"
+_MONEY = re.compile(rf"{_AMOUNT}\s*{_CURRENCY}|{_CURRENCY}\s*{_AMOUNT}", re.IGNORECASE)
+_NUMBER_WORD = (
+    r"(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|\w+teen|twenty|thirty|forty"
+    r"|fifty|sixty|seventy|eighty|ninety|hundred|thousand"
+    r"|ثلاث\w*|اربع\w*|أربع\w*|خمس\w*|ست\w*|سبع\w*|ثمان\w*|تسع\w*|عشر\w*|مي[ةه]|مئ[ةه]|مائة|ألف|الف)"
+)
+_WORDED = re.compile(rf"\b(?:و)?{_NUMBER_WORD}\s+{_CURRENCY}", re.IGNORECASE)
+
+
+def _plain(text: str) -> str:
+    return text.translate(_DIGITS)
+
+
 def _values(pattern: re.Pattern[str], text: str) -> set[float]:
-    found = pattern.findall(text.translate(_DIGITS))
+    found = pattern.findall(_plain(text))
     return {float(re.sub(r"[,٬]", "", number)) for number in found}
 
 
 def unsupported_numbers(reply: str, facts: Iterable[Any], said: Iterable[str]) -> list[float]:
     """The numbers in `reply` that neither the facts nor the visitor's words contain. 1 is
-    skipped: "one of them" is written as a digit too often to mean anything."""
-    known = {1.0}
+    skipped: "one of them" is written as a digit too often to mean anything.
+
+    An amount of money must be in the facts: a price the visitor heard somewhere is not the
+    shop's. (A budget they named is: the search result repeats the limits it applied.)"""
+    given: set[float] = set()
     for fact in facts:
-        known |= _values(_ANY, json.dumps(fact, ensure_ascii=False))
+        given |= _values(_ANY, json.dumps(fact, ensure_ascii=False))
+    heard = {1.0}
     for words in said:
-        known |= _values(_ANY, words)
-    return sorted(_values(_STANDALONE, reply) - known)
+        heard |= _values(_ANY, words)
+    money = {
+        float(re.sub(r"[,٬]", "", next(filter(None, m)))) for m in _MONEY.findall(_plain(reply))
+    }
+    return sorted((_values(_STANDALONE, reply) - given - heard) | (money - given))
+
+
+def amount_in_words(reply: str) -> bool:
+    """Whether the reply spells an amount of money ("ninety-nine riyals"): it cannot be
+    checked, so a worker, told to write digits, is not trusted with it."""
+    return _WORDED.search(_plain(reply)) is not None
