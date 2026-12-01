@@ -113,6 +113,7 @@ export class VoiceLink {
       const start = { type: "start", ticket: issued.ticket };
       if (this.start_.page) start.page = this.start_.page;
       if (this.start_.shopCart) start.shop_cart = this.start_.shopCart;
+      if (this.api.voiceMode) start.mode = this.api.voiceMode;
       socket.send(JSON.stringify(start));
     };
     socket.onmessage = ({ data }) => {
@@ -172,6 +173,9 @@ export class VoiceLink {
         break;
       case "ui":
         this.on.ui?.(msg);
+        break;
+      case "execution": // demonstration deployments only
+        this.on.execution?.(msg);
         break;
       case "interrupted":
         this.interrupted();

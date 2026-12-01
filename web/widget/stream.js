@@ -20,6 +20,7 @@ export class AgentApi {
     this.voice = false; // whether this site offers voice here
     this.voiceBeta = false; // shown as a beta (a "Beta" label on the microphone)
     this.voiceTransport = "socket"; // or "livekit": WebRTC through the deployment's LiveKit
+    this.voiceMode = null; // set on a demonstration deployment: the execution mode to ask for
     this.cartToken = null;
   }
 
@@ -47,6 +48,7 @@ export class AgentApi {
       this.voiceBeta = issued.voice_beta === true;
       this.voiceLanguage = typeof issued.voice_language === "string" ? issued.voice_language : null;
       this.voiceTransport = issued.voice_transport === "livekit" ? "livekit" : "socket";
+      this.voiceMode ??= issued.voice_mode || null;
       try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
       return this.token;
     } catch {

@@ -55,7 +55,8 @@ const TEXT = {
     tools: { search_products: "Searching the shop…", get_product: "Checking the product…",
              get_policy: "Checking the shop's policy…", get_cart: "Checking your cart…",
              propose_add_to_cart: "Preparing your cart…", lookup_order: "Checking your order…",
-             request_return: "Checking the return with the shop…" },
+             request_return: "Checking the return with the shop…", check_return: "Checking the return with the shop…",
+             delegate: "One moment, checking that…" },
     returns: { title: (order) => `Return from order #${order}`, send: "Request the return", sending: "Sending…",
                completed: (id) => `Return requested (${id})`, cancelled: "No return requested",
                expired: "This request expired: ask again", rejected: "The shop no longer allows this return",
@@ -100,7 +101,8 @@ const TEXT = {
     tools: { search_products: "أبحث في المتجر…", get_product: "أراجع المنتج…",
              get_policy: "أراجع سياسة المتجر…", get_cart: "أراجع سلتك…",
              propose_add_to_cart: "أجهز السلة…", lookup_order: "أراجع طلبك…",
-             request_return: "أراجع الإرجاع مع المتجر…" },
+             request_return: "أراجع الإرجاع مع المتجر…", check_return: "أراجع الإرجاع مع المتجر…",
+             delegate: "لحظة، أتأكد لك…" },
     returns: { title: (order) => `إرجاع من الطلب رقم ${order}`, send: "اطلب الإرجاع", sending: "جارٍ الإرسال…",
                completed: (id) => `تم طلب الإرجاع (${id})`, cancelled: "لم يُطلب إرجاع",
                expired: "انتهت صلاحية الطلب: اطلب مرة أخرى", rejected: "لم يعد المتجر يسمح بهذا الإرجاع",
@@ -155,6 +157,7 @@ class AgentWidget extends HTMLElement {
     });
     this.api.visitorToken().then(() => {
       this.ui.mic.hidden = !this.api.voice;
+      this.paintModes();
       if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
       this.refresh();
     });
@@ -181,6 +184,7 @@ class AgentWidget extends HTMLElement {
         <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
           <span class="langs" role="group"><button type="button" lang="ar" data-lang="ar">ع</button><button type="button" lang="en" data-lang="en">EN</button></span>
           <button class="forget" type="button">${TRASH_ICON}<span class="forget-text"></span></button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
+        <p class="execution" dir="ltr" hidden><span class="langs modes" role="group" aria-label="Voice execution mode"><button type="button" data-mode="direct">Direct</button><button type="button" data-mode="hybrid">Hybrid</button><button type="button" data-mode="auto">Auto</button></span><output></output></p>
         <p class="notice" hidden></p>
         <p class="alert" role="alert" hidden><span class="alert-text"></span><button class="alert-retry" type="button" hidden></button></p>
         <div class="stage" hidden><button class="stage-orb" type="button"><canvas aria-hidden="true"></canvas></button>
@@ -195,7 +199,7 @@ class AgentWidget extends HTMLElement {
                 forget: $(".forget"), langs: $(".langs"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
                 stageCaption: $(".stage-caption"), face: $(".face"), header: $("header"), handle: $(".handle"),
                 minimise: $(".minimise"), pill: $(".pill"), pillLabel: $(".pill-label"), pillCaption: $(".pill-caption"),
-                alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry") };
+                execution: $(".execution"), alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry") };
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                        matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -209,6 +213,11 @@ class AgentWidget extends HTMLElement {
     this.ui.close.addEventListener("click", () => this.toggle(false));
     this.ui.forget.addEventListener("click", () => this.forget());
     this.ui.langs.addEventListener("click", (e) => { if (e.target.dataset.lang) this.switchLanguage(e.target.dataset.lang); });
+    this.ui.execution.addEventListener("click", (e) => {
+      if (!e.target.dataset.mode || this.voice?.active) return; // fixed while a connection lasts
+      this.api.voiceMode = e.target.dataset.mode;
+      this.paintModes();
+    });
     this.ui.minimise.addEventListener("click", () => this.minimise(true));
     this.ui.pill.addEventListener("click", () => this.minimise(false));
     this.ui.alertRetry.addEventListener("click", () => { this.voiceProblem = null; this.toggleVoice(); });
@@ -231,6 +240,15 @@ class AgentWidget extends HTMLElement {
    * mounted in it. While it holds anything, the orb draws no microphone icon under it. */
   get faceSlot() {
     return this.ui.face;
+  }
+
+  /** A demonstration deployment's execution modes; hidden everywhere else. */
+  paintModes() {
+    this.ui.execution.hidden = !this.api.voiceMode;
+    for (const button of this.ui.execution.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.mode === this.api.voiceMode));
+      button.setAttribute("aria-disabled", String(this.voice?.active === true));
+    }
   }
 
   make(html) {
@@ -520,12 +538,20 @@ class AgentWidget extends HTMLElement {
         if (state !== "listening") delete this.dataset.thinking;
         this.ui.send.disabled = state !== "off";
         this.paintLanguages();
+        this.paintModes();
         this.host?.keepVoice?.(state !== "off"); // the visitor's clicks stay in the tab
         this.ui.input.placeholder = state === "off" ? this.t.placeholder : this.t.voice.typing;
         if (this.t.voice[state]) this.setStatus(this.t.voice[state], state === "listening" ? "idle" : "busy");
         this.refresh();
       },
       ready: (msg) => sessionStorage.setItem(this.sessionKey, msg.session_id),
+      // Which path served the last delegated request, and why.
+      execution: (msg) => {
+        const who = msg.specialist || msg.role;
+        const why = msg.dropped || msg.escalation || msg.reason;
+        this.ui.execution.querySelector("output").textContent =
+          `${msg.path} · ${who} · ${msg.model_tier} · ${(msg.ms / 1000).toFixed(1)} s · ${msg.status} (${why})`;
+      },
       heard: (text) => {
         this.stageCaption("user", (heard?.textContent || "") + text);
         if (!heard && interim) {
@@ -615,6 +641,7 @@ class AgentWidget extends HTMLElement {
         this.dataset.voice = "off";
         this.ui.send.disabled = false;
         this.paintLanguages();
+        this.paintModes();
         this.host?.keepVoice?.(false);
         this.ui.input.placeholder = this.t.placeholder;
         this.ui.mic.setAttribute("aria-pressed", "false");

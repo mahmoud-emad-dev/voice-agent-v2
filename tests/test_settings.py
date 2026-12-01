@@ -152,3 +152,16 @@ def test_the_service_unit_cannot_restart_fast_enough_to_hammer_a_provider() -> N
     assert float(unit["Service"]["RestartSec"]) >= 30
     assert int(unit["Unit"]["StartLimitBurst"]) <= 3
     assert int(unit["Unit"]["StartLimitIntervalSec"]) >= 300
+
+
+def test_the_execution_demonstration_never_runs_in_production(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VAGENT_RUNTIME__ENVIRONMENT", "production")
+    monkeypatch.setenv("VAGENT_MODEL__PROTOCOL", "openai_chat")
+    monkeypatch.setenv("VAGENT_MODEL__BASE_URL", "https://llm.example/v1")
+    monkeypatch.setenv("VAGENT_MODEL__API_KEY", "secret-value")
+    monkeypatch.setenv("VAGENT_EXECUTION__DEMO", "true")
+
+    with pytest.raises(ValidationError, match=r"execution\.demo is not allowed"):
+        Settings(_env_file=None)
