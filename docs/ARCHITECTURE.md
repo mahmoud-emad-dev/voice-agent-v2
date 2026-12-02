@@ -243,6 +243,13 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 - The LangGraph version of the same workflow is kept as an optional backend for more complex flows (`experiments/langgraph_returns`, dependency group `experiments`); the default runtime does not install it.
 - `request_return` proposes (event `return_proposed`, command `show_return_proposal`); `POST /api/v1/returns/{id}` with the visitor token and an idempotency key is the only way to the effect.
 
+## Voice execution (P11)
+- Direct, hybrid and auto, the specialist and the stronger model: [ADR 0015](adr/0015-voice-execution.md).
+- `ExecutionPolicy` (`application/execution.py`) decides twice: when a voice connection opens, which tools its model calls itself and which kinds of work it delegates (`Surface`); for each delegated task, a role, a specialist, or the specialist on the stronger model (`Decision`, with its reason).
+- `Delegations` (`application/delegation.py`) coordinates one connection's delegated work: identity and generation, the deadline, one possible escalation, staleness, cancellation, and the record. `TurnService.delegated` runs the work; `VoiceSession` times the acknowledgement and gives the result back only while the visitor waits for it.
+- Contracts: `domain/delegation.py` (`DelegationRequest`, `DelegatedResult`), `domain/specialists.py` (`SpecialistProfile`). A site lists its `specialists`; the deployment sets `VAGENT_EXECUTION__*` and, for escalation, `VAGENT_STRONG_MODEL__*`.
+- Records: `delegation` (path, reason, role, specialist, tier, escalation, attempts with tokens and list price, why it was dropped, time to cancel), joined to its voice turn and backend turns by `delegation_id`. With `VAGENT_EXECUTION__DEMO` (refused in production) a connection may pick its mode and the widget shows the path.
+
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).
 - Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: database, model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). With a database configured, each probe also runs one bounded query: an unreachable database, or a schema not at the version the release needs, answers 503 with `database` missing. Nothing else outside the process is probed.

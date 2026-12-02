@@ -15,7 +15,7 @@ visitor click on a cart offer -> POST .../confirm -> CartService (revalidate, on
 
 | class | examples | who may trigger it | checks before it happens | recorded as |
 |---|---|---|---|---|
-| **read** | `search_products`, `get_product`, `get_policy`, `get_cart`, `lookup_order` (the shop's own order proof), `search_docs` (a help site's pages) | the model, through a tool call | tool offered to this site; arguments validated (types, site vocabularies, ranges); duplicate calls answered from the turn's cache; rounds bounded (3) and each call timed out (2 s) | `tool_calls` in the turn record (status, arguments, timing, result size) |
+| **read** | `search_products`, `get_product`, `get_policy`, `get_cart`, `lookup_order` and `check_return` (the shop's own order proof), `search_docs` (a help site's pages) | the model, through a tool call | tool offered to this site; arguments validated (types, site vocabularies, ranges); duplicate calls answered from the turn's cache; rounds bounded (3) and each call timed out (2 s) | `tool_calls` in the turn record (status, arguments, timing, result size) |
 | **UI (from verified events)** | `show_products`, `highlight_products` (referenced), `show_product_preview`, `open_cart`; on a help site `go_to_page`, `highlight_section` (from `show_docs_section`) | the InteractionDispatcher, from a verified tool result | an allow-listed command type; product ids only from verified results or the visitor's page; a page and section only if the imported help pages have them (a path of the same site, never a URL); the widget rejects unknown types and any path that leaves the site | `ui_commands` with `source: event`; widget acks (`ui_ack` records) |
 | **UI (reply-named highlight)** | `highlight_products` (recommended) | the InteractionDispatcher, from the model's reply text | highlight only; ids must already be verified in this turn or visible on the page and exist in the catalog; at most 4; never a preview, navigation or cart change | `ui_commands` with `source: reply_names` |
 | **proposal** | `propose_add_to_cart` | the model, through a tool call | everything for read, plus: the line is resolved from catalog data only (product, variant from the visitor's options, quantity within stock, the variant's own price); out-of-stock or unchosen options are refused with a hint; nothing changes | `tool_calls`, `cart_line_proposed` event, `show_cart_proposal` command |
@@ -37,6 +37,15 @@ previews, navigates or changes anything.
 Limits: names are matched by the catalog's English and Arabic names (also without the brand
 or a trailing note in brackets). A product the reply names in another spelling is not
 highlighted; that loses a highlight, never adds a wrong one.
+
+## Delegated work has no authority of its own
+
+A voice front that delegates (P11) asks in words. Who the visitor is, the site, the session and
+the tools come from the application; the request has no field for them and an extra one is
+refused. The backend run passes the same ToolRunner, proposals and clicks as any turn. A
+specialist has fewer tools than the single agent, and a stronger model has the same tools as the
+one it replaces. What the front says the visitor asked is a hint: rules that need the visitor's
+own words read the transcript.
 
 ## Who may confirm an offer
 

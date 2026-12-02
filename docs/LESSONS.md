@@ -281,6 +281,20 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the service runs recovery at startup and at every settle period, and an outage or one bad row does not end the loop.
 **How we test against recurrence:** a test leaves an effect pending and lets only the background loop finish it, after two failing passes.
 
+### 2026-12-01 — A tool's yes was read as the whole answer
+**What we expected:** a returns specialist with the policy loaded and the shop's check would be more careful than the general role.
+**What happened:** a visitor who had opened sealed earphones was told they could be returned. The shop's check had said yes.
+**Root cause / mental model:** the check sees the order, the dates and the quantity. Our prompt said its answer outranks the policy, so a true but partial fact beat the rule that applied.
+**What changed:** the check's result says what it does not cover, its no is final and its yes is not; a condition the visitor mentions makes a yes uncertain.
+**How we test against recurrence:** a test where the first model says yes to an opened product and the task must escalate.
+
+### 2026-12-01 — The agent said it had stopped what was already sent
+**What we expected:** a click needs no words: the card shows the outcome.
+**What happened:** after a confirmed return, "cancel everything" got "I've stopped it". Nothing had been stopped, and nothing could be.
+**Root cause / mental model:** the voice model hears the conversation, not the page. An effect outside its context did not happen, as far as it knows.
+**What changed:** when a card is answered the model is told the stored outcome, read from the database and not from the browser.
+**How we test against recurrence:** a test that the outcome is told once, only for the visitor's own card, and an evaluation case that cancels after a click.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

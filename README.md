@@ -390,12 +390,12 @@ Lifecycle and branches are covered in [`docs/ENVIRONMENTS.md`](docs/ENVIRONMENTS
 
 ## Roadmap
 
-Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a help site, native and cascade voice, the voice widget) are done. Release 3 has started: P10 is done, P11 and P12 are next.
+Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a help site, native and cascade voice, the voice widget) are done. Release 3 has started: P10 and P11 are done, P12 is next.
 
 | Phase | Goal |
 | --- | --- |
 | **P10** (done) | Orchestration: a router sends each turn to a role with its own context; a return request is a durable PostgreSQL workflow, measured against a LangGraph build of the same flow, which is kept as an optional backend ([ADR 0014](docs/adr/0014-orchestration.md)) |
-| **P11** | A hybrid voice front with specialist agents behind it, as two separate gates: the voice front and the specialists must each earn their place |
+| **P11** (done) | How voice work is executed: direct (default), a small hybrid front that delegates, or auto; a returns specialist and one step up to a stronger model, all by configuration ([ADR 0015](docs/adr/0015-voice-execution.md), [measurements](docs/phases/P11.md)) |
 | **P12** | Production V2-FULL: security review, capacity, deployment modes and total cost of ownership |
 
 Every phase fixes its targets and evaluation set before any code is written, and ends at a numeric gate.
