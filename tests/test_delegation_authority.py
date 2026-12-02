@@ -25,7 +25,7 @@ from tests.test_delegation import (
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.grounding import amount_in_words, unsupported_numbers
 from vagent.application.ports import ModelError, ToolCall
-from vagent.application.realtime import InputText, ToolCalls, TurnDone
+from vagent.application.realtime import InputText, Interrupted, ToolCalls, ToolsCancelled, TurnDone
 from vagent.domain.sessions import Scope
 from vagent.domain.workflows import UserEvent
 
@@ -219,3 +219,49 @@ async def test_a_confirmed_return_stands_when_later_work_is_called_off(postgres:
         assert (await run.engine.get(me, workflow_id)).status == "completed"
         assert run.shop.asked == 1
         assert [r.status for r in w.all("delegation")] == ["ok", "cancelled"]
+
+
+# ---- barge-in, provider cancellation, and a wait that ends without an answer ----------------
+
+
+async def test_speaking_over_the_agent_does_not_cancel_the_work() -> None:
+    model = SlowModel([[[WATCH], "عندنا ساعة سامسونج."]])
+    w = Delegating(model)
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات سامسونج"), ask("products", "ساعات سامسونج"))
+    await asyncio.wait_for(model.started.wait(), 5)
+    # The visitor talks over the agent's "one moment": its audio stops, the work goes on.
+    conn.emit(Interrupted(), TurnDone())
+    await w.browser.wait("interrupted")
+    model.go.release()
+    (reply,) = await replies(conn)
+    await w.stop()
+    assert (reply.when, reply.content["status"]) == ("idle", "ok")
+    assert model.cancelled == 0 and w.one("delegation").delivered
+
+
+async def test_a_call_the_provider_cancels_stops_its_work_silently() -> None:
+    model = SlowModel([["عندنا."]])
+    w = Delegating(model)
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"))
+    await asyncio.wait_for(model.started.wait(), 5)
+    conn.emit(ToolsCancelled(("d1",)))
+    (reply,) = await replies(conn)
+    await w.stop()
+    assert reply.when == "silent" and "answer" not in reply.content
+    assert model.cancelled == 1
+    record = w.one("delegation")
+    assert (record.dropped, record.delivered, record.status) == ("provider", False, "cancelled")
+
+
+async def test_a_wait_that_was_acknowledged_always_ends_with_an_answer() -> None:
+    # A filler is never the last word: past the deadline the visitor still hears what happened.
+    w = Delegating(SlowModel(), filler_after_s=0.05, deadline_s=0.3)
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    filler, final = await replies(conn, 2)
+    await w.stop()
+    assert not filler.final and filler.content["status"] == "working"
+    assert final.final and final.when == "idle" and final.content["status"] == "timeout"
+    assert final.content["next_allowed_action"] == "try_again"

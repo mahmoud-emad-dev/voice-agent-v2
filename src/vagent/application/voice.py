@@ -155,7 +155,12 @@ SPEAKING_TAIL_S = 1.2
 SPEAKING_MAX_S = 6.0
 # A result that finds the provider connection down waits this long for the next one.
 RECONNECT_WAIT_S = 15.0
-CARD_WAIT_S = 8.0  # the news of a clicked card waits this long for the agent to finish
+# Card outcomes that took effect, and who can still change them: not the agent.
+_DONE = {
+    "sent_to_the_shop": "only the shop can change it",
+    "being_sent_to_the_shop": "only the shop can change it",
+    "added_to_the_cart": "they can remove it in the cart themselves",
+}
 FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
 
@@ -467,24 +472,26 @@ class VoiceSession:
         self._track(self._tell(outcome))
 
     async def _tell(self, outcome: dict[str, Any]) -> None:
-        until = time.monotonic() + CARD_WAIT_S
-        # A note would cut what the agent is saying.
-        while time.monotonic() < until:
-            left = self._audible_s()
-            if left <= 0:
-                break
-            await asyncio.sleep(left)
+        # At once, even over the agent's own words: what it says about the card is out of date
+        # now, and a visitor who speaks next must be answered from the outcome.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._connected.wait(), RECONNECT_WAIT_S)
         if self._conn is None:
             return
         self._given.append(outcome)
+        who = _DONE.get(outcome["status"])
+        rule = (
+            "From now on do not say that nothing was sent or that they still have to confirm. "
+            "If they ask to cancel or stop it, say only that it already went through and that "
+            f"{who}. "
+            if who
+            else ""
+        )
         note = json.dumps(outcome, ensure_ascii=False)
         with contextlib.suppress(ModelError):
             await self._conn.send_note(
-                "[From the website, not the visitor: they answered the card with a click. "
-                "Say the outcome in one short sentence. If they later ask to cancel or stop "
-                f"it, say it is already done and that only the shop can change it.] {note}"
+                "[From the website, not the visitor: they answered the card, so it is closed. "
+                f"Say the outcome below in one short sentence. {rule}] {note}"
             )
 
     async def page_changed(self, page: PageState) -> None:

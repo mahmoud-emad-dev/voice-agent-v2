@@ -453,8 +453,9 @@ def doubts_about(request: DelegationRequest, turn: DelegatedTurn) -> tuple[str, 
     done = [e for e in turn.executions if e.status not in _NO_ANSWER]
     facts = [e.result for e in turn.executions if e.result] + [f.data for f in turn.evidence]
     doubts = []
-    if unsupported_numbers(reply, facts, turn.visitor_said):
+    if invented := unsupported_numbers(reply, facts, turn.visitor_said):
         doubts.append("unsupported_number")
+        logger.info("answer withheld", delegation_id=request.request_id, numbers=invented)
     elif amount_in_words(reply):
         doubts.append("amount_in_words")
     if turn.executions and not done:

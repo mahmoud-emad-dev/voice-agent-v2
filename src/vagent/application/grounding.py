@@ -28,6 +28,23 @@ _NUMBER_WORD = (
 )
 _WORDED = re.compile(rf"\b(?:و)?{_NUMBER_WORD}\s+{_CURRENCY}", re.IGNORECASE)
 
+# Small counts a visitor says as a word ("two days ago"); the reply may write the digit.
+_COUNTS = {
+    2: "two|اثنين|اتنين|يومين|اسبوعين|أسبوعين|شهرين",
+    3: "three|ثلاثة?|تلاتة?",
+    4: "four|[أا]ربعة?",
+    5: "five|خمسة?",
+    6: "six|ستة?",
+    7: "seven|سبعة?",
+    8: "eight|ثماني?ة?|تماني?ة?",
+    9: "nine|تسعة?",
+    10: "ten|عشرة?",
+}
+
+
+def _counts(text: str) -> set[float]:
+    return {float(n) for n, words in _COUNTS.items() if re.search(rf"\b(?:{words})\b", text, re.I)}
+
 
 def _plain(text: str) -> str:
     return text.translate(_DIGITS)
@@ -49,7 +66,7 @@ def unsupported_numbers(reply: str, facts: Iterable[Any], said: Iterable[str]) -
         given |= _values(_ANY, json.dumps(fact, ensure_ascii=False))
     heard = {1.0}
     for words in said:
-        heard |= _values(_ANY, words)
+        heard |= _values(_ANY, words) | _counts(words)
     money = {
         float(re.sub(r"[,٬]", "", next(filter(None, m)))) for m in _MONEY.findall(_plain(reply))
     }

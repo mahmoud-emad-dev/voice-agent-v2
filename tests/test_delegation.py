@@ -26,7 +26,7 @@ from vagent.application.ports import (
     ToolHandler,
     ToolReply,
 )
-from vagent.application.realtime import InputText, ToolCalls, TurnDone
+from vagent.application.realtime import AudioOut, InputText, ToolCalls, TurnDone
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolRegistry
 from vagent.application.voice import VoiceSession
@@ -154,6 +154,12 @@ async def test_a_number_must_come_from_a_fact_or_the_visitor(
 ) -> None:
     facts = [{"price": 1299, "stock": 5, "text": "within 14 days"}]
     assert unsupported_numbers(reply, facts, ["طلبي رقم 1042"]) == wrong
+
+
+async def test_a_count_the_visitor_said_as_a_word_is_theirs_but_not_a_price() -> None:
+    assert unsupported_numbers("It came 2 days ago.", [], ["it arrived two days ago"]) == []
+    assert unsupported_numbers("وصلك قبل 3 أيام", [], ["وصلني قبل ثلاث ايام"]) == []
+    assert unsupported_numbers("It is 2 SAR", [], ["two of them"]) == [2.0]
 
 
 # ---- the voice connection ------------------------------------------------------------------
@@ -543,6 +549,69 @@ async def test_the_model_learns_what_a_click_did_and_only_from_the_stored_outcom
         await asyncio.wait_for(conn.replied.wait(), 5)
         (note,) = conn.notes
         assert "sent_to_the_shop" in note and "not the visitor" in note
+        assert "already went through and that only the shop" in note
+        await w.stop()
+
+
+async def test_a_cart_line_is_told_as_the_visitors_to_remove(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = Delegating(FakeTextModel())
+    session, conn = await w.start()
+
+    async def added(*_: Any) -> dict[str, Any]:
+        return {"card": "cart", "status": "added_to_the_cart", "item": "Watch", "quantity": 1}
+
+    monkeypatch.setattr(w.service, "card_outcome", added)
+    # The agent is still talking (ten seconds of audio): the news does not wait for it.
+    conn.emit(AudioOut(bytes(480_000)))
+    seen = 1
+    while (await w.browser.wait("state", seen))["state"] != "speaking":
+        seen += 1
+    await session.card_decided("cart", "p1")
+    await asyncio.wait_for(conn.replied.wait(), 1)
+    await w.stop()
+    (note,) = conn.notes
+    assert "remove it in the cart" in note and "only the shop" not in note
+
+
+async def test_a_declined_card_is_not_told_as_submitted(postgres: Postgres) -> None:
+    async with shop_world(postgres) as run:
+        w = await returning(run, FakeTextModel(scripts=[[[REQUEST], "جاهز."]]))
+        session, conn = await w.start()
+        conn.emit(InputText(WORDS), ask("returns", "إرجاع السماعة"), TurnDone())
+        await replies(conn)
+        await w.browser.wait("execution")
+        workflow_id = w.one("delegation").workflow_id
+        me = Scope(tenant_id="demo", site_id=SITE, visitor_id=w.visitor_id)
+        assert run.engine is not None
+        state = await run.engine.resume(me, workflow_id, UserEvent(type="cancel", key="k1"))
+        conn.replied.clear()
+        await session.card_decided("return", workflow_id)
+        await asyncio.wait_for(conn.replied.wait(), 5)
+        (note,) = conn.notes
+        assert state.status in note and "already went through" not in note
+        await w.stop()
+
+
+async def test_a_return_the_shop_has_not_answered_is_not_told_as_sent(postgres: Postgres) -> None:
+    async with shop_world(postgres) as run:
+        w = await returning(run, FakeTextModel(scripts=[[[REQUEST], "جاهز."]]))
+        session, conn = await w.start()
+        conn.emit(InputText(WORDS), ask("returns", "إرجاع السماعة"), TurnDone())
+        await replies(conn)
+        await w.browser.wait("execution")
+        workflow_id = w.one("delegation").workflow_id
+        me = Scope(tenant_id="demo", site_id=SITE, visitor_id=w.visitor_id)
+        assert run.engine is not None
+        run.shop.lose_answer = "landed"
+        state = await run.engine.resume(me, workflow_id, UserEvent(type="confirm", key="k1"))
+        assert state.status == "effect_pending"
+        conn.replied.clear()
+        await session.card_decided("return", workflow_id)
+        await asyncio.wait_for(conn.replied.wait(), 5)
+        (note,) = conn.notes
+        assert "being_sent_to_the_shop" in note
         await w.stop()
 
 

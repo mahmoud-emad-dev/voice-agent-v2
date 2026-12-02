@@ -554,9 +554,10 @@ class TurnService:
                 return None
             if state.status == "awaiting_confirmation":
                 return None
+            said = {"completed": "sent_to_the_shop", "effect_pending": "being_sent_to_the_shop"}
             return {
                 "card": "return",
-                "status": "sent_to_the_shop" if state.status == "completed" else state.status,
+                "status": said.get(state.status, state.status),
                 "item": state.case.item if state.case else None,
                 "return_id": state.receipt.return_id if state.receipt else None,
                 "can_be_undone_here": False,
