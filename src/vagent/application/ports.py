@@ -27,7 +27,13 @@ from vagent.domain.memory import Preference, PreferenceKey
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, ModelInfo, ModelTiming, Usage
-from vagent.domain.workflows import ReturnRequest, UserEvent, WorkflowState
+from vagent.domain.workflows import (
+    RejectReason,
+    ReturnCase,
+    ReturnRequest,
+    UserEvent,
+    WorkflowState,
+)
 
 # timeout: no complete answer in time. rate_limited: the provider refused for quota.
 # unavailable: provider-side or network failure. rejected: the provider refused the request
@@ -74,6 +80,9 @@ class ToolDeclaration:
     name: str
     description: str
     parameters: Mapping[str, Any]
+    # False: a realtime model may go on talking and listening while the call runs. Text
+    # models always wait for the reply.
+    blocking: bool = True
 
 
 @dataclass(frozen=True)
@@ -92,6 +101,10 @@ class ToolReply:
     call_id: str
     name: str
     content: Mapping[str, Any]
+    # For a non-blocking call: "idle" lets the model speak about it once nobody is talking,
+    # "silent" only closes the call or adds to what the model knows. "now": a blocking call.
+    when: Literal["now", "idle", "silent"] = "now"
+    final: bool = True  # False: the call is still running, another reply follows
 
 
 class ToolHandler(Protocol):
@@ -360,6 +373,10 @@ class WorkflowPort(Protocol):
     ) -> WorkflowState:
         """Check the request against the shop: awaiting_confirmation (a case to propose)
         or rejected (why). Needs a visitor in the scope (ValueError otherwise)."""
+        ...
+
+    async def check(self, scope: Scope, request: ReturnRequest) -> ReturnCase | RejectReason:
+        """Whether the shop would take this return now, or why not. Starts nothing."""
         ...
 
     async def resume(self, scope: Scope, workflow_id: str, event: UserEvent) -> WorkflowState:

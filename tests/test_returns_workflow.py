@@ -227,3 +227,21 @@ async def test_recovery_runs_by_itself_and_outlives_an_outage(postgres: Postgres
         loop.cancel()
         assert (await engine.get(me, workflow.workflow_id)).status == "completed"
         assert run.shop.asked == 1
+
+
+async def test_checking_a_return_answers_from_the_shops_rules_and_starts_nothing(
+    postgres: Postgres,
+) -> None:
+    async with world(postgres, plain, HAPPY) as run:
+        assert run.engine is not None
+        me = await visitor(run)
+        found = await run.engine.check(me, REQUEST)
+        assert not isinstance(found, str) and found.item == ITEM
+        too_many = REQUEST.model_copy(update={"quantity": 9})
+        assert await run.engine.check(me, too_many) == "too_many"
+        run.shop.down = True
+        assert await run.engine.check(me, REQUEST) == "shop_unavailable"
+        # Nothing was started or sent: the same return can still be requested.
+        run.shop.down = False
+        assert run.shop.asked == 0
+        assert (await run.engine.start(me, "s1", REQUEST)).status == "awaiting_confirmation"

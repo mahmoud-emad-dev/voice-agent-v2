@@ -13,6 +13,10 @@ Protocol (Live API v1beta BidiGenerateContent, checked 2026-11-13, see docs/adr/
 - Server messages: `serverContent` (model audio in `modelTurn.parts[].inlineData`, the two
   transcripts, `interrupted`, `generationComplete`, `turnComplete`), `toolCall`,
   `toolCallCancellation`, `usageMetadata`, `sessionResumptionUpdate`, `goAway`.
+- A declaration marked non-blocking is declared NON_BLOCKING: the model keeps talking and
+  listening while the call runs. Its replies carry `scheduling` (WHEN_IDLE, SILENT) and
+  `willContinue` for an interim one (checked live 2026-12-17). The provider does NOT cancel
+  such a call when the visitor changes the subject: dropping it is the application's job.
 - Tools are BLOCKING by default: the model waits for our result before it speaks about it, so
   it cannot fill a slow shop answer with invented facts (measured in the P8 smoke).
 - Errors are WebSocket close codes (1007 invalid, 1008 policy or auth, 1011 internal or
@@ -145,7 +149,10 @@ class GeminiLiveVoice:
         if detection:
             body["realtimeInputConfig"] = {"automaticActivityDetection": detection}
         if setup.tools:
-            declarations = [function_declaration(d, self._behavior) for d in setup.tools]
+            declarations = [
+                function_declaration(d, self._behavior if d.blocking else "NON_BLOCKING")
+                for d in setup.tools
+            ]
             body["tools"] = [{"functionDeclarations": declarations}]
         return body
 
@@ -173,11 +180,17 @@ class GeminiLiveConnection:
                 "name": reply.name,
                 "response": dict(reply.content),
             }
-            if self._behavior == "NON_BLOCKING":
+            if reply.when != "now":
+                response["scheduling"] = "SILENT" if reply.when == "silent" else "WHEN_IDLE"
+                response["willContinue"] = not reply.final
+            elif self._behavior == "NON_BLOCKING":
                 # The model was free to talk meanwhile: speak about the result once idle.
                 response["scheduling"] = "WHEN_IDLE"
             responses.append(response)
         await self._send({"toolResponse": {"functionResponses": responses}})
+
+    async def send_note(self, text: str) -> None:
+        await self._send({"realtimeInput": {"text": text}})
 
     async def events(self) -> AsyncIterator[RealtimeEvent]:
         try:

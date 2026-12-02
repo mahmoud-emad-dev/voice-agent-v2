@@ -40,6 +40,7 @@ from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
 from vagent.domain.sessions import Scope
 from vagent.domain.workflows import (
     FINAL,
+    RejectReason,
     ReturnCase,
     ReturnRequest,
     UnknownWorkflow,
@@ -70,6 +71,10 @@ class PostgresReturnWorkflows:
         self._ttl = ttl
         self._settle = settle
         self._clock = clock
+
+    async def check(self, scope: Scope, request: ReturnRequest) -> ReturnCase | RejectReason:
+        desk = self._desk(scope)
+        return await returns.check(desk.shop, request, desk.window, self._clock())
 
     async def start(
         self, scope: Scope, session_id: str | None, request: ReturnRequest

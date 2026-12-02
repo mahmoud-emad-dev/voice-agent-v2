@@ -8,7 +8,7 @@ and evals/voice.
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -16,9 +16,13 @@ import pytest
 from tests.fake_voice import FakeConnection, FakeVoice
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
-from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice, parse
+from vagent.adapters.outbound.voice.gemini_live import (
+    GeminiLiveConnection,
+    GeminiLiveVoice,
+    parse,
+)
 from vagent.application.interruption import BargeInGate, heard_part, is_backchannel
-from vagent.application.ports import ModelError, ToolCall, ToolDeclaration
+from vagent.application.ports import ModelError, ToolCall, ToolDeclaration, ToolReply
 from vagent.application.realtime import (
     AudioOut,
     GenerationDone,
@@ -753,3 +757,20 @@ async def test_held_speech_without_words_takes_over_after_the_wait() -> None:
         await asyncio.sleep(0.1)
     await w.browser.wait("interrupted")
     await w.stop()
+
+
+async def test_a_running_call_is_kept_open_then_closed_by_its_last_reply() -> None:
+    sent: list[dict[str, Any]] = []
+
+    class Socket:
+        async def send(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+    conn = GeminiLiveConnection(cast(Any, Socket()), "BLOCKING")
+    await conn.send_tool_replies([ToolReply("c1", "delegate", {}, when="idle", final=False)])
+    await conn.send_tool_replies([ToolReply("c1", "delegate", {}, when="silent")])
+    await conn.send_tool_replies([ToolReply("c2", "get_policy", {})])
+    running, closed, blocking = (m["toolResponse"]["functionResponses"][0] for m in sent)
+    assert (running["scheduling"], running["willContinue"]) == ("WHEN_IDLE", True)
+    assert (closed["scheduling"], closed["willContinue"]) == ("SILENT", False)
+    assert "scheduling" not in blocking and "willContinue" not in blocking

@@ -26,6 +26,7 @@ from vagent.adapters.inbound.http.visitor import VisitorScope
 from vagent.adapters.inbound.http.voice import voice_lane
 from vagent.application.identity import InvalidToken, VisitorTokens
 from vagent.application.ports import VisitorStore
+from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site
 
@@ -74,6 +75,9 @@ class VisitorToken(BaseModel):
     voice_transport: Literal["socket", "livekit"] = "socket"
     # The voice's language (BCP-47), for the browser's live caption while the visitor speaks.
     voice_language: str | None = None
+    # The execution mode a voice connection gets here, only on a demonstration deployment
+    # (execution.demo): the widget then offers the modes and shows which path served.
+    voice_mode: VoiceExecutionMode | None = None
 
 
 @router.post(
@@ -102,6 +106,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     shop = site.commerce.provider if site.commerce else None
     voice = voice_lane(site, request.app.state) is not None
     beta = voice and site.voice is not None and site.voice.beta
+    execution = request.app.state.settings.execution
     transport = "livekit" if request.app.state.settings.livekit.ready else "socket"
     return VisitorToken(
         token=issued.token,
@@ -111,6 +116,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         voice_beta=beta,
         voice_transport=transport,
         voice_language=site.voice.language_code if voice and site.voice else None,
+        voice_mode=execution.voice_mode if voice and execution.demo else None,
     )
 
 

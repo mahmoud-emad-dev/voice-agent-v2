@@ -69,6 +69,7 @@ export class LiveKitLink extends VoiceLink {
     const start = { type: "start" };
     if (this.start_.page) start.page = this.start_.page;
     if (this.start_.shopCart) start.shop_cart = this.start_.shopCart;
+    if (this.api.voiceMode) start.mode = this.api.voiceMode;
     for (let tries = 0; tries < 30 && room === this.room && !this.joined; tries++) {
       this.send(start);
       await new Promise((resolve) => setTimeout(resolve, START_EVERY_MS));

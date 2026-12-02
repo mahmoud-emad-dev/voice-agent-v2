@@ -701,7 +701,8 @@ def test_minimising_keeps_voice_running_and_the_pill_brings_the_panel_back(
         page.locator("agent-widget .minimise").click()
         pill = page.locator("agent-widget .pill")
         playwright.expect(pill).to_be_visible()
-        playwright.expect(pill).to_contain_text("Listening…")
+        # Live either way: the fake microphone's tone may count as the visitor's speech.
+        playwright.expect(pill).to_contain_text(re.compile("Listening…|Hearing you…"))
         playwright.expect(page.locator("agent-widget .panel")).to_be_hidden()
         page.wait_for_timeout(800)
         assert widget.get_attribute("data-voice") == "listening"

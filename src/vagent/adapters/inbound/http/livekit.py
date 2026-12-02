@@ -31,7 +31,7 @@ import time
 from collections import deque
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, get_args
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request, status
@@ -50,6 +50,7 @@ from vagent.adapters.inbound.http.voice import (
 )
 from vagent.application.voice import VoiceClient
 from vagent.config.settings import LiveKitSettings
+from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site
@@ -193,7 +194,11 @@ async def host_room(room_name: str, visitor: str, found: Ticket, state: Any) -> 
         except ValidationError:
             page = None
         cart = start.get("shop_cart") if isinstance(start.get("shop_cart"), str) else None
-        refused = await serve(client, client.inbound(), found, page, cart, state, in_room=True)
+        asked = start.get("mode")
+        mode = next((m for m in get_args(VoiceExecutionMode) if m == asked), None)
+        refused = await serve(
+            client, client.inbound(), found, page, cart, state, in_room=True, mode=mode
+        )
     except TimeoutError:
         # Which step never came, for whoever reads the log: the visitor never joined; joined
         # but its data never reached the agent (start is resent, so this means the media

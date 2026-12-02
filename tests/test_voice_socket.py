@@ -47,6 +47,7 @@ def app_client(tmp_path: Path) -> Iterator[tuple[TestClient, FakeVoice]]:
     extra.write_text(SITES, encoding="utf-8")
     settings = Settings(
         _env_file=None,
+        model={"tools": True},
         observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
         voice={"enabled": True, "api_key": KEY, "sites": ["demo-electronics", "shop-x"]},
         sites={"extra_file": extra},
@@ -291,3 +292,25 @@ def test_voice_speaks_the_chosen_language_and_follows_the_page(
     store = client.app.state.turn_service._sessions  # type: ignore[attr-defined]
     session, _ = store._sessions[ready["session_id"]]
     assert session.page.view == "cart" and session.page.route == "/cart/"
+
+
+@pytest.mark.parametrize("demo", [True, False])
+def test_a_connection_chooses_its_execution_mode_only_on_a_demonstration(
+    app_client: tuple[TestClient, FakeVoice], demo: bool
+) -> None:
+    client, port = app_client
+    settings = client.app.state.settings  # type: ignore[attr-defined]
+    chosen = settings.execution.model_copy(update={"demo": demo})
+    client.app.state.settings = settings.model_copy(  # type: ignore[attr-defined]
+        update={"execution": chosen}
+    )
+    body = {"site_id": "demo-electronics"}
+    offered = client.post("/api/v1/widget/bootstrap", json=body).json()["voice_mode"]
+    assert offered == ("direct" if demo else None)  # no mode control for real visitors
+    visitor = Visitor(client, "demo-electronics")
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor), "mode": "hybrid"}))
+        ready = first(ws)
+    assert ready.get("execution") == ({"mode": "hybrid", "reason": "mode:hybrid"} if demo else None)
+    delegates = "delegate" in {t.name for t in wait(port).setup.tools}
+    assert delegates is demo

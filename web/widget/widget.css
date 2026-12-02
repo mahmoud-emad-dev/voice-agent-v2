@@ -83,6 +83,9 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
 .langs button[aria-pressed="true"] { background: var(--va-gradient); color: var(--va-accent-contrast); }
 .langs button[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
 .langs button:focus-visible { outline-offset: -2px; }
+/* A demonstration deployment: the voice execution modes, and the path of the last request. */
+.execution { margin: 0; padding: 6px 14px; display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--va-muted); }
+.execution[hidden] { display: none; }
 .forget { flex: none; border: 0; background: none; font-size: 11px; cursor: pointer; color: var(--va-muted); text-decoration: underline;
   display: inline-flex; align-items: center; padding: 0; }
 .forget svg { display: none; }

@@ -28,19 +28,29 @@ on provider errors. The session resumes the provider session with its last handl
 has one; otherwise, or if that fails, it opens a fresh provider session from the
 application session as stored (the canonical conversation), so nothing the visitor said
 and was stored is lost. At most `max_reconnects` in a row without a finished turn.
+
+Delegated work. A connection whose surface delegates (application/execution.py) offers its
+model one more tool, `delegate`, which does not block: the model goes on talking and
+listening while a Delegations job runs. The provider's turn usually ends at the call, so the
+job belongs to the connection, not to the turn. This session times the one truthful "one
+moment" when the model said nothing itself, and gives the result back only while the visitor
+still waits for it: a job they moved on from is closed silently, never spoken.
 """
 
 import asyncio
 import contextlib
+import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 import structlog
 
+from vagent.application.delegation import TOOL_NAME, Delegations, Job, declaration
+from vagent.application.grounding import unsupported_numbers
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.interruption import (
     ANSWER_TAIL_S,
@@ -52,7 +62,13 @@ from vagent.application.interruption import (
     heard_part,
     word_decision,
 )
-from vagent.application.ports import ModelError, StateUnavailable, ToolCall, UnknownSession
+from vagent.application.ports import (
+    ModelError,
+    StateUnavailable,
+    ToolCall,
+    ToolReply,
+    UnknownSession,
+)
 from vagent.application.realtime import (
     AudioOut,
     GenerationDone,
@@ -78,7 +94,9 @@ from vagent.application.turn_service import (
     command_ids,
     event_record,
     recorded_args,
+    spoken_language,
 )
+from vagent.domain.delegation import DelegatedResult, VoiceExecutionMode
 from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.sites import VoiceProfile
@@ -127,6 +145,23 @@ PLAYBACK_LAG_S = 1.5
 # microphone's way back is slower than the message): until then audio under the echo
 # line is silenced, and louder speech passes at once (a quick "yes" is not held back).
 ECHO_RETURN_S = 0.8
+
+
+# Delegated work. The visitor's transcript can trail the call it led to by a moment.
+WORDS_GRACE_S = 0.4
+# A result that arrives while the visitor is speaking waits for their words, which may end
+# the wait for it: until this long after their last word, at most SPEAKING_MAX_S in all.
+SPEAKING_TAIL_S = 1.2
+SPEAKING_MAX_S = 6.0
+# A result that finds the provider connection down waits this long for the next one.
+RECONNECT_WAIT_S = 15.0
+# Card outcomes that took effect: what is true of them now, and who can still change them.
+_DONE = {
+    "sent_to_the_shop": "it already went through and only the shop can change it",
+    "being_sent_to_the_shop": "it is being sent to the shop and only the shop can change it",
+    "added_to_the_cart": "it is in the cart and they can remove it there themselves",
+}
+FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
 
 class AudioBudget:
@@ -197,6 +232,7 @@ class _Turn:
     cancelled: set[str] = field(default_factory=set)
     tool_tasks: list[asyncio.Task[None]] = field(default_factory=list)
     usage: list[VoiceUsage] = field(default_factory=list)
+    delegations: list[str] = field(default_factory=list)  # ids of the work this turn asked for
 
     @property
     def user_text(self) -> str:
@@ -205,6 +241,18 @@ class _Turn:
     @property
     def reply_text(self) -> str:
         return "".join(self.said).strip()[:MAX_CONTENT_CHARS]
+
+
+def _card_news(outcome: dict[str, Any]) -> str:
+    news = (
+        "they answered the card, so it is closed. Say the outcome given here in one short sentence."
+    )
+    if state := _DONE.get(outcome["status"]):
+        news += (
+            " From now on do not say that nothing was sent or that they still have to confirm. "
+            f"If they ask to cancel or stop it, say only that {state}."
+        )
+    return news
 
 
 class VoiceSession:
@@ -222,7 +270,11 @@ class VoiceSession:
         words: STTPort | None = None,
         words_config: SttConfig | None = None,
         words_wait_s: float = WORDS_WAIT_S,
+        mode: VoiceExecutionMode | None = None,
+        demo: bool = False,
     ) -> None:
+        """`mode`: this connection's own execution mode (None: the deployment's). `demo`: tell
+        the browser which path served each delegated request."""
         self._port = port
         self._service = service
         self._request = request
@@ -231,6 +283,16 @@ class VoiceSession:
         self._record = record
         self._pricing = pricing
         self._max_reconnects = max_reconnects
+        self._mode = mode
+        self._demo = demo
+        self._delegations: Delegations | None = None
+        self._jobs: set[asyncio.Task[None]] = set()  # delegated calls and card news under way
+        self._delegated_calls: dict[str, Job] = {}  # by the provider's call id
+        self._connected = asyncio.Event()
+        # Everything delegated work gave the model to speak from, to check what it says.
+        self._given: list[Any] = []
+        self._told: dict[str, dict[str, Any]] = {}  # answered cards, by id: their outcome
+        self._said: list[str] = []  # the visitor's finished turns, for the same check
         self.connection_id = uuid.uuid4().hex[:16]
         self.shop_cart = request.shop_cart
         self._start: VoiceStart | None = None
@@ -279,6 +341,9 @@ class VoiceSession:
             "backchannels": 0,
             "side_stt_s": 0.0,
             "cancelled_calls": 0,
+            "delegations": 0,
+            "fillers": 0,
+            "stale_results": 0,
             "provider_connections": 0,
             "resumed": 0,
             "rebuilt": 0,
@@ -299,8 +364,10 @@ class VoiceSession:
 
     async def begin(self) -> VoiceStart:
         """Resolve the session and its context (TurnService). Raises like voice_start."""
-        self._start = await self._service.voice_start(self._request)
-        return self._start
+        start = self._start = await self._service.voice_start(self._request, mode=self._mode)
+        if start.surface.delegated:
+            self._delegations = Delegations(self._service, start, self.connection_id, self._record)
+        return start
 
     async def run(self) -> EndReason:
         """Serve the connection until the visitor stops, the cap, or a provider failure."""
@@ -325,6 +392,11 @@ class VoiceSession:
                 await _close_words(self._words_stream)
                 self._words_stream = None
             await self._close_connection()
+            if self._delegations is not None:
+                await self._delegations.aclose("connection_ended")
+            for job in self._jobs:
+                job.cancel()
+            await asyncio.gather(*self._jobs, return_exceptions=True)
             await self._finish_turn(final=True)
             self._playing_until = 0.0  # nothing plays any more: queue held turns now
             self._paused_at = None
@@ -398,6 +470,32 @@ class VoiceSession:
         if left <= 0 and self._drained_at < self._sent_at:  # may still be playing
             left += PLAYBACK_LAG_S
         return left
+
+    async def card_decided(self, kind: Literal["return", "cart"], card_id: str) -> None:
+        """The browser says the visitor answered a card: tell the model what really happened.
+        The click went through its own endpoint; the outcome is read from the stored state,
+        so a browser can only make the model hear the truth about its own visitor's card."""
+        if self._start is None:
+            return
+        outcome = await self._service.card_outcome(self._start, kind, card_id)
+        if outcome is None or card_id in self._told:
+            return
+        self._told[card_id] = outcome
+        self._track(self._tell(outcome))
+
+    async def _tell(self, outcome: dict[str, Any]) -> None:
+        # At once, even over the agent's own words: what it says about the card is out of date
+        # now, and a visitor who speaks next must be answered from the outcome.
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._connected.wait(), RECONNECT_WAIT_S)
+        if self._conn is None:
+            return
+        self._given.append(outcome)
+        note = json.dumps(outcome, ensure_ascii=False)
+        with contextlib.suppress(ModelError):
+            await self._conn.send_note(
+                f"[From the website, not the visitor: {_card_news(outcome)}] {note}"
+            )
 
     async def page_changed(self, page: PageState) -> None:
         """The visitor's page moved during the conversation: the next turn's page commands
@@ -534,7 +632,9 @@ class VoiceSession:
                 max_session_s=self._profile.max_session_s,
                 wait_cue_ms=WAIT_CUE_MS,
                 resumed=self.stats["provider_connections"] > 1,
+                **self._demo_fields(),
             )
+            self._connected.set()
             stopped = asyncio.create_task(self._stopped.wait())
             reader = asyncio.create_task(self._read(self._conn))
             done, _ = await asyncio.wait({stopped, reader}, return_when=asyncio.FIRST_COMPLETED)
@@ -588,6 +688,7 @@ class VoiceSession:
                 start = self._start = await self._service.voice_start(
                     self._request.model_copy(update={"session_id": start.session.session_id}),
                     wait_s=REBUILD_LEASE_WAIT_S,
+                    mode=self._mode,
                 )
             except (SessionBusy, StateUnavailable, UnknownSession) as error:
                 # Counted as a failed reconnect by _serve, like a provider that will not open.
@@ -599,10 +700,13 @@ class VoiceSession:
         return conn
 
     def _setup(self, start: VoiceStart, resume: str | None) -> VoiceSetup:
+        tools = list(start.tools)
+        if start.surface.delegated:
+            tools.append(declaration(start.surface.delegated))
         return VoiceSetup(
             system=start.system,
             history=start.history,
-            tools=start.tools,
+            tools=tools,
             profile=self._spoken_profile(start),
             resume=resume,
         )
@@ -617,6 +721,7 @@ class VoiceSession:
 
     async def _close_connection(self) -> None:
         conn, self._conn = self._conn, None
+        self._connected.clear()
         if conn is not None:
             with contextlib.suppress(Exception):
                 await conn.close()
@@ -655,6 +760,12 @@ class VoiceSession:
                         turn = self._current()
                         turn.heard.append(text)
                         turn.last_heard = time.monotonic()
+                    if self._delegations is not None:
+                        # Their words may end the wait for work an earlier turn asked for.
+                        if self._next_heard:
+                            self._delegations.heard("".join(self._next_heard), "")
+                        elif self._turn is not None:
+                            self._delegations.heard(self._turn.user_text, self._turn.turn_id)
                     await self._client.message("heard", text=text)
                 case OutputText(text=text):
                     self._current().said.append(text)
@@ -662,10 +773,20 @@ class VoiceSession:
                 case ToolCalls(calls=calls):
                     turn = self._current()
                     turn.tool_called = turn.tool_called or time.monotonic()
-                    turn.tool_tasks.append(asyncio.create_task(self._run_tools(conn, turn, calls)))
+                    if self._delegations is not None:
+                        for call in (c for c in calls if c.name == TOOL_NAME):
+                            self._track(self._delegate(conn, turn, call, self._delegations))
+                        calls = tuple(c for c in calls if c.name != TOOL_NAME)
+                    if calls:
+                        turn.tool_tasks.append(
+                            asyncio.create_task(self._run_tools(conn, turn, calls))
+                        )
                 case ToolsCancelled(call_ids=ids):
                     if self._turn is not None:
                         self._turn.cancelled.update(ids)
+                    for call_id in ids:
+                        if self._delegations is not None and call_id in self._delegated_calls:
+                            self._delegations.drop(self._delegated_calls[call_id], "provider")
                     self.stats["cancelled_calls"] += len(ids)
                 case Interrupted():
                     turn = self._current()
@@ -709,13 +830,166 @@ class VoiceSession:
             )
             if turn.tools is not None:
                 self._observe(turn)
-        if turn.tools is None:  # a site without tools: never offered, so never called
-            return
-        replies = await turn.tools(calls)
+        replies: Sequence[ToolReply]
+        if turn.tools is None:  # none was offered: the model made the name up, and waits
+            replies = [ToolReply(c.id, c.name, {"error": {"code": "unknown_tool"}}) for c in calls]
+        else:
+            replies = await turn.tools(calls)
         wanted = [r for r in replies if r.call_id not in turn.cancelled]
         if wanted and self._conn is conn:
             with contextlib.suppress(ModelError):
                 await conn.send_tool_replies(wanted)
+
+    # --- delegated work -------------------------------------------------------------------
+
+    def _track(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.create_task(work)
+        self._jobs.add(task)
+        task.add_done_callback(self._jobs.discard)
+
+    async def _delegate(
+        self, conn: RealtimeConnection, turn: _Turn, call: ToolCall, delegations: Delegations
+    ) -> None:
+        """One `delegate` call, from the request to its result being given to the model."""
+        self.stats["delegations"] += 1
+        self._spawn(self._client.message("tool", name=TOOL_NAME, status="started"))
+        if not turn.user_text:
+            await asyncio.sleep(WORDS_GRACE_S)
+        words = turn.user_text
+        job = delegations.begin(
+            call.arguments,
+            turn_id=turn.turn_id,
+            words=words,
+            shop_cart=self.shop_cart,
+            on_ui=lambda commands: self._send_ui(turn, commands),
+        )
+        if isinstance(job, DelegatedResult):
+            await self._reply(conn, call, job, "idle")
+            self._spawn(self._client.message("tool", name=TOOL_NAME, status=job.status))
+            return
+        turn.delegations.append(job.request.request_id)
+        self._delegated_calls[call.id] = job
+        filler = asyncio.create_task(self._filler(conn, turn, call, job, words))
+        try:
+            result = await delegations.result(job)
+        finally:
+            filler.cancel()
+            self._delegated_calls.pop(call.id, None)
+        await self._visitor_speaking(turn)
+        if not job.current and result.status != "cancelled":
+            result = result.model_copy(update={"status": "stale"})
+        delivered = False
+        if job.current:
+            delivered = await self._reply(conn, call, result, "idle")
+            if not delivered:
+                delivered = await self._deliver_later(job, result)
+        if delivered:
+            self._given.append([fact.data for fact in result.facts])
+            self._given.append(result.recommendation)
+        else:
+            self.stats["stale_results"] += 1
+            # Close the call without a word: the model must not bring it up.
+            await self._reply(conn, call, result, "silent")
+        delegations.finish(job, result, delivered=delivered)
+        self._spawn(self._client.message("tool", name=TOOL_NAME, status=result.status))
+        if self._demo:
+            self._spawn(
+                self._client.message(
+                    "execution",
+                    path=result.path,
+                    role=result.role,
+                    specialist=result.specialist,
+                    model_tier=result.model_tier,
+                    escalation=result.escalation,
+                    reason=job.decision.reason if job.decision else None,
+                    status=result.status,
+                    dropped=job.dropped,
+                    ms=round(((job.finished_at or time.monotonic()) - job.asked_at) * 1000),
+                )
+            )
+
+    async def _filler(
+        self, conn: RealtimeConnection, turn: _Turn, call: ToolCall, job: Job, words: str
+    ) -> None:
+        """One short, true acknowledgement when the wait is long and nobody has spoken. The
+        model often says it itself before or just after the call: then that was it."""
+        await asyncio.sleep(self._service.execution.filler_after_s)
+        if turn.first_audio is not None:
+            job.filler_at = turn.first_audio
+            return
+        if not job.current or self._sent_at > job.asked_at:
+            return
+        start = self._start
+        assert start is not None
+        lang = spoken_language(words, start.lang)
+        body = {"status": "working", "say": FILLERS[lang]}
+        job.filler_at = time.monotonic()
+        self.stats["fillers"] += 1
+        with contextlib.suppress(ModelError):
+            await conn.send_tool_replies(
+                [ToolReply(call.id, call.name, body, when="idle", final=False)]
+            )
+
+    async def _visitor_speaking(self, asked: _Turn) -> None:
+        """Hold a result back while the visitor is in the middle of saying something."""
+        until = time.monotonic() + SPEAKING_MAX_S
+        while time.monotonic() < until:
+            turn = self._turn
+            if turn is None or turn is asked or turn.last_heard is None or turn.first_audio:
+                return
+            left = turn.last_heard + SPEAKING_TAIL_S - time.monotonic()
+            if left <= 0:
+                return
+            await asyncio.sleep(min(left, 0.1))
+
+    async def _reply(
+        self,
+        conn: RealtimeConnection,
+        call: ToolCall,
+        result: DelegatedResult,
+        when: Literal["idle", "silent"],
+    ) -> bool:
+        """Answer the call on the connection it came from; False if that one is gone."""
+        if self._conn is not conn:
+            return False
+        content = self._presented(result) if when == "idle" else {"status": result.status}
+        try:
+            await conn.send_tool_replies([ToolReply(call.id, call.name, content, when=when)])
+        except ModelError:
+            return False
+        return True
+
+    def _presented(self, result: DelegatedResult) -> dict[str, Any]:
+        """The result as the model reads it. The card is on the visitor's screen before the
+        result gets here: one already answered is told as its outcome, not as still open."""
+        values = [value for fact in result.facts for value in fact.data.values()]
+        outcome = next((o for card, o in self._told.items() if card in values), None)
+        if outcome is None:
+            return result.for_presenter()
+        return {"status": result.status, "card": outcome, "note": _card_news(outcome)}
+
+    async def _deliver_later(self, job: Job, result: DelegatedResult) -> bool:
+        """The provider connection changed while the work ran: the new one does not know the
+        call, so the result goes to it as a note, if the visitor still waits for it."""
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._connected.wait(), RECONNECT_WAIT_S)
+        conn = self._conn
+        if conn is None or not job.current:
+            return False
+        note = json.dumps(
+            {"earlier_request": job.request.task} | self._presented(result), ensure_ascii=False
+        )
+        try:
+            await conn.send_note(f"[Result of the delegated request, not the visitor] {note}")
+        except ModelError:
+            return False
+        return True
+
+    def _demo_fields(self) -> dict[str, Any]:
+        if not self._demo or self._start is None:
+            return {}
+        surface = self._start.surface
+        return {"execution": {"mode": surface.mode, "reason": surface.reason}}
 
     def _observe(self, turn: _Turn) -> None:
         tools, dispatcher = turn.tools, turn.dispatcher
@@ -757,6 +1031,8 @@ class VoiceSession:
             # A product the reply names gets its highlight, as in a typed turn.
             self._send_ui(turn, turn.dispatcher.on_reply(turn.reply_text))
         self.stats["turns"] += 1
+        if turn.user_text:
+            self._said.append(turn.user_text)
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
         self._queue(turn)
 
@@ -887,6 +1163,13 @@ class VoiceSession:
                     for e in (tools.executions if tools else [])
                 ],
                 cancelled_calls=sorted(turn.cancelled),
+                execution_mode=start.surface.mode,
+                delegations=turn.delegations,
+                unsupported_numbers=(
+                    len(unsupported_numbers(turn.reply_text, self._given, self._said))
+                    if self._given
+                    else None
+                ),
                 events=[event_record(e) for e in (tools.events if tools else [])],
                 ui_commands=[
                     UICommandRecord(type=c.type, product_ids=command_ids(c)) for c in turn.commands
@@ -909,6 +1192,8 @@ class VoiceSession:
                 voice=self._profile.voice,
                 interruption=self._profile.interruption,
                 end=self._end,
+                execution_mode=start.surface.mode,
+                execution_reason=start.surface.reason,
                 seconds=round(time.monotonic() - self._opened, 1),
                 backchannels_version=BACKCHANNELS_VERSION if self._words else None,
                 **{k: s[k] for k in VoiceSessionRecord.COUNTERS},

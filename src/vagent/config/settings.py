@@ -377,6 +377,34 @@ class SpeechSettings(_Group):
     tts_api_key: SecretStr | None = None
 
 
+class ExecutionSettings(_Group):
+    """How native voice work is executed (application/execution.py). Typed and cascade turns
+    are not affected: they already run in the backend.
+
+    direct: the realtime model calls the shop's tools itself. hybrid: it only talks, and
+    delegates all work to the backend. auto: quick tools stay direct, work that waits on the
+    shop's order system or has a specialist is delegated.
+    """
+
+    voice_mode: Literal["direct", "hybrid", "auto"] = "direct"
+    # A voice connection may ask for its own mode, and is told which path served it: for
+    # demonstrations and measurements. Never in production.
+    demo: bool = False
+    specialists: bool = True  # off: delegated work goes to ordinary roles only
+    # When a specialist's attempt fails or is doubtful, repeat it once on `strong_model`.
+    # always: start on it (evaluations). Nothing happens without a strong_model.
+    escalation: Literal["off", "auto", "always"] = "auto"
+    # auto mode: a tool allowed to take longer than this is slow, and its work is delegated.
+    direct_max_tool_s: float = Field(default=2.0, gt=0, le=10)
+    # All attempts of one delegated task together.
+    deadline_s: float = Field(default=20.0, gt=0, le=60)
+    # How long delegated work waits for one tool, where the tool's own limit is shorter: the
+    # visitor is not kept in silence meanwhile, so a slow shop can still answer.
+    tool_timeout_s: float = Field(default=10.0, ge=0, le=30)
+    # A delegated task running this long is acknowledged to the visitor, once.
+    filler_after_s: float = Field(default=1.2, ge=0, le=10)
+
+
 class LiveKitSettings(_Group):
     """Voice over a self-hosted LiveKit server (WebRTC), beside the voice WebSocket. The API
     joins each room itself as the agent; off unless both URLs, key and secret are set."""
@@ -432,14 +460,22 @@ class Settings(BaseSettings):
     voice: VoiceSettings = VoiceSettings()
     speech: SpeechSettings = SpeechSettings()
     livekit: LiveKitSettings = LiveKitSettings()
+    execution: ExecutionSettings = ExecutionSettings()
     # The model that writes summaries; the turn model when unset.
     summary_model: ModelSettings | None = None
+    # A stronger (slower, dearer) model some delegated work may be repeated on; None: no
+    # escalation. The same model with more `reasoning_effort` counts.
+    strong_model: ModelSettings | None = None
 
     @model_validator(mode="after")
     def _real_model_outside_development(self) -> Self:
         # The fake model is a development default; staging or production must never
         # answer visitors with it because a variable was forgotten.
-        for name, model in (("model", self.model), ("summary_model", self.summary_model)):
+        for name, model in (
+            ("model", self.model),
+            ("summary_model", self.summary_model),
+            ("strong_model", self.strong_model),
+        ):
             if model is None:
                 continue
             if model.protocol == "fake" and self.runtime.environment != "development":
@@ -448,6 +484,8 @@ class Settings(BaseSettings):
                 raise ValueError(f"{name}.protocol {model.protocol!r} needs base_url and api_key")
         if self.voice.enabled and self.voice.api_key is None:
             raise ValueError("voice.enabled needs voice.api_key")
+        if self.execution.demo and self.runtime.environment == "production":
+            raise ValueError("execution.demo is not allowed in runtime.environment 'production'")
         # Sessions in process memory are lost on every restart: development only.
         if self.database.url is None and self.runtime.environment != "development":
             raise ValueError("database.url is required outside runtime.environment 'development'")
