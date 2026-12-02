@@ -1,8 +1,9 @@
 # ADR 0015: How voice work is executed: direct, delegated, specialist, stronger model (P11)
 
 - Status: accepted
-- Date: 2026-12-03
-- Evidence: `tests/test_execution.py`, `tests/test_delegation.py`, `tests/test_voice.py`;
+- Date: 2026-12-02
+- Evidence: `tests/test_execution.py`, `tests/test_delegation.py`,
+  `tests/test_delegation_authority.py`, `tests/test_voice.py`;
   measurements in [P11](../phases/P11.md)
 
 ## Context
@@ -67,7 +68,7 @@ that:
 | two requests in one turn | both run, each answered under its own id |
 | a result lands while the visitor is speaking | held until they finish; their words may end the wait for it |
 | the provider connection is replaced | the result goes to the new connection as a note, if still wanted |
-| the visitor answers a return or cart card | the front is told the stored outcome once, so it cannot claim to have stopped what was sent |
+| the visitor answers a return or cart card | the front is told the stored outcome once, even when the click came before the result did, so it cannot claim to have stopped what was sent |
 | the browser connection ends | the jobs are cancelled; nothing crosses to the next connection |
 
 **Cancelling is not undoing.** Stopping a job stops its model and tool calls. A return or a

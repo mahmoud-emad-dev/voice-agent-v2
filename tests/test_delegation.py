@@ -549,7 +549,7 @@ async def test_the_model_learns_what_a_click_did_and_only_from_the_stored_outcom
         await asyncio.wait_for(conn.replied.wait(), 5)
         (note,) = conn.notes
         assert "sent_to_the_shop" in note and "not the visitor" in note
-        assert "already went through and that only the shop" in note
+        assert "already went through and only the shop" in note
         await w.stop()
 
 
@@ -572,7 +572,7 @@ async def test_a_cart_line_is_told_as_the_visitors_to_remove(
     await asyncio.wait_for(conn.replied.wait(), 1)
     await w.stop()
     (note,) = conn.notes
-    assert "remove it in the cart" in note and "only the shop" not in note
+    assert "remove it there themselves" in note and "only the shop" not in note
 
 
 async def test_a_declined_card_is_not_told_as_submitted(postgres: Postgres) -> None:
@@ -594,6 +594,33 @@ async def test_a_declined_card_is_not_told_as_submitted(postgres: Postgres) -> N
         await w.stop()
 
 
+async def test_a_click_before_the_result_arrives_is_not_followed_by_a_request_to_confirm(
+    postgres: Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with shop_world(postgres) as run:
+        w = await returning(run, FakeTextModel(scripts=[[[REQUEST], "اضغط تأكيد على البطاقة."]]))
+        session, conn = await w.start()
+        on_its_way, go = asyncio.Event(), asyncio.Event()
+
+        async def hold(_: Any) -> None:
+            on_its_way.set()
+            await go.wait()
+
+        monkeypatch.setattr(session, "_visitor_speaking", hold)
+        conn.emit(InputText(WORDS), ask("returns", "إرجاع السماعة"), TurnDone())
+        await asyncio.wait_for(on_its_way.wait(), 5)
+        (card,) = (await w.browser.wait("ui"))["commands"]
+        me = Scope(tenant_id="demo", site_id=SITE, visitor_id=w.visitor_id)
+        assert run.engine is not None
+        await run.engine.resume(me, card["workflow_id"], UserEvent(type="confirm", key="k1"))
+        await session.card_decided("return", card["workflow_id"])
+        go.set()
+        (reply,) = await replies(conn)
+        await w.stop()
+        assert reply.content["card"]["status"] == "sent_to_the_shop"
+        assert "confirm_on_card" not in str(reply.content) and "بطاقة" not in str(reply.content)
+
+
 async def test_a_return_the_shop_has_not_answered_is_not_told_as_sent(postgres: Postgres) -> None:
     async with shop_world(postgres) as run:
         w = await returning(run, FakeTextModel(scripts=[[[REQUEST], "جاهز."]]))
@@ -611,7 +638,7 @@ async def test_a_return_the_shop_has_not_answered_is_not_told_as_sent(postgres: 
         await session.card_decided("return", workflow_id)
         await asyncio.wait_for(conn.replied.wait(), 5)
         (note,) = conn.notes
-        assert "being_sent_to_the_shop" in note
+        assert "it is being sent" in note and "already went through" not in note
         await w.stop()
 
 

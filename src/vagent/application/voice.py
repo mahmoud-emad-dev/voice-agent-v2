@@ -155,11 +155,11 @@ SPEAKING_TAIL_S = 1.2
 SPEAKING_MAX_S = 6.0
 # A result that finds the provider connection down waits this long for the next one.
 RECONNECT_WAIT_S = 15.0
-# Card outcomes that took effect, and who can still change them: not the agent.
+# Card outcomes that took effect: what is true of them now, and who can still change them.
 _DONE = {
-    "sent_to_the_shop": "only the shop can change it",
-    "being_sent_to_the_shop": "only the shop can change it",
-    "added_to_the_cart": "they can remove it in the cart themselves",
+    "sent_to_the_shop": "it already went through and only the shop can change it",
+    "being_sent_to_the_shop": "it is being sent to the shop and only the shop can change it",
+    "added_to_the_cart": "it is in the cart and they can remove it there themselves",
 }
 FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
@@ -243,6 +243,18 @@ class _Turn:
         return "".join(self.said).strip()[:MAX_CONTENT_CHARS]
 
 
+def _card_news(outcome: dict[str, Any]) -> str:
+    news = (
+        "they answered the card, so it is closed. Say the outcome given here in one short sentence."
+    )
+    if state := _DONE.get(outcome["status"]):
+        news += (
+            " From now on do not say that nothing was sent or that they still have to confirm. "
+            f"If they ask to cancel or stop it, say only that {state}."
+        )
+    return news
+
+
 class VoiceSession:
     def __init__(
         self,
@@ -279,7 +291,7 @@ class VoiceSession:
         self._connected = asyncio.Event()
         # Everything delegated work gave the model to speak from, to check what it says.
         self._given: list[Any] = []
-        self._told: set[str] = set()  # cards whose outcome the model was told
+        self._told: dict[str, dict[str, Any]] = {}  # answered cards, by id: their outcome
         self._said: list[str] = []  # the visitor's finished turns, for the same check
         self.connection_id = uuid.uuid4().hex[:16]
         self.shop_cart = request.shop_cart
@@ -468,7 +480,7 @@ class VoiceSession:
         outcome = await self._service.card_outcome(self._start, kind, card_id)
         if outcome is None or card_id in self._told:
             return
-        self._told.add(card_id)
+        self._told[card_id] = outcome
         self._track(self._tell(outcome))
 
     async def _tell(self, outcome: dict[str, Any]) -> None:
@@ -479,19 +491,10 @@ class VoiceSession:
         if self._conn is None:
             return
         self._given.append(outcome)
-        who = _DONE.get(outcome["status"])
-        rule = (
-            "From now on do not say that nothing was sent or that they still have to confirm. "
-            "If they ask to cancel or stop it, say only that it already went through and that "
-            f"{who}. "
-            if who
-            else ""
-        )
         note = json.dumps(outcome, ensure_ascii=False)
         with contextlib.suppress(ModelError):
             await self._conn.send_note(
-                "[From the website, not the visitor: they answered the card, so it is closed. "
-                f"Say the outcome below in one short sentence. {rule}] {note}"
+                f"[From the website, not the visitor: {_card_news(outcome)}] {note}"
             )
 
     async def page_changed(self, page: PageState) -> None:
@@ -949,12 +952,21 @@ class VoiceSession:
         """Answer the call on the connection it came from; False if that one is gone."""
         if self._conn is not conn:
             return False
-        content = result.for_presenter() if when == "idle" else {"status": result.status}
+        content = self._presented(result) if when == "idle" else {"status": result.status}
         try:
             await conn.send_tool_replies([ToolReply(call.id, call.name, content, when=when)])
         except ModelError:
             return False
         return True
+
+    def _presented(self, result: DelegatedResult) -> dict[str, Any]:
+        """The result as the model reads it. The card is on the visitor's screen before the
+        result gets here: one already answered is told as its outcome, not as still open."""
+        values = [value for fact in result.facts for value in fact.data.values()]
+        outcome = next((o for card, o in self._told.items() if card in values), None)
+        if outcome is None:
+            return result.for_presenter()
+        return {"status": result.status, "card": outcome, "note": _card_news(outcome)}
 
     async def _deliver_later(self, job: Job, result: DelegatedResult) -> bool:
         """The provider connection changed while the work ran: the new one does not know the
@@ -965,7 +977,7 @@ class VoiceSession:
         if conn is None or not job.current:
             return False
         note = json.dumps(
-            {"earlier_request": job.request.task} | result.for_presenter(), ensure_ascii=False
+            {"earlier_request": job.request.task} | self._presented(result), ensure_ascii=False
         )
         try:
             await conn.send_note(f"[Result of the delegated request, not the visitor] {note}")
