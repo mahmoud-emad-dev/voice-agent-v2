@@ -302,12 +302,12 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** delegated work runs with low reasoning, which is configuration. The instructions stayed.
 **How we test against recurrence:** before a model serves delegated work, repeat a few open-ended requests and count the tool calls; one pass of a precise request shows nothing.
 
-### 2026-12-03 — One run per mode was read as a result
-**What we expected:** 41 of 48 against 31, with a small p-value, shows that delegating is better.
-**What happened:** two more runs of each gave 37 and 35 against 33 and 32. The same setting that gave 41 gave 32 on another day.
-**Root cause / mental model:** a test over the cases of one run treats each case as settled. The models answer differently every time, so the run itself is the thing that varies.
-**What changed:** the documents claim only what came back in every run: slow shops, context, language and the later first sound.
-**How we test against recurrence:** a comparison between modes needs at least two runs of each before it is written down as a difference.
+### 2026-12-03 — A comparison without its settings
+**What we expected:** 41 of 48 against 31 in one run each shows how much better delegating is.
+**What happened:** repeats gave 35 to 38 against 31 to 33. First we called the 41 luck. Then we found it had run with the backend's reasoning unset, which we had noted as off and which the provider treats as on.
+**Root cause / mental model:** two things were missing: a second run, to see how far a result moves by itself, and the settings as the provider applies them. An empty setting is also a setting.
+**What changed:** the documents give three runs per mode with the setting named, and say where the lead comes from.
+**How we test against recurrence:** a comparison names every setting that reaches the model, unset ones included, and has at least two runs of each side.
 
 ## Entry template
 ### YYYY-MM-DD — short title
