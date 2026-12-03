@@ -295,6 +295,13 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** when a card is answered the model is told the stored outcome, read from the database and not from the browser.
 **How we test against recurrence:** a test that the outcome is told once, only for the visitor's own card, and an evaluation case that cancels after a click.
 
+### 2026-12-03 — The backend model stopped using its tools
+**What we expected:** the instructions for delegated work only shape the answer, so a model that uses tools in a typed chat uses them here too.
+**What happened:** asked for "something to block noise on long flights", the backend called no tool and the visitor was told we could not help. Precise requests worked, and the evaluation set is mostly precise requests.
+**Root cause / mental model:** with reasoning off, this model decides between answering and calling a tool from the wording alone. Text about how the answer will be spoken tipped it towards answering. Each rewrite fixed one request and broke another.
+**What changed:** delegated work runs with low reasoning, which is configuration. The instructions stayed.
+**How we test against recurrence:** before a model serves delegated work, repeat a few open-ended requests and count the tool calls; one pass of a precise request shows nothing.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
