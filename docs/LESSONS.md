@@ -302,6 +302,13 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** delegated work runs with low reasoning, which is configuration. The instructions stayed.
 **How we test against recurrence:** before a model serves delegated work, repeat a few open-ended requests and count the tool calls; one pass of a precise request shows nothing.
 
+### 2026-12-03 — One run per mode was read as a result
+**What we expected:** 41 of 48 against 31, with a small p-value, shows that delegating is better.
+**What happened:** two more runs of each gave 37 and 35 against 33 and 32. The same setting that gave 41 gave 32 on another day.
+**Root cause / mental model:** a test over the cases of one run treats each case as settled. The models answer differently every time, so the run itself is the thing that varies.
+**What changed:** the documents claim only what came back in every run: slow shops, context, language and the later first sound.
+**How we test against recurrence:** a comparison between modes needs at least two runs of each before it is written down as a difference.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**
