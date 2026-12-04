@@ -26,7 +26,7 @@ import re
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, get_args
 
@@ -382,6 +382,14 @@ class Delegations:
         )
         if turn is None:
             return None, (error or "failed",)
+        if decision.tier == "strong" and turn.tier != "strong":
+            # The stronger model was down and the ordinary one answered: the record says so.
+            job.decision = replace(
+                decision,
+                path="hybrid_specialist",
+                tier=turn.tier,
+                escalation=f"{decision.escalation}:strong_unavailable",
+            )
         job.tools += [e.name for e in turn.executions]
         return turn, doubts_about(job.request, turn)
 

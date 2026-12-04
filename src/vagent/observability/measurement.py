@@ -146,11 +146,13 @@ class TurnRecord(BaseModel):
     when a model chose, and the role's model tier.
     Schema 7 (P11) adds delegated voice work: the delegation a turn served, its execution
     path, why, and the specialist that answered.
+    Schema 8 (P12) adds `fallback_from`: the backup model answered, because the first one
+    failed this way (that failure is a record of its own, same turn id) or was resting.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schema_version: Literal[7] = 7
+    schema_version: Literal[8] = 8
     kind: Literal["turn"] = "turn"
     at: datetime
     turn_id: str
@@ -195,6 +197,7 @@ class TurnRecord(BaseModel):
     route_cue: str | None = None
     route_ms: float | None = None
     model_tier: str = "cheap"
+    fallback_from: str | None = None
     # A turn that served delegated voice work (None: an ordinary turn).
     delegation_id: str | None = None
     execution_path: str | None = None

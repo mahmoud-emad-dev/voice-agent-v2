@@ -466,6 +466,9 @@ class Settings(BaseSettings):
     # A stronger (slower, dearer) model some delegated work may be repeated on; None: no
     # escalation. The same model with more `reasoning_effort` counts.
     strong_model: ModelSettings | None = None
+    # The approved second model, at another provider: it answers a turn the first model's
+    # provider failed (timeout, quota, outage). None: such a turn fails and says so.
+    fallback_model: ModelSettings | None = None
 
     @model_validator(mode="after")
     def _real_model_outside_development(self) -> Self:
@@ -475,6 +478,7 @@ class Settings(BaseSettings):
             ("model", self.model),
             ("summary_model", self.summary_model),
             ("strong_model", self.strong_model),
+            ("fallback_model", self.fallback_model),
         ):
             if model is None:
                 continue
@@ -494,10 +498,13 @@ class Settings(BaseSettings):
         if self.database.pool_size + self.database.max_overflow > 10:
             raise ValueError("database.pool_size + database.max_overflow exceeds 10 connections")
         slowest_turn_s = self.model.timeout_s * (self.tools.max_rounds + 2)
+        if self.fallback_model:  # the whole answer once more, on the backup
+            slowest_turn_s += self.fallback_model.timeout_s * (self.tools.max_rounds + 1)
         if self.sessions.lease_ttl_s <= slowest_turn_s:
             raise ValueError(
                 f"sessions.lease_ttl_s must exceed the slowest turn ({slowest_turn_s:g} s:"
-                " model.timeout_s x (tools.max_rounds + 2))"
+                " model.timeout_s x (tools.max_rounds + 2), and with a fallback_model its"
+                " timeout_s x (tools.max_rounds + 1))"
             )
         if self.sessions.keep_recent_messages > self.context.recent_max_messages:
             raise ValueError("sessions.keep_recent_messages exceeds context.recent_max_messages")

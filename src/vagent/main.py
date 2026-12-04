@@ -132,6 +132,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         strong_model = None
         if settings.strong_model and model is None:
             strong_model = build_model(settings.strong_model)
+        fallback_model = None
+        if settings.fallback_model and model is None:
+            fallback_model = build_model(settings.fallback_model)
         loaded.append("model")
         sites = app.state.sites = load_sites(extra=settings.sites.extra_file)
         if engine is None and any(site.commerce for site in sites.values()):
@@ -202,6 +205,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             record=_recorder(settings, exporter),
             summary_model=summary_model,
             strong_model=strong_model,
+            fallback_model=fallback_model,
             sessions=sessions,
             preferences=preferences,
             sites=sites,
@@ -248,7 +252,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             await text_model.aclose()
             if tts is not None:
                 await tts.aclose()
-            for extra in (summary_model, strong_model):
+            for extra in (summary_model, strong_model, fallback_model):
                 if extra:
                     await extra.aclose()
             if engine:

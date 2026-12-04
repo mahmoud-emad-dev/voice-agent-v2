@@ -396,6 +396,7 @@ def build_turn_service(
     *,
     summary_model: TextModelPort | None = None,
     strong_model: TextModelPort | None = None,
+    fallback_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
     preferences: PreferenceStore | None = None,
     record: Callable[[TurnRecord], None] | None = None,
@@ -411,6 +412,8 @@ def build_turn_service(
     app passes the PostgreSQL store when a database is configured);
     `preferences` to a new in-memory store (PostgreSQL likewise);
     `strong_model`: what delegated work may escalate to (settings strong_model describes it);
+    `fallback_model`: what answers when the turn model's provider fails (settings
+    fallback_model describes it);
     `record` (turn records) to appending to the configured turn ledger; site data to the
     fixtures; no `retrieval`: free-text search uses the catalog's word matching."""
     if sessions is None:
@@ -463,6 +466,14 @@ def build_turn_service(
                 build_profile(strong_model.info, settings.strong_model or settings.model),
             )
             if strong_model
+            else None
+        ),
+        fallback=(
+            (
+                fallback_model,
+                build_profile(fallback_model.info, settings.fallback_model or settings.model),
+            )
+            if fallback_model
             else None
         ),
         execution=ExecutionPolicy(
