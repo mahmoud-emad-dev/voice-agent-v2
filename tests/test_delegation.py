@@ -385,6 +385,55 @@ async def test_two_requests_in_one_turn_both_answer() -> None:
     await w.stop()
 
 
+@pytest.mark.parametrize("answered", [False, True])
+async def test_the_model_asking_again_by_itself_runs_nothing(answered: bool) -> None:
+    model = SlowModel([["عندنا ساعتين."], ["مرة ثانية."]])
+    w = Delegating(model)
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    await asyncio.wait_for(model.started.wait(), 5)
+    await w.browser.wait("turn_done")
+    if answered:
+        model.go.release()
+        await replies(conn)
+    # A turn of the model's own: no word from the visitor, the same work in other words.
+    conn.emit(AudioOut(bytes(4800)), ask("products", "عرض الساعات المتوفرة", "d2"), TurnDone())
+    await replies(conn, 2 if answered else 1)
+    model.go.release()
+    answers = {r.call_id: r for r in await replies(conn, 2)}
+    await w.stop()
+    assert (answers["d1"].when, answers["d1"].content["answer"]) == ("idle", "عندنا ساعتين.")
+    assert answers["d2"].when == "silent" and "answer" not in answers["d2"].content
+    assert len(w.all("delegation")) == 1 and w.one("voice_session").repeated_requests == 1
+    assert model.cancelled == 0
+
+
+async def test_a_visitor_who_asks_again_is_served_again() -> None:
+    w = Delegating(FakeTextModel(scripts=[["عندنا ساعتين."], ["باقي ساعتين."]]))
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    await replies(conn)
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات", "d2"), TurnDone())
+    again = (await replies(conn, 2))[1]
+    await w.stop()
+    assert (again.when, again.content["answer"]) == ("idle", "باقي ساعتين.")
+
+
+async def test_a_new_connection_that_asks_again_gets_the_answer_already_found() -> None:
+    w = Delegating(FakeTextModel(scripts=[["عندنا ساعتين."], ["مرة ثانية."]]))
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"))
+    await replies(conn)
+    conn.fail(ModelError("unavailable", "dropped"))
+    again = await w.port.connection()
+    await w.browser.wait("ready", 2)
+    again.emit(ask("products", "ساعات", "d2"))
+    (reply,) = await replies(again)
+    await w.stop()
+    assert (reply.when, reply.content["answer"]) == ("idle", "عندنا ساعتين.")
+    assert len(w.all("delegation")) == 1
+
+
 async def test_a_result_that_outlives_its_provider_connection_is_told_on_the_next() -> None:
     model = SlowModel([[[WATCH], "عندنا ساعة سامسونج."]])
     w = Delegating(model)

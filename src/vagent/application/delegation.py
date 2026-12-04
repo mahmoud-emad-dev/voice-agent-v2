@@ -10,6 +10,11 @@ visitor turn replaces the earlier ones, unless the front says both are still wan
 the visitor's own words when they call it off or plainly turn to another subject. A replaced
 job is cancelled; whatever it still returns is stale: not spoken, its page commands not sent.
 
+Repeats. A voice model sometimes asks for the same kind of work again by itself, often right
+after its own "one moment". The worker was given everything the visitor had said, so without
+a new word from them a second run has nothing new to find: it is not run, and the call is
+answered from the first one (Repeat).
+
 Cancelling. Stopping a job stops its model and tool calls. It undoes nothing: the only
 effects in this system follow a visitor's click on a card, outside any delegated job, so a
 click already made stands and a proposal already prepared waits for its click or expires.
@@ -31,6 +36,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from vagent.application.execution import CAPABILITY_ROLES, Decision
 from vagent.application.grounding import amount_in_words, unsupported_numbers
 from vagent.application.ports import ModelError, StateUnavailable, ToolDeclaration, UnknownSession
+from vagent.application.retrieval.text import normalize
 from vagent.application.routing import adds_on, by_rules, called_off
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit
 from vagent.application.tools.spec import flat_schema
@@ -120,6 +126,8 @@ class Job:
     finished_at: float | None = None
     filler_at: float | None = None
     recorded: bool = False
+    result: DelegatedResult | None = None
+    followed: bool = False  # the visitor has said something since the turn that asked for it
 
     @property
     def current(self) -> bool:
@@ -128,6 +136,13 @@ class Job:
     @property
     def running(self) -> bool:
         return self.finished_at is None
+
+
+@dataclass(frozen=True)
+class Repeat:
+    """The front asked again for work the visitor has added nothing to: `of` answers it."""
+
+    of: Job
 
 
 class Delegations:
@@ -146,6 +161,7 @@ class Delegations:
         self._generation = 0
         self._failed: set[Capability] = set()  # kinds of work whose last job failed
         self.jobs: list[Job] = []
+        self._latest: dict[Capability, Job] = {}  # the last job of each kind, finished or not
 
     def begin(
         self,
@@ -155,7 +171,7 @@ class Delegations:
         words: str,
         shop_cart: str | None,
         on_ui: Callable[[list[UICommand]], None],
-    ) -> Job | DelegatedResult:
+    ) -> Job | Repeat | DelegatedResult:
         """Start the work the front asked for; a result at once when it cannot start."""
         request_id = uuid.uuid4().hex[:16]
         try:
@@ -169,6 +185,8 @@ class Delegations:
         kind = next((c for c in get_args(Capability) if c == args.capability), None)
         if kind is None or kind not in self._start.surface.delegated:
             return _refusal(request_id, "unavailable_capability")
+        if (earlier := self._repeated(kind, args.request, turn_id)) is not None:
+            return Repeat(earlier)
         if not args.keep_earlier:
             self._replace(turn_id)
         if sum(job.running and job.current for job in self.jobs) >= MAX_RUNNING:
@@ -188,6 +206,7 @@ class Delegations:
         )
         job = Job(request, time.monotonic())
         self.jobs = [j for j in self.jobs if j.running] + [job]
+        self._latest[kind] = job
 
         def show(commands: list[UICommand]) -> None:
             if job.current:
@@ -211,10 +230,14 @@ class Delegations:
         elif job.current:
             unanswered = result.status in ("failed", "timeout")
             (self._failed.add if unanswered else self._failed.discard)(job.request.capability)
+        job.result = result
         return result
 
     def heard(self, words: str, turn_id: str) -> None:
         """What the visitor said in a later turn, so far: it may end the wait by itself."""
+        if words.strip():
+            for job in self._latest.values():
+                job.followed = job.followed or job.request.trace_id != turn_id
         waiting = [j for j in self.jobs if j.current and j.request.trace_id != turn_id]
         if not waiting:
             return
@@ -233,6 +256,18 @@ class Delegations:
                 and decided[0] != topic
             ):
                 self.drop(job, "changed_subject")
+
+    def _repeated(self, kind: Capability, task: str, turn_id: str) -> Job | None:
+        """The job this request only repeats. Within one visitor turn the front may split what
+        they said into several requests: there, only the same wording is a repeat."""
+        earlier = self._latest.get(kind)
+        if earlier is None or earlier.dropped == "provider":
+            return None  # a call the provider itself withdrew was never answered
+        if earlier.request.trace_id == turn_id:
+            same = normalize(earlier.request.task) == normalize(task)
+        else:
+            same = not earlier.followed
+        return earlier if same else None
 
     def _replace(self, turn_id: str) -> None:
         for job in self.jobs:

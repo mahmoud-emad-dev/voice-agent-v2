@@ -49,7 +49,7 @@ from typing import Any, Literal
 
 import structlog
 
-from vagent.application.delegation import TOOL_NAME, Delegations, Job, declaration
+from vagent.application.delegation import TOOL_NAME, Delegations, Job, Repeat, declaration
 from vagent.application.grounding import unsupported_numbers
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.interruption import (
@@ -288,6 +288,8 @@ class VoiceSession:
         self._delegations: Delegations | None = None
         self._jobs: set[asyncio.Task[None]] = set()  # delegated calls and card news under way
         self._delegated_calls: dict[str, Job] = {}  # by the provider's call id
+        # The provider connection each delegated answer was given to, by request id.
+        self._answered_on: dict[str, RealtimeConnection | None] = {}
         self._connected = asyncio.Event()
         # Everything delegated work gave the model to speak from, to check what it says.
         self._given: list[Any] = []
@@ -344,6 +346,7 @@ class VoiceSession:
             "delegations": 0,
             "fillers": 0,
             "stale_results": 0,
+            "repeated_requests": 0,
             "provider_connections": 0,
             "resumed": 0,
             "rebuilt": 0,
@@ -863,6 +866,9 @@ class VoiceSession:
             shop_cart=self.shop_cart,
             on_ui=lambda commands: self._send_ui(turn, commands),
         )
+        if isinstance(job, Repeat):
+            await self._answer_repeat(conn, call, job.of)
+            return
         if isinstance(job, DelegatedResult):
             await self._reply(conn, call, job, "idle")
             self._spawn(self._client.message("tool", name=TOOL_NAME, status=job.status))
@@ -884,6 +890,7 @@ class VoiceSession:
             if not delivered:
                 delivered = await self._deliver_later(job, result)
         if delivered:
+            self._answered_on[job.request.request_id] = self._conn
             self._given.append([fact.data for fact in result.facts])
             self._given.append(result.recommendation)
         else:
@@ -907,6 +914,24 @@ class VoiceSession:
                     ms=round(((job.finished_at or time.monotonic()) - job.asked_at) * 1000),
                 )
             )
+
+    async def _answer_repeat(self, conn: RealtimeConnection, call: ToolCall, job: Job) -> None:
+        """Close a repeated request without running it. Silently: the visitor hears the first
+        one's answer once. Only a new provider connection, which never saw that answer, gets
+        it again."""
+        self.stats["repeated_requests"] += 1
+        result, status = job.result, "ok"
+        given = self._answered_on.get(job.request.request_id)
+        if result is not None and job.current and given is not None and given is not conn:
+            if await self._reply(conn, call, result, "idle"):
+                self._answered_on[job.request.request_id] = conn
+        else:
+            status = "already_answered" if result is not None else "already_running"
+            with contextlib.suppress(ModelError):
+                await conn.send_tool_replies(
+                    [ToolReply(call.id, call.name, {"status": status}, when="silent")]
+                )
+        self._spawn(self._client.message("tool", name=TOOL_NAME, status=status))
 
     async def _filler(
         self, conn: RealtimeConnection, turn: _Turn, call: ToolCall, job: Job, words: str

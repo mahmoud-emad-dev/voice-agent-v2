@@ -431,6 +431,7 @@ class VoiceSessionRecord(BaseModel):
         "delegations",
         "fillers",
         "stale_results",
+        "repeated_requests",
         "provider_connections",
         "resumed",
         "rebuilt",
@@ -473,6 +474,7 @@ class VoiceSessionRecord(BaseModel):
     delegations: int = 0
     fillers: int = 0  # acknowledgements the application timed
     stale_results: int = 0  # delegated results the visitor had moved on from
+    repeated_requests: int = 0  # asked again with nothing new from the visitor: not run
     provider_connections: int
     resumed: int
     rebuilt: int
