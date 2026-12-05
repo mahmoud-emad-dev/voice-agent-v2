@@ -145,10 +145,10 @@ class Retriever:
         self._exact_ids = exact_ids
         self._extract_filters = extract_filters
         if profile.dense.enabled:
-            if dense is None:
+            if dense is None and not profile.lexical.enabled:
                 raise ValueError(f"{profile.label} needs a dense index")
             expected = f"{profile.dense.model}@{profile.dense.dims}"
-            if dense.index.model_key != expected:
+            if dense is not None and dense.index.model_key != expected:
                 raise ValueError(f"{profile.label} wants {expected}, got {dense.index.model_key}")
         self._dense = dense if profile.dense.enabled else None
         lexical = profile.lexical
@@ -222,6 +222,9 @@ class Retriever:
         clock.lap("lexical")
 
         dense: list[Scored] = []
+        if p.dense.enabled and self._dense is None:
+            # The index could not be built at startup: the lexical leg answers alone.
+            trace.dense_status, trace.degraded = "failed", "dense_unavailable"
         if self._dense:
             trace.dense_model = self._dense.index.model_key
             vector = await self._query_vector(query.semantic, trace)

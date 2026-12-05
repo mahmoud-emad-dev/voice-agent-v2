@@ -7,8 +7,15 @@ from typing import ClassVar
 
 import pytest
 
-from vagent.application.ports import EmbeddingInfo, Embeddings, EmbedTask
+from vagent.application.ports import (
+    EmbeddingInfo,
+    Embeddings,
+    EmbedTask,
+    ModelError,
+    ModelErrorKind,
+)
 from vagent.bootstrap import (
+    Retrieval,
     build_retrieval,
     load_catalogs,
     load_policies,
@@ -79,6 +86,33 @@ def test_the_index_build_has_its_own_timeout_and_a_second_start_embeds_nothing(
     Recorder.made.clear()
     asyncio.run(build_retrieval(settings, catalogs, policies))
     assert sum(r.calls for r in Recorder.made) == 0  # cache first: the restart sends nothing
+
+
+@pytest.mark.parametrize(("kind", "starts"), [("unavailable", True), ("rejected", False)])
+def test_an_embedding_outage_at_startup_leaves_lexical_search(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: ModelErrorKind, starts: bool
+) -> None:
+    class Down(Recorder):
+        async def embed(self, texts: Sequence[str], task: EmbedTask) -> Embeddings:
+            raise ModelError(kind, "down")
+
+    monkeypatch.setattr("vagent.bootstrap.make_embedder", Down)
+    settings = RetrievalSettings(
+        products_profile="products-hybrid",
+        embedding_api_key="k",
+        vector_dir=tmp_path,
+        embedding_build_retry_budget_s=0,
+    )
+
+    def build() -> Retrieval:
+        return asyncio.run(build_retrieval(settings, load_catalogs(SITES), load_policies(SITES)))
+
+    if not starts:  # a refused key is a configuration error, not an outage
+        with pytest.raises(ModelError):
+            build()
+        return
+    found = asyncio.run(build().sites["demo-electronics"].products.retrieve("Sony WH-1000XM5"))
+    assert found.hits and found.trace.degraded == "dense_unavailable"
 
 
 def test_a_commerce_site_reads_the_policy_book_in_its_data_folder() -> None:

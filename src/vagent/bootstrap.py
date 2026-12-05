@@ -30,6 +30,7 @@ from vagent.application.page_context import PagePolicy
 from vagent.application.ports import (
     CommercePort,
     EmbeddingPort,
+    ModelError,
     PreferenceStore,
     SessionStore,
     TextModelPort,
@@ -319,8 +320,10 @@ async def build_retrieval(
     policies: Mapping[str, PolicyBook],
 ) -> Retrieval:
     """Build each site's retrievers. A dense leg loads its unit vectors from the cache or
-    embeds them now, so the first visitor never waits on indexing; a failure here stops
-    the startup (a configured dense leg that cannot be built is a configuration error)."""
+    embeds them now, so the first visitor never waits on indexing. A provider that is down
+    or over its quota does not stop the startup: a profile with a lexical leg serves on that
+    leg alone (its results say so) until the next start, which resumes the saved build. Any
+    other failure (a refused key, an unknown model) does: that is a configuration error."""
     profiles = load_retrieval_profiles()
     embedders: dict[str, EmbeddingPort] = {}
 
@@ -359,6 +362,13 @@ async def build_retrieval(
         started = time.perf_counter()
         try:
             index, build = await build_index(docs, builder, settings.vector_dir, pacing)
+        except ModelError as error:
+            outage = error.kind in ("rate_limited", "timeout", "unavailable")
+            if not (outage and p.lexical.enabled):
+                raise
+            logger.error("dense index not built: lexical search only until the next start",
+                         profile=p.label, model=space, error_kind=error.kind)  # fmt: skip
+            return None
         finally:
             await builder.aclose()
         logger.info("dense index ready", profile=p.label, model=space, cached=build.cached,
