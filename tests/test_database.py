@@ -118,6 +118,20 @@ def test_readiness_asks_the_database_on_every_probe(postgres: Postgres) -> None:
     owner.dispose()
 
 
+def test_the_previous_release_serves_on_a_newer_schema(postgres: Postgres) -> None:
+    """An application rollback after a migration: the schema stays, the older code starts."""
+    owner = create_engine(postgres.owner_url)
+    with owner.begin() as connection:
+        connection.execute(text("UPDATE alembic_version SET version_num = '9999'"))
+    try:
+        with TestClient(create_app(settings_for(postgres))) as client:
+            assert client.get("/health/ready").status_code == 200
+    finally:
+        with owner.begin() as connection:
+            connection.execute(text(f"UPDATE alembic_version SET version_num = '{SCHEMA_HEAD}'"))
+        owner.dispose()
+
+
 def test_an_unreachable_database_is_reported_without_its_address() -> None:
     settings = DatabaseSettings(
         url=SecretStr("postgresql+psycopg://vagent:pw@/vagent?host=/nonexistent-socket-dir"),

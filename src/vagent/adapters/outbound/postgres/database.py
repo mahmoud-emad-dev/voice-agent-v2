@@ -2,7 +2,8 @@
 
 One engine per process, made at startup and disposed at shutdown; never one per request.
 The service never migrates: the operator runs `alembic upgrade head` before switching a
-release. Startup refuses a database that is unreachable or not at SCHEMA_HEAD, and
+release. Startup refuses a database that is unreachable or older than SCHEMA_HEAD (a newer
+one is fine: migrations only add, so the previous release can be put back), and
 readiness asks again on every probe, so a database that goes away turns the service
 not-ready instead of failing turns one by one.
 """
@@ -42,7 +43,8 @@ def create_engine(settings: DatabaseSettings) -> AsyncEngine:
 
 
 async def check_schema(engine: AsyncEngine, timeout_s: float = 3.0) -> None:
-    """Raise DatabaseNotReady unless the database answers within `timeout_s` at SCHEMA_HEAD."""
+    """Raise DatabaseNotReady unless the database answers within `timeout_s` at SCHEMA_HEAD
+    or a later migration (revisions are zero-padded numbers, so they compare as text)."""
     try:
         async with asyncio.timeout(timeout_s), engine.connect() as connection:
             version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
@@ -58,5 +60,5 @@ async def check_schema(engine: AsyncEngine, timeout_s: float = 3.0) -> None:
         # The driver's message can carry the host and role, never a password; the class is
         # enough to tell "unreachable" from "not migrated" in the log.
         raise DatabaseNotReady(f"database unavailable ({type(error).__name__})") from error
-    if version != SCHEMA_HEAD:
+    if version is None or version < SCHEMA_HEAD:
         raise DatabaseNotReady(f"schema at {version}, this release needs {SCHEMA_HEAD}")
