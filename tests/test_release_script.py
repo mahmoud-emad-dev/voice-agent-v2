@@ -1,4 +1,4 @@
-"""deploy/release.sh with systemctl and curl replaced by stubs: switch, fail fast, roll back."""
+"""deploy/release.sh, its system commands replaced by stubs: switch, refuse, fail fast, return."""
 
 import os
 import subprocess
@@ -34,7 +34,8 @@ def release(tmp: Path, name: str) -> Path:
 
 
 def run(tmp: Path, target: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """The stub service is ready unless the live release is named "bad" or the drill is on."""
+    """The stub service is ready unless the live release is named "bad" or the drill is on;
+    the stub preflight refuses a release named "refused"."""
     bin_dir, units, etc = tmp / "bin", tmp / "units", tmp / "etc"
     for d in (bin_dir, units, etc):
         d.mkdir(exist_ok=True)
@@ -50,6 +51,7 @@ fi
 """,
     )
     stub(bin_dir, "curl", f"{broken} && exit 7 || exit 0\n")
+    stub(bin_dir, "systemd-run", '[[ "$*" != */refused/* ]]\n')
     stub(bin_dir, "chown", f'echo "$*" >> {tmp}/chown.log\n')
     env = os.environ | {
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -88,3 +90,13 @@ def test_a_failing_start_rolls_back_at_once(tmp_path: Path, drill: bool) -> None
     # The drill's settings override is gone, so the next start is a normal one.
     assert not (tmp_path / "etc" / "drill.env").exists()
     assert not (tmp_path / "units" / "vagent.service.d" / "drill.conf").exists()
+
+
+def test_a_release_its_preflight_refuses_never_touches_the_running_one(tmp_path: Path) -> None:
+    good = release(tmp_path, "good")
+    assert run(tmp_path, good).returncode == 0
+    before = (tmp_path / "systemctl.log").read_text()
+    result = run(tmp_path, release(tmp_path, "refused"))
+    assert result.returncode == 1 and "nothing was changed" in result.stdout
+    assert (tmp_path / "current").resolve() == good
+    assert (tmp_path / "systemctl.log").read_text() == before  # no restart, no reload
