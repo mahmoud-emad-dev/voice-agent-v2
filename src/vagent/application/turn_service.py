@@ -14,6 +14,7 @@ the model tier already chosen, and nothing stored, as the voice session stores w
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
@@ -52,6 +53,7 @@ from vagent.application.ports import (
     ModelResponse,
     PreferenceStore,
     SessionStore,
+    StateUnavailable,
     TextModelPort,
     ToolDeclaration,
     UnknownSession,
@@ -217,6 +219,9 @@ _PROVIDER_TROUBLE = frozenset({"timeout", "rate_limited", "unavailable"})
 # After such a failure the model is left alone this long and its backup answers at once, so
 # an outage costs one visitor the wait, not every visitor.
 MODEL_REST_S = 30.0
+# When a finished turn could not free its session (the database was busy or restarting), it
+# tries again after each of these waits.
+RELEASE_RETRIES_S = (0.5, 1.0, 2.0, 4.0, 8.0)
 
 
 @dataclass(frozen=True)
@@ -297,7 +302,8 @@ class TurnService:
         self._memory = memory
         # Which role answers a turn on a site with roles; None: always the single agent.
         self._router = router
-        # Records waiting for usage that arrives after the reply (see _record_late).
+        # Work that outlives its turn: records waiting for late usage (_record_late), leases
+        # still to be released (_release_later).
         self._pending: set[asyncio.Future[None]] = set()
         # Sessions with an open voice connection in this process (one worker per deployment):
         # a typed turn there would interleave with spoken ones, so it waits (SessionBusy).
@@ -307,7 +313,7 @@ class TurnService:
         self.voice_active: dict[str, str] = {}
 
     async def aclose(self) -> None:
-        """Let records still waiting for late usage finish (each wait is bounded)."""
+        """Let late records and lease releases finish (each wait is bounded)."""
         if self._pending:
             await asyncio.gather(*self._pending, return_exceptions=True)
 
@@ -634,12 +640,26 @@ class TurnService:
         return lease
 
     async def _release(self, key: SessionKey, lease: str) -> None:
-        # Shielded: a turn cancelled by a departed client still frees its session. If the
-        # release fails, the lease runs out by itself after the store's lease time.
+        # Shielded: a turn cancelled by a departed client still frees its session.
         try:
             await asyncio.shield(self._sessions.release_turn(key, lease))
+        except StateUnavailable:
+            # The visitor's answer does not wait for this; their next message would, for the
+            # whole lease time. Retrying is safe: only this turn's own lease is released.
+            task = asyncio.ensure_future(self._release_later(key, lease))
+            self._pending.add(task)
+            task.add_done_callback(self._pending.discard)
         except Exception:
-            logger.warning("turn lease not released", session_id=key.session_id)
+            logger.exception("turn lease not released", session_id=key.session_id)
+
+    async def _release_later(self, key: SessionKey, lease: str) -> None:
+        for wait_s in RELEASE_RETRIES_S:
+            await asyncio.sleep(wait_s)
+            with contextlib.suppress(StateUnavailable):
+                await self._sessions.release_turn(key, lease)
+                return
+        # The lease runs out by itself after the store's lease time.
+        logger.warning("turn lease not released", session_id=key.session_id)
 
     async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
         """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
