@@ -133,6 +133,27 @@ def test_the_client_ip_header_from_a_trusted_proxy_picks_the_bucket() -> None:
     assert (a.status_code, b.status_code, again.status_code) == (200, 200, 429)
 
 
+def test_an_ipv6_client_counts_by_its_64_not_by_each_address() -> None:
+    settings = Settings(
+        _env_file=None,
+        http={"trusted_proxies": ["10.0.0.0/8"], "client_ip_header": "CF-Connecting-IP"},
+        limits={"turns_per_minute_per_ip": 1},
+    )
+    app = create_app(settings, FakeTextModel())
+    with TestClient(app, client=("10.1.2.3", 50000)) as client:
+        visitor = Visitor(client, "demo-electronics")
+
+        def turn(address: str) -> int:
+            headers = {"CF-Connecting-IP": address}
+            return int(visitor.post("/api/v1/turns", json=TURN, headers=headers).status_code)
+
+        first = turn("2001:db8:1:2::1")
+        same_64 = turn("2001:db8:1:2:dead:beef:0:7")  # any address the host picks in its /64
+        other_64 = turn("2001:db8:1:3::1")
+        mapped = (turn("::ffff:1.2.3.4"), turn("1.2.3.4"))  # one IPv4 client, two spellings
+    assert (first, same_64, other_64, mapped) == (200, 429, 200, (200, 429))
+
+
 def test_a_body_over_the_limit_is_refused_before_parsing() -> None:
     with app_client(limits={"max_body_bytes": 1024}) as client:
         response = client.post(

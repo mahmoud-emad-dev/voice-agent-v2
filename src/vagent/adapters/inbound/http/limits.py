@@ -36,19 +36,28 @@ _PRUNE_AT = 10_000
 
 
 def client_ip(request: Request, trusted: Sequence[IPNetwork], header: str) -> str:
+    """The client a request's limits count against: an IPv4 address, or an IPv6 /64."""
     peer = request.client.host if request.client else ""
     try:
         peer_ip = ipaddress.ip_address(peer)
     except ValueError:
         return peer
     if not any(peer_ip in network for network in trusted):
-        return peer
+        return _subject(peer_ip)
     # A proxy that appends (X-Forwarded-For) puts the address it saw last.
     claimed = request.headers.get(header, "").rsplit(",", 1)[-1].strip()
     try:
-        return str(ipaddress.ip_address(claimed))
+        return _subject(ipaddress.ip_address(claimed))
     except ValueError:
-        return peer
+        return _subject(peer_ip)
+
+
+def _subject(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    if isinstance(address, ipaddress.IPv4Address):
+        return str(address)
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    return str(ipaddress.IPv6Network((address, 64), strict=False))
 
 
 @dataclass
