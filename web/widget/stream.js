@@ -167,10 +167,11 @@ export class AgentApi {
     const cart = await this.shopCart();
     if (cart) body.shop_cart = cart;
     const response = await this.post("/api/v1/turns/stream", body, { signal });
-    if (response.status === 429) {
-      // A rate limit (wait and retry) or the demo's daily cap (no retry today).
+    if (response.status === 429 || response.status === 503) {
+      // A rate limit or a busy moment (wait and retry), or the demo's daily cap (no retry today).
       const detail = (await response.json().catch(() => ({}))).detail || {};
-      onEvent({ type: "error", code: detail.code || "rate_limited", retryable: detail.code !== "demo_resting" });
+      const code = detail.code || (response.status === 429 ? "rate_limited" : "http_error");
+      onEvent({ type: "error", code, retryable: code !== "demo_resting" });
       return;
     }
     if (!response.ok || !response.body) {

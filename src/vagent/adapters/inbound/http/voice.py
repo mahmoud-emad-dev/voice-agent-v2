@@ -117,13 +117,19 @@ def no_slot_for(state: Any, scope: Scope, ip: str) -> bool:
     Held slots: each LiveKit room (waiting or live) once, and each socket session. The
     visitor's own do not count: its new connection replaces them (one per visitor). One
     address may hold only `max_connections_per_ip` of them, as a visitor costs nothing to
-    make (a bootstrap) and one address could otherwise take every slot in seconds."""
+    make (a bootstrap) and one address could otherwise take every slot in seconds; one site
+    of a shared deployment only `max_connections_per_site`."""
     held: list[Any] = list(state.livekit_rooms.values())
     held += [live for live in state.voice_sessions.values() if not live.in_room]
     others = [one for one in held if not same_visitor(one.scope, scope)]
     voice: VoiceSettings = state.settings.voice
+    on_site = sum(
+        (one.scope.tenant_id, one.scope.site_id) == (scope.tenant_id, scope.site_id)
+        for one in others
+    )
     return (
         len(others) >= voice.max_connections
+        or on_site >= (voice.max_connections_per_site or voice.max_connections)
         or sum(one.ip == ip for one in others) >= voice.max_connections_per_ip
     )
 

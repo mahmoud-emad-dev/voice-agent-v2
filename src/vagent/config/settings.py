@@ -59,6 +59,13 @@ class LimitSettings(_Group):
     # Turns of all visitors per UTC day; past it the widget says the demo is resting.
     # 0: no daily cap.
     daily_turn_cap: int = Field(default=500, ge=0)
+    # The same for each site, so one site of a shared deployment cannot spend the day of all
+    # the others. 0: only the total above.
+    daily_turn_cap_per_site: int = Field(default=0, ge=0)
+    # Typed turns running at once in this process; one more is told "busy" at once (503).
+    # Measured: about 22 at once were served with room to spare; at about 67 the database
+    # pool (4 + 2) was full and turns waited for a connection until they failed.
+    max_concurrent_turns: int = Field(default=32, ge=1)
     # Largest request body; a turn with a full page state is a few kilobytes.
     max_body_bytes: int = Field(default=65536, gt=0)
     # Widget bootstraps per client IP (each page load asks for its visitor token once).
@@ -335,10 +342,15 @@ class VoiceSettings(_Group):
     # Open voice connections this process serves at once (each holds a provider socket and
     # streams audio both ways); one more is refused with voice_busy. A LiveKit room counts
     # once, from its creation; a visitor has at most one (a new one replaces its earlier).
-    max_connections: int = Field(default=4, ge=1, le=50)
-    # Of those, how many one client address may hold. Visitors behind one shared address
-    # (an office, a carrier's NAT) share it too: a third one there waits for a slot.
-    max_connections_per_ip: int = Field(default=2, ge=1, le=50)
+    # One process has about 1.5 cores of work in it and a native session over LiveKit takes
+    # about 0.7, so two; a lighter setup may allow more, once measured.
+    max_connections: int = Field(default=2, ge=1, le=50)
+    # Of those, how many one site may hold (a shared deployment). None: all of them.
+    max_connections_per_site: int | None = Field(default=None, ge=1, le=50)
+    # And how many one client address may hold, below the total so that one address cannot
+    # take every slot. Visitors behind one shared address (an office, a carrier's NAT) share
+    # it: the next one there waits for a slot.
+    max_connections_per_ip: int = Field(default=1, ge=1, le=50)
     # Seconds of voice a visitor, and a whole site, may use per UTC day (both lanes; counted
     # when a connection ends, checked before a ticket or room is issued with the time of the
     # sessions still running added, so each running session can overrun by at most its own

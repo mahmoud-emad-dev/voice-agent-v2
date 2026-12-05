@@ -21,7 +21,7 @@ from fastapi import APIRouter, HTTPException, Path, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.adapters.inbound.http.limits import limit_turn
+from vagent.adapters.inbound.http.limits import TurnSlots, limit_turn
 from vagent.adapters.inbound.http.visitor import VisitorScope, unauthorized
 from vagent.application.ports import (
     ModelError,
@@ -104,14 +104,16 @@ _MODEL_ERRORS = {
         409: {"description": "a turn for this session is still running"},
         429: {"description": "a rate limit or the daily turn cap; see Retry-After"},
         502: {},
-        503: {},
+        503: {"description": "too many turns at once (busy), or the database is away"},
         504: {},
     },
 )
 async def create_turn(body: TurnBody, scope: VisitorScope, request: Request) -> TurnResult:
-    limit_turn(request, scope.site_id)
+    slots: TurnSlots = request.app.state.turn_slots
+    slots.take()
     service: TurnService = request.app.state.turn_service
     try:
+        limit_turn(request, scope.site_id)
         return await service.handle(body.request(scope))
     except UnknownVisitor as error:
         # The visitor was deleted since the token was made: the widget asks for a new one.
@@ -126,6 +128,8 @@ async def create_turn(body: TurnBody, scope: VisitorScope, request: Request) -> 
     except ModelError as error:
         code, name = _MODEL_ERRORS.get(error.kind, (status.HTTP_502_BAD_GATEWAY, "model_error"))
         raise HTTPException(code, {"code": name, "kind": error.kind}) from error
+    finally:
+        slots.free()
 
 
 @router.post(
@@ -251,11 +255,19 @@ _RETRYABLE = {
     responses={
         401: {"description": "missing, invalid or expired visitor token"},
         429: {"description": "a rate limit or the daily turn cap; see Retry-After"},
+        503: {"description": "too many turns at once (busy); see Retry-After"},
     },
 )
 async def stream_turn(body: TurnBody, scope: VisitorScope, request: Request) -> StreamingResponse:
-    # Token and limits answer before the stream starts, so the client sees a plain 401/429.
-    limit_turn(request, scope.site_id)
+    # Token and limits answer before the stream starts, so the client sees a plain 401, 429
+    # or 503.
+    slots: TurnSlots = request.app.state.turn_slots
+    slots.take()
+    try:
+        limit_turn(request, scope.site_id)
+    except HTTPException:
+        slots.free()
+        raise
     turn = body.request(scope)
     service: TurnService = request.app.state.turn_service
     queue: asyncio.Queue[TurnEvent | None] = asyncio.Queue()
@@ -272,6 +284,7 @@ async def stream_turn(body: TurnBody, scope: VisitorScope, request: Request) -> 
             queue.put_nowait(None)
 
     task = asyncio.create_task(run())
+    task.add_done_callback(lambda _: slots.free())  # however it ends, started or not
 
     async def events() -> AsyncIterator[str]:
         try:

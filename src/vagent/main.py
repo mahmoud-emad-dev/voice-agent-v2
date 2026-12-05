@@ -20,7 +20,7 @@ from starlette.responses import Response
 from starlette.types import Scope as AsgiScope
 
 from vagent import __version__
-from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
+from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits, TurnSlots
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.adapters.inbound.http.voice import VoiceTickets
@@ -270,6 +270,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.webhook_secrets = {}
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
+    app.state.turn_slots = TurnSlots(settings.limits.max_concurrent_turns)
     app.state.voice_port = None
     app.state.voice_usage = InMemoryVoiceUsage()
     # The cascade lane's speech providers; None: that lane cannot start here.

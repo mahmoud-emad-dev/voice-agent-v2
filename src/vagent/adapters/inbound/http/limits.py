@@ -1,8 +1,10 @@
 """Edge limits for a public deployment: who is asking, how often, and how much in a day.
 
 Every turn may cost a model call on a shared quota, so turns are admitted per client IP
-and per site (token buckets), and all turns together up to a daily cap (UTC day). All of
-it is in process memory, like sessions (one worker; D-030): a restart refills the buckets.
+and per site (token buckets), and all turns together, and each site's, up to a daily cap
+(UTC day). Turns running at once are bounded too (TurnSlots): past that the caller hears
+"busy" at once instead of queueing for a database connection until it times out. All of it
+is in process memory, like sessions (one worker; D-030): a restart refills the buckets.
 
 The client IP is the direct peer, unless that peer is a configured trusted proxy (the
 tunnel or edge in front); only then is the proxy's client-IP header believed. A header
@@ -12,6 +14,7 @@ from anyone else is ignored, so a visitor cannot pick their own rate-limit bucke
 import ipaddress
 import math
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
@@ -26,6 +29,7 @@ logger = structlog.stdlib.get_logger("vagent.http")
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 DAY_S = 86400
+BUSY_RETRY_S = 3  # a turn lasts a few seconds
 # Past this many tracked keys, buckets that have refilled completely are forgotten (they
 # hold no state a new bucket would not), so memory stays bounded under many addresses.
 _PRUNE_AT = 10_000
@@ -60,7 +64,7 @@ class _Bucket:
 class LimitExceeded(Exception):
     def __init__(self, scope: str, retry_after_s: int) -> None:
         super().__init__(scope)
-        self.scope = scope  # "ip", "site" or "daily_cap"
+        self.scope = scope  # "ip", "site", "daily_cap" or "site_daily_cap"
         self.retry_after_s = retry_after_s
 
 
@@ -72,7 +76,7 @@ class TurnLimits:
         self._clock = clock
         self._buckets: dict[tuple[str, str], _Bucket] = {}
         self._day = -1
-        self._day_turns = 0
+        self._day_turns: Counter[str] = Counter()  # by site
 
     def admit_bootstrap(self, ip: str) -> None:
         """A bucket of its own: page loads must not use up the visitor's turns."""
@@ -88,10 +92,17 @@ class TurnLimits:
         now = self._clock()
         day = int(now // DAY_S)
         if day != self._day:
-            self._day, self._day_turns = day, 0
-        cap = self._settings.daily_turn_cap
-        if cap and self._day_turns >= cap:
-            raise LimitExceeded("daily_cap", math.ceil((day + 1) * DAY_S - now))
+            self._day, self._day_turns = day, Counter()
+        for scope, cap, used in (
+            ("daily_cap", self._settings.daily_turn_cap, self._day_turns.total()),
+            (
+                "site_daily_cap",
+                self._settings.daily_turn_cap_per_site,
+                self._day_turns[site_id],
+            ),
+        ):
+            if cap and used >= cap:
+                raise LimitExceeded(scope, math.ceil((day + 1) * DAY_S - now))
         checks = (
             (("ip", ip), self._settings.turns_per_minute_per_ip),
             (("site", site_id), self._settings.turns_per_minute_per_site),
@@ -105,11 +116,33 @@ class TurnLimits:
             buckets.append(bucket)
         for bucket in buckets:
             bucket.tokens -= 1
-        self._day_turns += 1
+        self._day_turns[site_id] += 1
         if len(self._buckets) > _PRUNE_AT:
             full = [key for key, b in self._buckets.items() if b.refill(now) >= b.per_minute]
             for key in full:
                 del self._buckets[key]
+
+
+class TurnSlots:
+    """The turns running now, at most `limit`."""
+
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self.running = 0
+
+    def take(self) -> None:
+        """A slot for one turn (give it back with `free`), or raise the 503 to send."""
+        if self.running >= self._limit:
+            logger.warning("turn refused: busy", running=self.running)
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                {"code": "busy", "retry_after_s": BUSY_RETRY_S},
+                headers={"Retry-After": str(BUSY_RETRY_S)},
+            )
+        self.running += 1
+
+    def free(self) -> None:
+        self.running -= 1
 
 
 def limit_bootstrap(request: Request) -> None:
@@ -137,7 +170,7 @@ def limit_turn(request: Request, site_id: str) -> None:
         # No address in the log: the scope and site say which limit, and that is enough.
         logger.warning("turn limited", scope=limit.scope, site_id=site_id,
                        retry_after_s=limit.retry_after_s)  # fmt: skip
-        code = "demo_resting" if limit.scope == "daily_cap" else "rate_limited"
+        code = "demo_resting" if limit.scope.endswith("daily_cap") else "rate_limited"
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
             {"code": code, "scope": limit.scope, "retry_after_s": limit.retry_after_s},
