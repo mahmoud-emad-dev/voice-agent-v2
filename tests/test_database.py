@@ -113,7 +113,11 @@ def test_readiness_asks_the_database_on_every_probe(postgres: Postgres) -> None:
                     text(f"UPDATE alembic_version SET version_num = '{SCHEMA_HEAD}'")
                 )
         assert response.status_code == 503
-        assert response.json() == {"status": "not_ready", "missing": ["database"]}
+        assert response.json() == {
+            "status": "not_ready",
+            "missing": ["database"],
+            "degraded": [],
+        }
         assert client.get("/health/ready").status_code == 200
     owner.dispose()
 

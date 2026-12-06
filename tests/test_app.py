@@ -1,4 +1,5 @@
 import asyncio
+import time
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ def test_readiness_follows_the_lifespan() -> None:
     with client:
         response = client.get("/health/ready")
         assert response.status_code == 200
-        assert response.json() == {"status": "ready", "missing": []}
+        assert response.json() == {"status": "ready", "missing": [], "degraded": []}
 
     assert client.get("/health/ready").json()["status"] == "not_ready"
 
@@ -62,7 +63,11 @@ def test_readiness_names_the_part_startup_still_waits_for(
 
     during, after = asyncio.run(run())
     assert during.status_code == 503
-    assert during.json() == {"status": "not_ready", "missing": ["retrieval", "turns"]}
+    assert during.json() == {
+        "status": "not_ready",
+        "missing": ["retrieval", "turns"],
+        "degraded": [],
+    }
     assert after.status_code == 200
 
 
@@ -143,6 +148,20 @@ def test_the_host_page_is_served_at_the_root_behind_the_api(tmp_path: Path) -> N
     assert page.status_code == 200 and "store" in page.text
     # The mount at / must not shadow the service's own routes.
     assert health.json()["status"] == "ready"
+
+
+def test_a_provider_that_is_down_is_named_but_the_service_stays_ready() -> None:
+    livekit = {
+        "url": "ws://127.0.0.1:9", "browser_url": "wss://media.example",
+        "api_key": "key", "api_secret": "a-secret-of-at-least-32-characters",
+    }  # fmt: skip
+    settings = Settings(_env_file=None, livekit=livekit)
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        state = client.app.state  # type: ignore[attr-defined]
+        state.voice_lane_rests["native"] = time.monotonic() + 60
+        answer = client.get("/health/ready")
+    assert answer.status_code == 200
+    assert answer.json()["degraded"] == ["voice:native", "livekit"]
 
 
 def test_a_configured_host_page_folder_that_is_missing_stops_startup(tmp_path: Path) -> None:
