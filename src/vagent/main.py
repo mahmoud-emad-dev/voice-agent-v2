@@ -280,6 +280,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
     app.state.voice_sessions = {}  # session id -> voice.Live
+    app.state.voice_lane_rests = {}  # lane -> until when a failed provider is left alone
     app.state.livekit_rooms = {}  # room name -> livekit.Room
     app.state.voice_pricing = VoicePricing(
         text_in=settings.voice.price_text_in_per_m,

@@ -333,7 +333,10 @@ class Delegations:
         )
         # A proposal is never prepared twice: what the first attempt offered stands.
         proposed = turn is not None and _proposed(turn.executions)
-        if doubts and not proposed and (stronger := policy.escalate(decision, doubts[0])):
+        # With the stronger model down, asking again would ask the same model twice.
+        useful = turn is None or "strong" not in self._service.resting()
+        stronger = policy.escalate(decision, doubts[0]) if doubts and not proposed else None
+        if stronger and useful:
             job.decision = stronger
             again, doubts_again = await self._attempt(job, stronger, shop_cart, show, None)
             if again is not None or turn is None:

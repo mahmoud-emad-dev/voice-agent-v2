@@ -7,7 +7,7 @@ import pytest
 
 from tests.conftest import Postgres
 from tests.returns_world import ITEM
-from tests.test_delegation import ORDER, ask, replies, returning, shop_world
+from tests.test_delegation import ORDER, Delegating, ask, replies, returning, shop_world
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.ports import (
     ModelError,
@@ -137,6 +137,38 @@ async def test_a_strong_model_that_is_down_leaves_the_work_to_the_ordinary_one(
     record: Any = w.one("delegation")
     assert (record.path, record.model_tier) == ("hybrid_specialist", "cheap")
     assert record.escalation == "forced:strong_unavailable"
+
+
+async def test_a_doubtful_answer_is_not_asked_again_while_the_stronger_model_is_down(
+    postgres: Postgres,
+) -> None:
+    async with shop_world(postgres) as run:
+        doubtful = ["تقدر ترجعها خلال 90 يوم."]  # a number no fact supports
+        model = FakeTextModel(scripts=[doubtful, doubtful, doubtful])
+        strong = Failing()
+        w = await returning(run, model, strong=strong)
+        _, conn = await w.start()
+        conn.emit(InputText("ابغى ارجع السماعة"), ask("returns", "إرجاع السماعة"), TurnDone())
+        await replies(conn)
+        assert len(model.calls) == 2  # the strong one failed and the ordinary one stood in
+        conn.emit(InputText("ابغى ارجعها اليوم"), ask("returns", "إرجاع", "d2"), TurnDone())
+        await replies(conn, 2)
+        await w.stop()
+    assert len(model.calls) == 3
+
+
+async def test_with_the_backend_down_a_hybrid_connection_opens_as_direct() -> None:
+    w = Delegating(Failing())
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    (reply,) = await replies(conn)
+    assert reply.content["status"] == "failed"
+    await w.stop()
+    _, conn = await w.start()  # the visitor calls again
+    await w.stop()
+    names = {tool.name for tool in conn.setup.tools}
+    assert "search_products" in names and "delegate" not in names
+    assert w.all("voice_session")[-1].execution_reason == "backend_model_down"
 
 
 def test_the_session_lease_covers_the_backup_too() -> None:

@@ -13,7 +13,9 @@ from fastapi.testclient import TestClient
 from tests.conftest import Visitor
 from tests.fake_speech import FakeStt, FakeTts
 from tests.fake_voice import FakeVoice
+from vagent.adapters.inbound.http.voice import voice_lane
 from vagent.adapters.outbound.llm.fake import FakeTextModel
+from vagent.application.ports import ModelError
 from vagent.config import Settings
 from vagent.main import create_app
 
@@ -113,6 +115,26 @@ def test_without_speech_providers_a_cascade_site_falls_back_to_native(make_clien
         until(lambda: port.connections)  # the native provider was opened
         ws.send_text(json.dumps({"type": "stop"}))
     assert ready["type"] == "ready"
+
+
+def test_a_lane_whose_provider_is_down_gives_way_to_the_fallback(make_client: Any) -> None:
+    client = make_client('fallback_lane = "native"')
+    port: FakeVoice = client.app.state.voice_port
+    client.app.state.stt_port = FakeStt(refuse=ModelError("unavailable", "down"))
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        messages = [start(client, ws)]
+        while messages[-1]["type"] != "closed":
+            messages.append(json.loads(ws.receive_text()))
+    assert messages[-1]["reason"] == "provider_error" and not port.connections
+    # The visitor presses again: the other lane serves, and the button never went away.
+    bootstrap = client.post("/api/v1/widget/bootstrap", json={"site_id": "talk"})
+    assert bootstrap.json()["voice"] is True
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        assert start(client, ws)["type"] == "ready"
+        until(lambda: port.connections)
+        ws.send_text(json.dumps({"type": "stop"}))
+    client.app.state.voice_lane_rests["cascade"] = 0.0  # a minute later
+    assert voice_lane(client.app.state.sites["talk"], client.app.state) == "cascade"
 
 
 def test_a_site_whose_lanes_cannot_start_offers_no_voice(make_client: Any) -> None:

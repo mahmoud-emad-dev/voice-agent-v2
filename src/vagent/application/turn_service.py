@@ -429,15 +429,20 @@ class TurnService:
     def _backup(self, tier: ModelTier) -> _Engine | None:
         return self._engines["cheap"] if tier == "strong" else self._fallback
 
+    def resting(self) -> list[ModelTier]:
+        """The models left alone for now because their provider just failed."""
+        return [tier for tier in self._engines if self._is_resting(tier)]
+
+    def _is_resting(self, tier: ModelTier) -> bool:
+        return self._resting.get(self._engines[tier].profile.id, 0) > time.monotonic()
+
     def _may_fall_back(
         self, error: ModelError | ToolLoopLimit, tools: TurnTools | None, streamed: list[str]
     ) -> bool:
         """The turn can start over on another model: the provider failed, the visitor has
         seen none of the answer, and no tool that writes anything (an offer, a return
         request, a preference) has run."""
-        if not isinstance(error, ModelError) or streamed:
-            return False
-        if error.kind not in _PROVIDER_TROUBLE and error.status not in (401, 403):
+        if streamed or not _provider_trouble(error):
             return False
         if tools is None or self._tools is None:
             return True
@@ -507,6 +512,9 @@ class TurnService:
             site.specialists,
             mode,
         )
+        if surface.delegated and self._fallback is None and self._is_resting("cheap"):
+            # The backend would fail every piece of work: the voice model does it itself.
+            surface = replace(DIRECT, mode=surface.mode, reason="backend_model_down")
         # A native voice connection keeps one prompt and tool set for its whole life: the
         # single agent's, or, when it delegates everything, the small front's. Roles apply
         # to text turns, cascade turns and delegated work.
@@ -753,7 +761,7 @@ class TurnService:
             route, role = Route(work.decision.role.name, "delegated"), work.decision.role
             tier = self._tier(work.decision.tier)
         engine, backup = self._engines[tier], self._backup(tier)
-        if backup and not failed and self._resting.get(engine.profile.id, 0) > time.monotonic():
+        if backup and not failed and self._is_resting(tier):
             failed = "resting"
         if backup and failed:
             engine, backup, tier = backup, None, "cheap"
@@ -862,8 +870,9 @@ class TurnService:
                 }
             )
             self._record(lost)
-            if backup and self._may_fall_back(error, tools, streamed):
+            if _provider_trouble(error):
                 self._resting[engine.profile.id] = time.monotonic() + MODEL_REST_S
+            if backup and self._may_fall_back(error, tools, streamed):
                 logger.warning("model failed, its backup answers", error_kind=kind, tier=tier)
                 return await self._run(
                     turn_id, site, session, lease, request, page, emit, spoken, work, kind
@@ -1120,6 +1129,12 @@ class TurnService:
             cost_usd=engine.profile.pricing.cost_usd(response.usage) if response.usage else None,
             timing=response.timing,
         )
+
+
+def _provider_trouble(error: ModelError | ToolLoopLimit) -> bool:
+    return isinstance(error, ModelError) and (
+        error.kind in _PROVIDER_TROUBLE or error.status in (401, 403)
+    )
 
 
 def _policy_text(fact: Fact) -> str:
