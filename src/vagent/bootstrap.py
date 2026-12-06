@@ -5,7 +5,7 @@ Switching the model is a settings change; nothing in the application layer chang
 
 import time
 import tomllib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -80,15 +80,22 @@ EMBEDDING_ROUTES = {"gemini": "https://generativelanguage.googleapis.com/v1beta"
 logger = structlog.stdlib.get_logger("vagent")
 
 
-def load_sites(path: Path = SITES_FILE, extra: Path | None = None) -> dict[str, Site]:
+def load_sites(
+    path: Path = SITES_FILE, extra: Path | None = None, only: Collection[str] = ()
+) -> dict[str, Site]:
     """The packaged site profiles, plus a server-local file's (a real store's address stays
-    out of the repository). A site id in both is a configuration error."""
+    out of the repository). A site id in both is a configuration error. `only`: serve these
+    and no others."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if extra is not None:
         more = tomllib.loads(extra.read_text(encoding="utf-8"))
         if twice := set(data) & set(more):
             raise ValueError(f"sites defined twice: {', '.join(sorted(twice))}")
         data |= more
+    if only:
+        if unknown := set(only) - set(data):
+            raise ValueError(f"sites.only names unknown sites: {', '.join(sorted(unknown))}")
+        data = {site_id: data[site_id] for site_id in only}
     return {site_id: Site(site_id=site_id, **fields) for site_id, fields in data.items()}
 
 

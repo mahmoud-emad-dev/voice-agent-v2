@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from vagent.adapters.inbound.http.health import STARTUP_PARTS
 from vagent.adapters.outbound.llm.fake import FakeTextModel
-from vagent.bootstrap import build_retrieval
+from vagent.bootstrap import build_retrieval, load_sites
 from vagent.config import Settings
 from vagent.main import create_app
 
@@ -162,6 +162,20 @@ def test_a_provider_that_is_down_is_named_but_the_service_stays_ready() -> None:
         answer = client.get("/health/ready")
     assert answer.status_code == 200
     assert answer.json()["degraded"] == ["voice:native", "livekit"]
+
+
+def test_a_dedicated_deployment_serves_its_own_site_and_no_other() -> None:
+    def bootstraps(**sites: Any) -> dict[str, int]:
+        with TestClient(create_app(Settings(_env_file=None, sites=sites), FakeTextModel())) as c:
+            return {
+                site: c.post("/api/v1/widget/bootstrap", json={"site_id": site}).status_code
+                for site in ("demo-electronics", "demo-docs")
+            }
+
+    assert bootstraps() == {"demo-electronics": 200, "demo-docs": 200}  # shared
+    assert bootstraps(only=["demo-docs"]) == {"demo-electronics": 404, "demo-docs": 200}
+    with pytest.raises(ValueError, match="unknown sites: typo"):
+        load_sites(only=["typo"])
 
 
 def test_a_configured_host_page_folder_that_is_missing_stops_startup(tmp_path: Path) -> None:

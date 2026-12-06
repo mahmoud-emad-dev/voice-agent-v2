@@ -32,7 +32,9 @@ async def sync(settings: Settings, kind: str, only: str | None = None) -> int:
     """Run `kind` for every commerce site (or `only`); the number of failed runs."""
     sites = {
         sid: site
-        for sid, site in load_sites(extra=settings.sites.extra_file).items()
+        for sid, site in load_sites(
+            extra=settings.sites.extra_file, only=settings.sites.only
+        ).items()
         if site.commerce is not None and (only is None or sid == only)
     }
     if only is not None and not sites:
