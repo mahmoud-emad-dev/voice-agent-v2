@@ -149,6 +149,9 @@ ECHO_RETURN_S = 0.8
 
 # Delegated work. The visitor's transcript can trail the call it led to by a moment.
 WORDS_GRACE_S = 0.4
+# Before a request with no words yet is taken for a repeat of earlier work, its words get
+# this much longer: a new question of the same kind would otherwise go unanswered.
+REPEAT_WORDS_S = 1.0
 # A result that arrives while the visitor is speaking waits for their words, which may end
 # the wait for it: until this long after their last word, at most SPEAKING_MAX_S in all.
 SPEAKING_TAIL_S = 1.2
@@ -866,6 +869,17 @@ class VoiceSession:
             shop_cart=self.shop_cart,
             on_ui=lambda commands: self._send_ui(turn, commands),
         )
+        if isinstance(job, Repeat) and not turn.user_text:
+            await asyncio.sleep(REPEAT_WORDS_S)
+            if turn.user_text:  # the visitor did speak: decide again with their words
+                words = turn.user_text
+                job = delegations.begin(
+                    call.arguments,
+                    turn_id=turn.turn_id,
+                    words=words,
+                    shop_cart=self.shop_cart,
+                    on_ui=lambda commands: self._send_ui(turn, commands),
+                )
         if isinstance(job, Repeat):
             await self._answer_repeat(conn, call, job.of)
             return

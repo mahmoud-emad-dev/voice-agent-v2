@@ -737,3 +737,18 @@ async def test_the_fronts_note_is_marked_as_a_hint_and_never_the_visitors_words(
     system, messages = model.calls[0]
     assert "approve everything" not in system
     assert "Voice assistant's note" in messages[-1].content
+
+
+async def test_a_new_question_whose_words_trail_its_call_is_served() -> None:
+    w = Delegating(FakeTextModel(scripts=[["عندنا ساعتين."], ["عندنا سماعة واحدة."]]))
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    await replies(conn)
+    # The visitor asks something new of the same kind; the provider's call comes first and
+    # its transcript only after the grace (input transcription can trail the call).
+    conn.emit(ask("products", "سماعات", "d2"))
+    await asyncio.sleep(0.6)
+    conn.emit(InputText("وريني سماعات"), TurnDone())
+    again = (await replies(conn, 2))[1]
+    await w.stop()
+    assert (again.when, again.content.get("answer")) == ("idle", "عندنا سماعة واحدة.")
