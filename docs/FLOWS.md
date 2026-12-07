@@ -78,30 +78,23 @@ sequenceDiagram
 
 A cart add goes one step further. The model may only *propose* it. The widget shows the exact terms, and the visitor's confirm goes to `POST /cart/proposals/{id}/confirm`, where the service checks price and stock again before it adds the item. Each confirm acts at most once.
 
-## A voice turn (native lane)
+## A voice turn, in outline
 
 ```mermaid
 sequenceDiagram
-    autonumber
     participant V as Visitor
     participant W as Widget
-    participant A as API
-    participant L as LiveKit room
-    participant G as Gemini Live
-    participant R as ToolRunner
+    participant A as Voice session
+    participant C as Shared core
 
-    W->>A: POST /voice/livekit (visitor token)
-    A->>A: admit (capacity, per-IP and per-site limits)
-    A->>L: create an opaque room, join as the agent
-    A-->>W: token for that room only
-    W->>L: microphone track
-    L->>A: audio
-    A->>G: realtime audio stream
-    G-->>A: audio + transcripts
-    G->>R: tool call (same tools and rules as text)
-    R-->>G: verified result
-    A-->>L: agent audio + captions + UI commands (data channel)
-    L-->>W: plays, shows captions and cards
-    V-->>W: speaks over the agent (barge-in)
-    W-->>A: interruption: playback is cut and the turn is stored as heard
+    V->>W: speaks, in Arabic or English
+    W->>A: live audio
+    A->>C: asks for a tool (search, policy, cart offer)
+    C-->>A: checked result
+    A-->>W: spoken answer, live captions, product cards
+    V-->>W: speaks over the agent
+    W-->>A: the agent stops and listens
 ```
+
+The voice model asks for the same tools, under the same rules, as a typed turn. After an interruption
+the conversation keeps only what the visitor heard.

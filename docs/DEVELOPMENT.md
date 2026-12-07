@@ -104,7 +104,6 @@ voice-agent-v2/
 ├── migrations/                 # Alembic migrations (PostgreSQL)
 ├── deploy/                     # systemd units, install and release scripts, settings template
 ├── evals/                      # text, tools, retrieval, voice and end-to-end evaluation
-├── benchmarks/                 # resource and turn ledgers
 ├── scripts/                    # fixture builder, load smoke, resource snapshot
 ├── tests/                      # unit, contract, PostgreSQL and browser tests
 ├── docs/                       # brief, architecture, authority, privacy, decisions, phases
