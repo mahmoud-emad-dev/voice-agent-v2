@@ -178,6 +178,15 @@ def test_a_dedicated_deployment_serves_its_own_site_and_no_other() -> None:
         load_sites(only=["typo"])
 
 
+def test_without_the_demo_sites_the_service_starts_with_no_site_and_no_docs_folder() -> None:
+    # What the container image runs: no demo help pages on disk, so no site may need them.
+    settings = Settings(_env_file=None, sites={"demo": False}, http={"docs_dir": None})
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        ready = client.get("/health/ready").status_code
+        demo = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-electronics"})
+    assert (ready, demo.status_code) == (200, 404)
+
+
 def test_a_configured_host_page_folder_that_is_missing_stops_startup(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="site_dir"):
         create_app(Settings(_env_file=None, http={"site_dir": tmp_path / "absent"}))

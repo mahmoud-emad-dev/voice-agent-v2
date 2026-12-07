@@ -81,12 +81,15 @@ logger = structlog.stdlib.get_logger("vagent")
 
 
 def load_sites(
-    path: Path = SITES_FILE, extra: Path | None = None, only: Collection[str] = ()
+    path: Path = SITES_FILE,
+    extra: Path | None = None,
+    only: Collection[str] = (),
+    demo: bool = True,
 ) -> dict[str, Site]:
-    """The packaged site profiles, plus a server-local file's (a real store's address stays
-    out of the repository). A site id in both is a configuration error. `only`: serve these
-    and no others."""
-    data = tomllib.loads(path.read_text(encoding="utf-8"))
+    """The packaged demo site profiles (unless `demo` is off), plus a server-local file's (a
+    real store's address stays out of the repository). A site id in both is a configuration
+    error. `only`: serve these and no others."""
+    data = tomllib.loads(path.read_text(encoding="utf-8")) if demo else {}
     if extra is not None:
         more = tomllib.loads(extra.read_text(encoding="utf-8"))
         if twice := set(data) & set(more):
@@ -452,7 +455,7 @@ def build_turn_service(
         ),
         sessions,
     )
-    sites = sites or load_sites()
+    sites = sites if sites is not None else load_sites()
     catalogs = catalogs if catalogs is not None else load_catalogs(sites)
     return TurnService(
         model,

@@ -33,7 +33,7 @@ async def sync(settings: Settings, kind: str, only: str | None = None) -> int:
     sites = {
         sid: site
         for sid, site in load_sites(
-            extra=settings.sites.extra_file, only=settings.sites.only
+            extra=settings.sites.extra_file, only=settings.sites.only, demo=settings.sites.demo
         ).items()
         if site.commerce is not None and (only is None or sid == only)
     }

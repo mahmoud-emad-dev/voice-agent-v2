@@ -137,7 +137,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             fallback_model = build_model(settings.fallback_model)
         loaded.append("model")
         sites = app.state.sites = load_sites(
-            extra=settings.sites.extra_file, only=settings.sites.only
+            extra=settings.sites.extra_file, only=settings.sites.only, demo=settings.sites.demo
         )
         if engine is None and any(site.commerce for site in sites.values()):
             raise ValueError("a site with a commerce backend needs database.url (its catalog)")
@@ -294,7 +294,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     # browser read the answers; the boundary is the bootstrap's origin check (widget.py).
     merchants = [
         origin
-        for site in load_sites(extra=settings.sites.extra_file, only=settings.sites.only).values()
+        for site in load_sites(
+            extra=settings.sites.extra_file, only=settings.sites.only, demo=settings.sites.demo
+        ).values()
         for origin in site.allowed_origins
     ]
     if origins := list(dict.fromkeys([*settings.http.cors_origins, *merchants])):
