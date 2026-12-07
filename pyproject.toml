@@ -3,6 +3,7 @@ name = "vagent"
 version = "0.1.0"
 description = "Voice Agent V2: a real-time website agent with voice as a first-class channel"
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.14"
 dependencies = [
     "alembic>=1.20.1",
