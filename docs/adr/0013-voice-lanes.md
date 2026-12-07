@@ -74,6 +74,8 @@ room itself as the agent and runs the same voice session (D-090).
   98 / 112 %; typed p95 on the fake text model 158 ms idle, 288 / 250 / 425 / 645 / 502 ms
   under load. Default `max_connections` 4 (a call takes one slot, room and session
   together); 6 is the edge.
+  P12 measured it again with sustained calls and the real model: the default is now 2
+  ([capacity](../phases/P12.md)).
 - Split the agent into its own process when any of these holds: typed-turn latency under
   voice load more than 20 % above idle with the real text model, any crash in the WebRTC
   library, or more than four concurrent calls needed.

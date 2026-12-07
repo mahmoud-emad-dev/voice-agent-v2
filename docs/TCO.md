@@ -57,7 +57,7 @@ No new machine or service: the sync and the help site fit in the existing deploy
 ## P8: native voice (2026-11-14)
 | Item | Measured | Note |
 |---|---|---|
-| Model cost | ≈ $0.075 per minute of continuous talking at list price (staging, one 4.3-minute conversation); $0.028 per session minute in the clip runs (mostly pauses and short answers) | plan with $0.075: a 3-minute conversation ≈ $0.23; audio tokens from the provider's usage metadata; free tier in the measurements |
+| Model cost | ≈ $0.075 per minute of continuous talking at list price (staging, one 4.3-minute conversation); $0.028 per session minute in the clip runs (mostly pauses and short answers) | superseded by P12 below for calls longer than about a minute; a 3-minute conversation ≈ $0.23; audio tokens from the provider's usage metadata; free tier in the measurements |
 | Bandwidth | browser ↔ server ~470 kbit/s, server ↔ provider ~620 kbit/s per open conversation | PCM both ways, no compression |
 | CPU | ~4 s per session minute (measuring process, including its own resampling) | one core holds well over ten conversations |
 | Memory | 80 MiB peak RSS for the measuring process | a conversation adds buffers of a few hundred kB |
@@ -73,3 +73,39 @@ No new machine or service: voice runs in the same API process (one worker), capp
 | Voice on public sites | none by default | public defaults to text; voice is an opt-in beta per site (D-089) |
 
 No new database pool: the agent runs in the API process (D-090). The LiveKit server is one more small service.
+
+## P12: cost per voice minute, by architecture
+List prices read on 2026-12-18; a 5-minute session, 10,000 minutes a month, one shared machine at EUR 12.70 a month
+(public price, invoice not checked). One measured session per row, so differences under about 10 % are noise. The
+native rows are a range because the provider reports part of its input tokens without saying whether they are text or
+audio; the middle figure counts them as text, as the ledger does.
+
+| Architecture | $ per session-minute | Range (model cost only) | Small client, 1,000 min | Medium, 10,000 | Higher traffic, 100,000 |
+|---|---|---|---|---|---|
+| Native direct | 0.161 | 0.097–0.358 | $174 | $1,607 | $15,993 |
+| Hybrid | 0.147 | 0.089–0.326 | $161 | $1,471 | $14,640 |
+| Hybrid + specialist | 0.139 | 0.085–0.311 | $152 | $1,389 | $13,813 |
+| Strong tier on every delegated task | 0.143 | 0.100–0.297 | $157 | $1,432 | $14,246 |
+| Cascade, self-hosted LiveKit | 0.020 | – | $33 | $197 | $1,895 |
+
+- **A native minute gets dearer as the session goes on:** the provider bills the whole conversation again on every
+  turn. Direct costs about $0.07 in the first minute and averages $0.25 a minute over ten. P8's $0.075 therefore holds
+  only for about the first minute of an active conversation.
+- 88 % of a 5-minute direct session is input: the earlier conversation, the instructions and the tool definitions.
+- Cascade per minute: text-to-speech $0.0085, speech-to-text $0.0071 (silence is billed too), text model $0.0026. P9's
+  $0.058 was per minute of agent speech, not per session minute. Its production speech-to-text has not been tested.
+- Hybrid saves money in short sessions with a fast text model. Over ten minutes it cost the same as direct.
+- Tools have no fee of their own; their definitions and extra model calls are in the model cost. Search adds less than
+  $0.00001 a minute. Re-indexing one changed product costs about $0.00007.
+- The machine is $0.0149, $0.0015 and $0.0007 a minute at the three volumes; the last one assumes five machines.
+
+| Capacity of one API process | Result |
+|---|---|
+| Voice over LiveKit | 4 sessions pass with a simulated provider, 6 fail; plan 2 with the real native model (estimate) |
+| Text | 50 active users without errors (simulated model); 100 also passed on a quiet machine, with all 6 database connections in use |
+| Voice over the plain WebSocket | 20 sessions pass with a simulated provider, the top step tested |
+
+Ways to spend less: restarting the voice session from stored text every few turns (-31 to -44 % in one trial; needs an
+application change, 2 of 13 turns went unanswered in that trial). A small provider context window saves 34 %, but it must
+not be used alone: after 18 turns the agent had forgotten all five facts the visitor gave, an allergy included, while the
+same conversation without the window recalled all five.

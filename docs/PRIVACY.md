@@ -23,6 +23,9 @@ stated time, and to be able to delete it.
 Not kept: audio, account data, the quote a preference was checked against, request bodies
 or headers in logs.
 
+Who reads what the visitor types: the configured model provider and, when a deployment names a
+fallback model, that provider too, with the same context, for the turns the first one failed.
+
 Who hears the visitor's voice: the speech providers of the site's voice lane, while a voice
 connection is open, and nothing is kept on our side. Native lane: the realtime model's
 provider. Cascade lane: the configured speech-to-text and text-to-speech providers, plus the

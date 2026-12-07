@@ -309,6 +309,20 @@ Record things that will save future-you from repeating an error. This is not a c
 **What changed:** the documents give three runs per mode with the setting named, and say where the lead comes from.
 **How we test against recurrence:** a comparison names every setting that reaches the model, unset ones included, and has at least two runs of each side.
 
+### 2026-12-05 — The rollback that needed what had just broken
+**What we expected:** a release that cannot start is put back by itself, so a bad release costs seconds.
+**What happened:** in a drill a wrong setting stopped the new release, and then the old one too: both read the same settings file. The service stayed down until someone repaired it.
+**Root cause / mental model:** a rollback only undoes what the release changed. Settings, secrets, the schema and the providers are shared by both releases.
+**What changed:** a release is checked against the settings and the schema while the old one still serves. Nothing shared is found broken after the switch.
+**How we test against recurrence:** the release script's tests refuse a release at its check and prove that the running one was not touched.
+
+### 2026-12-05 — A limit that let in more than it could serve
+**What we expected:** four calls, because an earlier ramp with an easy load had shown six without gaps.
+**What happened:** with sustained calls six were accepted and some were cut off with a message meant for abuse: the process was late, so audio arrived in bunches and looked too fast.
+**Root cause / mental model:** an overloaded service looks like a misbehaving visitor. Refusing the next call is kind; failing all of them is not.
+**What changed:** the limit is what the real model is expected to allow, and the one over it is told at once.
+**How we test against recurrence:** capacity is a ramp with steady traffic until something fails, and the limit is set below that step.
+
 ## Entry template
 ### YYYY-MM-DD — short title
 **What we expected:**

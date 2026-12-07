@@ -38,6 +38,8 @@ Once a day, look at: `/health/ready`, `systemctl list-timers 'vagent-*'`, `syste
 ### Rollback
 A release that starts but misbehaves: `deploy/release.sh /opt/vagent/releases/<previous>`. Keep the sites file of each
 release and put the older one back with it: a field an older release does not know stops its start.
+A release before P12 ignores `VAGENT_SITES__ONLY` and the per-site limits without a warning: a deployment dedicated to
+one client then serves the packaged demo sites again. Roll forward instead where that matters.
 **Leave the database at the newer schema.** A release from P12 on starts on a newer one. Releases before P12 want exactly
 their own, and `alembic downgrade` deletes data (below 0009: every return request): take a dump first and
 prefer rolling forward.
