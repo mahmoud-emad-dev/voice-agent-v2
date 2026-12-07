@@ -23,6 +23,7 @@ dependencies = [
 [project.scripts]
 vagent-prune = "vagent.prune:main"
 vagent-catalog = "vagent.catalog:main"
+vagent-usage = "vagent.usage:main"
 
 [dependency-groups]
 dev = [
