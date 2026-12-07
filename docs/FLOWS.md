@@ -1,12 +1,47 @@
 # How a turn flows
 
-Two sequences: a typed turn and a spoken one. The boundaries behind them are in
+The whole system, then two sequences: a typed turn and a spoken one. The boundaries behind them are in
 [ARCHITECTURE.md](ARCHITECTURE.md); what each step may do is in [AUTHORITY.md](AUTHORITY.md).
 
 ```text
 TEXT            -> text turn orchestration -------------┐
 CASCADE: STT    -> text turn orchestration -> TTS ------|-> shared application/domain core
 NATIVE REALTIME -> realtime session / coordinator ------|   tools, state, retrieval, authority, events
+```
+
+## The system
+
+```mermaid
+flowchart LR
+    V((Visitor)) --> W["Widget<br/>web/widget (JS module)"]
+    H["Host page<br/>shop or help site"] -. page API .- W
+
+    W -->|"HTTPS: bootstrap, turns (SSE), confirms"| API["FastAPI service<br/>/api/v1"]
+    W <-->|"WebRTC (LiveKit) or WebSocket<br/>audio + captions + UI commands"| VOICE["Voice session<br/>/api/v1/voice"]
+
+    subgraph Core["Shared application core"]
+        TS["TurnService<br/>context, prompts, memory"]
+        TR["ToolRunner<br/>typed tools + authority"]
+        RET["Retrieval<br/>lexical + dense, rank fusion"]
+        DISP["Interaction dispatcher<br/>verified results to UI commands"]
+    end
+
+    API --> TS
+    VOICE -->|"native lane"| GL["Gemini Live<br/>realtime audio"]
+    VOICE -->|"cascade lane"| STT["Streaming STT"] --> TS
+    TS --> TTS["Streaming TTS"] --> VOICE
+    GL -->|tool calls| TR
+    TS --> LLM["Text model<br/>OpenAI-compatible chat"]
+    TS --> TR
+    TR --> RET
+    TR --> DISP
+    DISP --> W
+
+    RET --> PG[("PostgreSQL 18<br/>sessions, visitors, catalog, usage<br/>row-level security")]
+    TS --> PG
+    TR -->|"products, cart, orders"| WOO["WooCommerce<br/>REST API"]
+    WOO -->|"signed webhooks"| API
+    API --> OBS["Logs, ledgers,<br/>OTLP traces"]
 ```
 
 ## A text turn

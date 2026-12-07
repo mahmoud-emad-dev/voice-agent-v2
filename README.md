@@ -69,36 +69,17 @@ It is not a chatbot wrapper. The model asks for typed tools, deterministic servi
 A modular monolith: domain and application code own the contracts, providers and databases sit in adapters, and a test checks the direction of the imports.
 
 ```mermaid
-flowchart LR
-    V((Visitor)) --> W["Widget<br/>web/widget (JS module)"]
-    H["Host page<br/>shop or help site"] -. page API .- W
-
-    W -->|"HTTPS: bootstrap, turns (SSE), confirms"| API["FastAPI service<br/>/api/v1"]
-    W <-->|"WebRTC (LiveKit) or WebSocket<br/>audio + captions + UI commands"| VOICE["Voice session<br/>/api/v1/voice"]
-
-    subgraph Core["Shared application core"]
-        TS["TurnService<br/>context, prompts, memory"]
-        TR["ToolRunner<br/>typed tools + authority"]
-        RET["Retrieval<br/>lexical + dense, rank fusion"]
-        DISP["Interaction dispatcher<br/>verified results to UI commands"]
-    end
-
-    API --> TS
-    VOICE -->|"native lane"| GL["Gemini Live<br/>realtime audio"]
-    VOICE -->|"cascade lane"| STT["Streaming STT"] --> TS
-    TS --> TTS["Streaming TTS"] --> VOICE
-    GL -->|tool calls| TR
-    TS --> LLM["Text model<br/>OpenAI-compatible chat"]
-    TS --> TR
-    TR --> RET
-    TR --> DISP
-    DISP --> W
-
-    RET --> PG[("PostgreSQL 18<br/>sessions, visitors, catalog, usage<br/>row-level security")]
-    TS --> PG
-    TR -->|"products, cart, orders"| WOO["WooCommerce<br/>REST API"]
-    WOO -->|"signed webhooks"| API
-    API --> OBS["Logs, ledgers,<br/>OTLP traces"]
+flowchart TB
+    W["Widget on the site"] <-->|"text: HTTP + SSE"| API["FastAPI service"]
+    W <-->|"voice: WebRTC or WebSocket"| API
+    API --> T["Text turns<br/>and cascade voice"]
+    API --> V["Native voice<br/>Gemini Live"]
+    T <--> M["Text model<br/>OpenAI-compatible API"]
+    T --> C["Shared core<br/>typed tools, authority,<br/>retrieval, memory"]
+    V --> C
+    C --> PG[("PostgreSQL 18")]
+    C <--> WOO["WooCommerce"]
+    C -->|"verified UI commands"| W
 ```
 
 [Architecture](docs/ARCHITECTURE.md) explains the boundaries, [How a turn flows](docs/FLOWS.md) follows a text and a voice turn step by step, and the [decisions](docs/DECISIONS.md) and [ADRs](docs/adr/) record why.
