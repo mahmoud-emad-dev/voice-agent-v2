@@ -632,6 +632,16 @@ def box(page: Any, selector: str) -> dict[str, float]:
     return dict(page.locator(f"agent-widget {selector}").bounding_box())
 
 
+def settled(page: Any) -> None:
+    """The panel is open and its animation (opening, or a change of height) is over. During it
+    the panel is moved and scaled, so a position or a drag is off by some pixels."""
+    page.locator("agent-widget .panel").wait_for()
+    page.evaluate(
+        f"""() => Promise.all({WIDGET}.shadowRoot.querySelector('.panel')
+            .getAnimations().map((a) => a.finished))"""
+    )
+
+
 def drag(page: Any, selector: str, to: tuple[float, float]) -> None:
     """A pointer drag from the middle of the widget's `selector` to `to`, in small steps."""
     b = box(page, selector)
@@ -721,7 +731,7 @@ def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> N
     with shop([], tmp_path, viewport=(390, 844)) as (page, _):
         widget = page.locator("agent-widget")
         playwright.expect(widget).to_have_attribute("data-sheet", "half")
-        page.wait_for_timeout(600)  # the opening animation
+        settled(page)
         assert abs(box(page, ".panel")["height"] - 844 * 0.55) < 3
         assert box(page, ".log")["height"] >= 220  # a compact stage leaves room to read
         touch = page.evaluate(
@@ -730,7 +740,7 @@ def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> N
         assert touch == "none"  # the drag never fights the page's scrolling
         drag(page, ".handle", (195, 10))
         playwright.expect(widget).to_have_attribute("data-sheet", "full")
-        page.wait_for_timeout(400)
+        settled(page)
         assert box(page, ".panel")["height"] == 844
         drag(page, "h2", (195, 420))  # the header drags too
         playwright.expect(widget).to_have_attribute("data-sheet", "half")
@@ -749,7 +759,7 @@ def test_on_a_phone_a_page_wider_than_the_screen_does_not_push_the_sheet_off_it(
     # The test host's header is wider than 390 px: a phone browser widens its layout viewport to
     # fit it, and a sheet sized by the layout viewport would hide its close button off screen.
     with shop([], tmp_path, viewport=(390, 844), mobile=True) as (page, _):
-        page.wait_for_timeout(600)  # the opening animation
+        settled(page)
         seen = page.evaluate("visualViewport.offsetLeft + visualViewport.width")
         assert page.evaluate("document.documentElement.scrollWidth") > seen  # the page is too wide
         for part in (".panel", ".close", ".send"):
@@ -762,6 +772,7 @@ def test_on_a_phone_a_page_wider_than_the_screen_does_not_push_the_sheet_off_it(
 def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Path) -> None:
     key = "vagent:demo-electronics:pos"
     with shop([], tmp_path) as (page, _):
+        settled(page)
         drag(page, "h2", (-400, -400))  # far off the top left: kept inside
         panel = box(page, ".panel")
         assert (panel["x"], panel["y"]) == (8, 8)
@@ -771,11 +782,11 @@ def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Pat
         assert box(page, ".panel")["x"] == 32
         page.reload()  # kept for this site
         page.locator("agent-widget .launcher").click()
-        page.wait_for_timeout(600)  # the opening animation scales it
+        settled(page)
         assert (box(page, ".panel")["x"], box(page, ".panel")["y"]) == (32, 8)
         drag(page, "h2", (3000, 3000))
         page.set_viewport_size({"width": 900, "height": 700})  # a smaller window: still inside
-        page.wait_for_timeout(200)
+        page.wait_for_function("innerWidth === 900")  # its resize event has run by then
         panel = box(page, ".panel")
         assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] == 692
         page.locator("agent-widget h2").dblclick()  # back to its corner

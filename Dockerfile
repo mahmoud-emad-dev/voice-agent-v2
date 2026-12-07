@@ -1,5 +1,8 @@
 # Container image of the service: an alternative to deploy/ (systemd) for hosts that run
-# containers. Same process, same settings (VAGENT_* variables), one worker.
+# containers. Same process, same settings (VAGENT_* variables), one worker. It serves no site
+# until one is configured: VAGENT_SITES__EXTRA_FILE (a mounted file). The demo shops are opt-in:
+# VAGENT_SITES__DEMO=true with VAGENT_SITES__ONLY='["demo-perfume","demo-electronics"]'; the demo
+# help site also needs its pages mounted and VAGENT_HTTP__DOCS_DIR.
 # Bases are pinned by digest; update them on purpose, together with the tag in the comment.
 
 # python:3.14-slim
@@ -29,6 +32,7 @@ ENV PATH=/app/.venv/bin:$PATH \
     VAGENT_OBSERVABILITY__TURN_LEDGER_PATH=/var/lib/vagent/turns.jsonl \
     VAGENT_OBSERVABILITY__RESOURCE_LEDGER_PATH=/var/lib/vagent/resources.jsonl \
     VAGENT_RETRIEVAL__VECTOR_DIR=/var/lib/vagent/vectors \
+    VAGENT_SITES__DEMO=false \
     UVICORN_HOST=0.0.0.0 UVICORN_PORT=8000
 USER vagent
 VOLUME /var/lib/vagent

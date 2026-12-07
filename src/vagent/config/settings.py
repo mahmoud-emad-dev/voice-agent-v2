@@ -293,6 +293,9 @@ class SitesSettings(_Group):
     # A server-local TOML file of more sites (same format), read at startup: a real store's
     # address stays out of the repository. A site id in both files is an error.
     extra_file: Path | None = None
+    # Serve the packaged demo sites too. The container image turns this off: it ships without
+    # the demo help pages, so it starts with no site until one is configured.
+    demo: bool = True
     # The only sites this deployment serves; empty: all of them, the packaged demo sites
     # included. A deployment dedicated to one client names that client's sites here.
     only: list[str] = []
