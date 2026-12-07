@@ -28,7 +28,7 @@ jobs:
       - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
-      # The same commands as local development (see README).
+      # The same commands as local development (see docs/DEVELOPMENT.md).
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
