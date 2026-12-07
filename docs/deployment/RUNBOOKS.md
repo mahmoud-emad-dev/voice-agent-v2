@@ -59,7 +59,7 @@ On a new machine first create the two roles and run `deploy/postgres-setup.sql` 
 3. Check the counts (`sessions`, `visitors`, `catalog_products`) and `alembic_version`.
 4. Run `deploy/postgres-setup.sql` in the restored database too: a new one lets every role connect. Then swap: `ALTER DATABASE vagent RENAME TO vagent_broken; ALTER DATABASE vagent_restored RENAME TO vagent;`.
 5. Start the service and the timers; run `vagent-catalog full` (the shop has moved on since the dump).
-Drilled with 200,000 messages (96 MB): 8.7 s from total loss to ready with the commands at hand. What visitors did after the dump is lost, up to a day. A cart change or a return request that already reached the shop stays in the shop.
+Drilled with 200,000 messages (96 MB): 8.7 s from total loss to ready with the commands at hand, restoring in place; the steps above were checked but not timed. What visitors did after the dump is lost, up to a day. A cart change or a return request that already reached the shop stays in the shop.
 A restore also **brings back visitors who deleted their data after the dump**: repeat the deletions you know of.
 
 ### Migration
