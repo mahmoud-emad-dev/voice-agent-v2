@@ -859,7 +859,8 @@ async def main() -> None:
 
     async def one(clip: dict[str, Any], offset: float | None) -> None:
         async with gate:
-            if isinstance(world.tts, BudgetedTts) and world.tts.stopped:
+            tts = getattr(world, "tts", None)  # the cascade lane's only
+            if isinstance(tts, BudgetedTts) and tts.stopped:
                 return  # the free tier's limit or the run's budget: no more clips
             try:
                 if offset is None:
@@ -898,9 +899,9 @@ async def main() -> None:
     if args.lane == "cascade":
         result["lane"] = f"cascade: {args.stt} speech-to-text + {args.tts} text-to-speech"
         result["text_model"] = world.settings.model.model_id
-        if isinstance(world.tts, BudgetedTts):
-            result["tts_requests"] = world.tts.requests
-            result["tts_stopped"] = world.tts.stopped
+        if isinstance(tts := getattr(world, "tts", None), BudgetedTts):
+            result["tts_requests"] = tts.requests
+            result["tts_stopped"] = tts.stopped
     print(json.dumps(result, ensure_ascii=False, indent=1))
     with args.out.open("a", encoding="utf-8") as out:
         out.write(json.dumps({"summary": result}, ensure_ascii=False) + "\n")

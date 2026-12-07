@@ -12,7 +12,9 @@ scripts cannot change it), as its bootstrap does.
 
 Lanes. The site's voice profile names a lane ("native" or "cascade") and may name a
 fallback; each session starts on the first of them whose providers this deployment has
-configured (`voice_lane`), and stays on it. Both lanes speak the same browser protocol.
+configured (`voice_lane`), and stays on it. Both lanes speak the same browser protocol. A
+lane whose provider just failed a session is passed over for a minute when the other can
+serve: the visitor whose session it ended presses again and is served there.
 
 Frames after start. Browser -> server: binary = microphone audio (16-bit mono PCM at the
 `input_rate` the server announced); JSON `{"type": "mic_pause"}`, `{"type": "stop"}`,
@@ -67,6 +69,7 @@ _SESSION_ID = r"^[A-Za-z0-9_-]{16,64}$"
 _MAX_AUDIO_FRAME = 32000  # one second of 16 kHz audio; the widget sends 100 ms frames
 
 Lane = Literal["native", "cascade"]
+LANE_REST_S = 60.0
 Session = VoiceSession | CascadeSession
 
 
@@ -82,12 +85,16 @@ def voice_lane(site: Site, state: Any) -> Lane | None:
     profile = site.voice
     if profile is None or not offers_voice(site, state):
         return None
+    runs: list[Lane] = []
     for lane in (profile.lane, profile.fallback_lane):
         if lane == "native" and state.voice_port is not None:
-            return "native"
+            runs.append("native")
         if lane == "cascade" and state.stt_port is not None and state.tts_port is not None:
-            return "cascade"
-    return None
+            runs.append("cascade")
+    now = time.monotonic()
+    rested = [lane for lane in runs if state.voice_lane_rests.get(lane, 0) <= now]
+    # With nowhere else to go the failed lane is tried again: it may be back.
+    return next(iter(rested or runs), None)
 
 
 @dataclass(frozen=True)
@@ -117,13 +124,19 @@ def no_slot_for(state: Any, scope: Scope, ip: str) -> bool:
     Held slots: each LiveKit room (waiting or live) once, and each socket session. The
     visitor's own do not count: its new connection replaces them (one per visitor). One
     address may hold only `max_connections_per_ip` of them, as a visitor costs nothing to
-    make (a bootstrap) and one address could otherwise take every slot in seconds."""
+    make (a bootstrap) and one address could otherwise take every slot in seconds; one site
+    of a shared deployment only `max_connections_per_site`."""
     held: list[Any] = list(state.livekit_rooms.values())
     held += [live for live in state.voice_sessions.values() if not live.in_room]
     others = [one for one in held if not same_visitor(one.scope, scope)]
     voice: VoiceSettings = state.settings.voice
+    on_site = sum(
+        (one.scope.tenant_id, one.scope.site_id) == (scope.tenant_id, scope.site_id)
+        for one in others
+    )
     return (
         len(others) >= voice.max_connections
+        or on_site >= (voice.max_connections_per_site or voice.max_connections)
         or sum(one.ip == ip for one in others) >= voice.max_connections_per_ip
     )
 
@@ -332,7 +345,9 @@ async def serve(
     finally:
         voice.stop("visitor")
         try:
-            await runner
+            if await runner == "provider_error":
+                state.voice_lane_rests[lane] = time.monotonic() + LANE_REST_S
+                logger.warning("voice lane failed", lane=lane, site_id=site.site_id)
         finally:
             # Counted before the slot is freed, so the call's time is never missing from
             # both the live sessions and the store (admit adds the two); freed whatever the

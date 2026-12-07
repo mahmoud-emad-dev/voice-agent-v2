@@ -298,8 +298,11 @@ _FENCE_TAG = re.compile(
 
 
 def _fenced(tag: str, text: str) -> str:
-    # The content cannot close its own fence early.
-    return f"<{tag}>\n{_FENCE_TAG.sub('', text).strip()}\n</{tag}>"
+    # The content cannot close its own fence early. Removed until none is left: one pass
+    # would let a tag split by another ("</page_con</page_context>text>") join up again.
+    while (bare := _FENCE_TAG.sub("", text)) != text:
+        text = bare
+    return f"<{tag}>\n{text.strip()}\n</{tag}>"
 
 
 def _render_system(section: ContextSection) -> str:

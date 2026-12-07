@@ -26,3 +26,11 @@ Open items with their trigger; each comes from a measured limit or a review, not
 | An end-of-turn model | LiveKit's local turn detector was read, not run: its licence ties it to LiveKit Agents, and it decides end of turn, not backchannel against takeover (ADR 0013) | Cascade endpointing is the measured limit, and an Agents worker is acceptable |
 | Agent in its own process | The API joins LiveKit rooms itself (D-090): no fault isolation, and a release ends every open room | Typed-turn latency under voice load more than 20 % above idle, a crash in the WebRTC library, or more than two rooms at once |
 | Rooms waiting for a visitor | An unjoined room holds a voice slot for up to the join timeout (20 s), and the room route checks limits before the page's origin | Slot exhaustion seen, or abuse of the room route |
+| A spoken promise with no work behind it | Asked "is there one in black, 256?" with no product on screen, the native model said it would check and then called nothing in 3 of 4 runs; it should ask which product | Voice in real use, or the next change to the voice instructions |
+| A fallback model that passes | The mechanism is in; the candidate tried invented prices in 7 of 52 replies without shop tools | Before relying on one provider for paying clients |
+| Voice agent memory over LiveKit | About 150 MB a call in the process, released when the room closes; the voice socket adds almost none | More than two calls a process over LiveKit, or a memory alarm |
+| A small provider context window for native calls | 34 % cheaper in one run, but it forgot all five facts the visitor had given (five of five kept without it), so it was not built in | A provider window that keeps a summary |
+| Two visitors behind one mobile-network address | One voice call per client address: the second is told voice is busy | Voice on a site with many mobile visitors (raise `voice.max_connections_per_ip`) |
+| Restarting a long native call from stored text | One trial cost 31 to 44 % less, but 2 of 13 turns got no reply during the reconnect | Native calls longer than five minutes in real use |
+| Dumps on another machine | The daily dumps sit beside the database | Before the first client's data |
+| A rate limit on confirm and webhook routes | They call no model and repeat nothing, so none was added | Abuse seen in the log |

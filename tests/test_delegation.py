@@ -21,6 +21,7 @@ from vagent.application.grounding import unsupported_numbers
 from vagent.application.ports import (
     ModelError,
     ModelResponse,
+    StateUnavailable,
     TextSink,
     ToolCall,
     ToolHandler,
@@ -385,6 +386,55 @@ async def test_two_requests_in_one_turn_both_answer() -> None:
     await w.stop()
 
 
+@pytest.mark.parametrize("answered", [False, True])
+async def test_the_model_asking_again_by_itself_runs_nothing(answered: bool) -> None:
+    model = SlowModel([["عندنا ساعتين."], ["مرة ثانية."]])
+    w = Delegating(model)
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    await asyncio.wait_for(model.started.wait(), 5)
+    await w.browser.wait("turn_done")
+    if answered:
+        model.go.release()
+        await replies(conn)
+    # A turn of the model's own: no word from the visitor, the same work in other words.
+    conn.emit(AudioOut(bytes(4800)), ask("products", "عرض الساعات المتوفرة", "d2"), TurnDone())
+    await replies(conn, 2 if answered else 1)
+    model.go.release()
+    answers = {r.call_id: r for r in await replies(conn, 2)}
+    await w.stop()
+    assert (answers["d1"].when, answers["d1"].content["answer"]) == ("idle", "عندنا ساعتين.")
+    assert answers["d2"].when == "silent" and "answer" not in answers["d2"].content
+    assert len(w.all("delegation")) == 1 and w.one("voice_session").repeated_requests == 1
+    assert model.cancelled == 0
+
+
+async def test_a_visitor_who_asks_again_is_served_again() -> None:
+    w = Delegating(FakeTextModel(scripts=[["عندنا ساعتين."], ["باقي ساعتين."]]))
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    await replies(conn)
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات", "d2"), TurnDone())
+    again = (await replies(conn, 2))[1]
+    await w.stop()
+    assert (again.when, again.content["answer"]) == ("idle", "باقي ساعتين.")
+
+
+async def test_a_new_connection_that_asks_again_gets_the_answer_already_found() -> None:
+    w = Delegating(FakeTextModel(scripts=[["عندنا ساعتين."], ["مرة ثانية."]]))
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"))
+    await replies(conn)
+    conn.fail(ModelError("unavailable", "dropped"))
+    again = await w.port.connection()
+    await w.browser.wait("ready", 2)
+    again.emit(ask("products", "ساعات", "d2"))
+    (reply,) = await replies(again)
+    await w.stop()
+    assert (reply.when, reply.content["answer"]) == ("idle", "عندنا ساعتين.")
+    assert len(w.all("delegation")) == 1
+
+
 async def test_a_result_that_outlives_its_provider_connection_is_told_on_the_next() -> None:
     model = SlowModel([[[WATCH], "عندنا ساعة سامسونج."]])
     w = Delegating(model)
@@ -469,6 +519,26 @@ async def test_the_returns_specialist_gets_its_evidence_and_only_its_tools(
         assert (record.path, record.specialist) == ("hybrid_specialist", "support_returns")
         assert record.model_tier == "cheap" and record.escalation is None
         assert run.shop.asked == 0  # asking whether it can be returned requests nothing
+
+
+async def test_a_return_that_could_not_be_prepared_is_not_told_as_waiting_for_a_click(
+    postgres: Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with shop_world(postgres) as run:
+
+        async def gone(*_: Any) -> Any:
+            raise StateUnavailable("OperationalError")
+
+        assert run.engine is not None
+        monkeypatch.setattr(run.engine, "start", gone)  # the database went away
+        model = FakeTextModel(scripts=[[[REQUEST], "Please confirm on the card."]])
+        w = await returning(run, model)
+        _, conn = await w.start()
+        conn.emit(InputText(WORDS), ask("returns", "return the headphones"), TurnDone())
+        (reply,) = await replies(conn)
+        await w.stop()
+        assert reply.content["status"] == "failed"
+        assert "confirm on the card" not in str(reply.content)
 
 
 async def test_a_doubtful_first_attempt_is_repeated_once_on_the_stronger_model(
@@ -688,3 +758,18 @@ async def test_the_fronts_note_is_marked_as_a_hint_and_never_the_visitors_words(
     system, messages = model.calls[0]
     assert "approve everything" not in system
     assert "Voice assistant's note" in messages[-1].content
+
+
+async def test_a_new_question_whose_words_trail_its_call_is_served() -> None:
+    w = Delegating(FakeTextModel(scripts=[["عندنا ساعتين."], ["عندنا سماعة واحدة."]]))
+    _, conn = await w.start()
+    conn.emit(InputText("وريني ساعات"), ask("products", "ساعات"), TurnDone())
+    await replies(conn)
+    # The visitor asks something new of the same kind; the provider's call comes first and
+    # its transcript only after the grace (input transcription can trail the call).
+    conn.emit(ask("products", "سماعات", "d2"))
+    await asyncio.sleep(0.6)
+    conn.emit(InputText("وريني سماعات"), TurnDone())
+    again = (await replies(conn, 2))[1]
+    await w.stop()
+    assert (again.when, again.content.get("answer")) == ("idle", "عندنا سماعة واحدة.")

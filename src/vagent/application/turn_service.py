@@ -14,6 +14,7 @@ the model tier already chosen, and nothing stored, as the voice session stores w
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import re
@@ -52,6 +53,7 @@ from vagent.application.ports import (
     ModelResponse,
     PreferenceStore,
     SessionStore,
+    StateUnavailable,
     TextModelPort,
     ToolDeclaration,
     UnknownSession,
@@ -211,6 +213,19 @@ class _Engine:
     overlay: Overlay | None  # chosen once: it belongs to a model profile, not to a request
 
 
+# Failures another model may answer instead: the provider's trouble, not the request's. A
+# refused key (401, 403) is the provider's side too; any other refusal would be refused again.
+_PROVIDER_TROUBLE = frozenset({"timeout", "rate_limited", "unavailable"})
+# After such a failure the model is left alone this long and its backup answers at once, so
+# an outage costs one visitor the wait, not every visitor.
+MODEL_REST_S = 30.0
+# When a finished turn could not free its session (the database was busy or restarting), it
+# tries again after each of these waits: about as long as the default lease lasts.
+RELEASE_RETRIES_S = (0.5, 1.0, 2.0, 4.0, 8.0, *(15.0,) * 7)
+# At shutdown, unfinished records and releases get this long (systemd kills after 30 s).
+CLOSE_WAIT_S = 10.0
+
+
 @dataclass(frozen=True)
 class _Work:
     """Delegated work a turn serves, in place of routing the message."""
@@ -246,6 +261,7 @@ class TurnService:
         router: Router | None = None,
         returns: Mapping[str, WorkflowPort] | None = None,
         strong: tuple[TextModelPort, ModelProfile] | None = None,
+        fallback: tuple[TextModelPort, ModelProfile] | None = None,
         execution: ExecutionPolicy | None = None,
     ) -> None:
         self._sites = sites
@@ -261,6 +277,10 @@ class TurnService:
             "strong": engine(*(strong or (model, profile))),
         }
         self._has_strong = strong is not None
+        # Who answers when a model's provider fails: the strong model's work goes to the
+        # deployment's model, that one's to the approved fallback. One step, never a chain.
+        self._fallback = engine(*fallback) if fallback else None
+        self._resting: dict[str, float] = {}  # model profile id -> when it may be asked again
         # How voice work is executed: what a connection does itself, what it delegates.
         self.execution = execution or ExecutionPolicy()
         self._sessions = sessions
@@ -284,7 +304,8 @@ class TurnService:
         self._memory = memory
         # Which role answers a turn on a site with roles; None: always the single agent.
         self._router = router
-        # Records waiting for usage that arrives after the reply (see _record_late).
+        # Work that outlives its turn: records waiting for late usage (_record_late), leases
+        # still to be released (_release_later).
         self._pending: set[asyncio.Future[None]] = set()
         # Sessions with an open voice connection in this process (one worker per deployment):
         # a typed turn there would interleave with spoken ones, so it waits (SessionBusy).
@@ -294,9 +315,11 @@ class TurnService:
         self.voice_active: dict[str, str] = {}
 
     async def aclose(self) -> None:
-        """Let records still waiting for late usage finish (each wait is bounded)."""
+        """Let late records and lease releases finish, for a bounded time."""
         if self._pending:
-            await asyncio.gather(*self._pending, return_exceptions=True)
+            _, late = await asyncio.wait(set(self._pending), timeout=CLOSE_WAIT_S)
+            for task in late:
+                task.cancel()
 
     async def handle(
         self,
@@ -345,7 +368,7 @@ class TurnService:
                 send = emit or _ignore
                 send(TurnStarted(turn_id=turn_id, session_id=session.session_id))
                 try:
-                    result, _, _ = await self._run(
+                    result, *_ = await self._run(
                         turn_id, site, session, lease, request, page, send, spoken_by is not None
                     )
                 except LeaseLost as lost:
@@ -395,17 +418,40 @@ class TurnService:
         with structlog.contextvars.bound_contextvars(
             turn_id=turn_id, session_id=session.session_id, delegation_id=request.request_id
         ):
-            result, tools, calls = await self._run(
+            result, tools, calls, tier = await self._run(
                 turn_id, site, session, None, turn, None, emit, work=work
             )
         return DelegatedTurn(
             result=result,
             executions=tools.executions if tools else [],
             evidence=work.evidence,
-            tier=self._tier(decision.tier),
+            tier=tier,
             model_calls=calls,
             visitor_said=[words, *(m.content for m in session.messages if m.role == "user")],
         )
+
+    def _backup(self, tier: ModelTier) -> _Engine | None:
+        return self._engines["cheap"] if tier == "strong" else self._fallback
+
+    def resting(self) -> list[ModelTier]:
+        """The models left alone for now because their provider just failed."""
+        return [tier for tier in self._engines if self._is_resting(tier)]
+
+    def _is_resting(self, tier: ModelTier) -> bool:
+        return self._resting.get(self._engines[tier].profile.id, 0) > time.monotonic()
+
+    def _may_fall_back(
+        self, error: ModelError | ToolLoopLimit, tools: TurnTools | None, streamed: list[str]
+    ) -> bool:
+        """The turn can start over on another model: the provider failed, the visitor has
+        seen none of the answer, and no tool that writes anything (an offer, a return
+        request, a preference) has run."""
+        if streamed or not _provider_trouble(error):
+            return False
+        if tools is None or self._tools is None:
+            return True
+        specs = [self._tools.registry.get(e.name) for e in tools.executions]
+        return all(spec is None or spec.authority in ("read", "ui") for spec in specs)
 
     def _tier(self, wanted: ModelTier) -> ModelTier:
         return "strong" if wanted == "strong" and self._has_strong else "cheap"
@@ -470,6 +516,9 @@ class TurnService:
             site.specialists,
             mode,
         )
+        if surface.delegated and self._fallback is None and self._is_resting("cheap"):
+            # The backend would fail every piece of work: the voice model does it itself.
+            surface = replace(DIRECT, mode=surface.mode, reason="backend_model_down")
         # A native voice connection keeps one prompt and tool set for its whole life: the
         # single agent's, or, when it delegates everything, the small front's. Roles apply
         # to text turns, cascade turns and delegated work.
@@ -603,12 +652,26 @@ class TurnService:
         return lease
 
     async def _release(self, key: SessionKey, lease: str) -> None:
-        # Shielded: a turn cancelled by a departed client still frees its session. If the
-        # release fails, the lease runs out by itself after the store's lease time.
+        # Shielded: a turn cancelled by a departed client still frees its session.
         try:
             await asyncio.shield(self._sessions.release_turn(key, lease))
+        except StateUnavailable:
+            # The visitor's answer does not wait for this; their next message would, for the
+            # whole lease time. Retrying is safe: only this turn's own lease is released.
+            task = asyncio.ensure_future(self._release_later(key, lease))
+            self._pending.add(task)
+            task.add_done_callback(self._pending.discard)
         except Exception:
-            logger.warning("turn lease not released", session_id=key.session_id)
+            logger.exception("turn lease not released", session_id=key.session_id)
+
+    async def _release_later(self, key: SessionKey, lease: str) -> None:
+        for wait_s in RELEASE_RETRIES_S:
+            await asyncio.sleep(wait_s)
+            with contextlib.suppress(StateUnavailable):
+                await self._sessions.release_turn(key, lease)
+                return
+        # The lease runs out by itself after the store's lease time.
+        logger.warning("turn lease not released", session_id=key.session_id)
 
     async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
         """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
@@ -676,9 +739,12 @@ class TurnService:
         emit: Callable[[TurnEvent], object],
         spoken: bool = False,
         work: _Work | None = None,
-    ) -> tuple[TurnResult, TurnTools | None, int]:
+        failed: str | None = None,
+    ) -> tuple[TurnResult, TurnTools | None, int, ModelTier]:
         """One turn. With `work` (delegated; no lease) the role is given, not routed, and no
-        message is stored. Returns the result, the tools it used and its model calls."""
+        message is stored. `failed`: this is the second try, on the backup of a model that
+        failed so. Returns the result, the tools it used, its model calls and the tier that
+        answered."""
         started = time.perf_counter()
         stored_messages = len(session.messages)
         rendered, page_source = None, "none"
@@ -698,7 +764,11 @@ class TurnService:
         else:
             route, role = Route(work.decision.role.name, "delegated"), work.decision.role
             tier = self._tier(work.decision.tier)
-        engine = self._engines[tier]
+        engine, backup = self._engines[tier], self._backup(tier)
+        if backup and not failed and self._is_resting(tier):
+            failed = "resting"
+        if backup and failed:
+            engine, backup, tier = backup, None, "cheap"
         prompt = specialist.prompt if specialist else role.prompt
         core = self._prompts.core_named(prompt) if prompt else self._prompts.core_for(site)
         remembered = await self._remembered(session)
@@ -771,6 +841,7 @@ class TurnService:
             execution_reason=work.decision.reason if work else None,
             escalation=work.decision.escalation if work else None,
             specialist=specialist.name if specialist else None,
+            fallback_from=failed,
         )
 
         text_at: list[float] = []
@@ -794,7 +865,7 @@ class TurnService:
             # Failed calls are measured too: the error rate is a metric, not noise. The
             # session is left as it was, so the visitor can simply send the message again.
             kind = error.kind if isinstance(error, ModelError) else "tool_loop"
-            failed = record.model_copy(
+            lost = record.model_copy(
                 update={
                     "outcome": "error",
                     "error_kind": kind,
@@ -802,7 +873,14 @@ class TurnService:
                     **_tool_fields(tools, model_started, text_at),
                 }
             )
-            self._record(failed)
+            self._record(lost)
+            if _provider_trouble(error):
+                self._resting[engine.profile.id] = time.monotonic() + MODEL_REST_S
+            if backup and self._may_fall_back(error, tools, streamed):
+                logger.warning("model failed, its backup answers", error_kind=kind, tier=tier)
+                return await self._run(
+                    turn_id, site, session, lease, request, page, emit, spoken, work, kind
+                )
             logger.warning("turn failed", error_kind=kind)
             if isinstance(error, ToolLoopLimit) and work is None:
                 raise ModelError("malformed", "the model did not stop calling tools") from error
@@ -851,7 +929,7 @@ class TurnService:
             total_ms=result.timing.total_ms,
             output_tokens=result.usage.output_tokens if result.usage else None,
         )
-        return result, tools, response.model_calls
+        return result, tools, response.model_calls, tier
 
     async def _route(self, site: Site, session: Session, message: str) -> tuple[Route, RoleProfile]:
         """The role for this turn. The session keeps it, so a short follow-up continues it;
@@ -1055,6 +1133,12 @@ class TurnService:
             cost_usd=engine.profile.pricing.cost_usd(response.usage) if response.usage else None,
             timing=response.timing,
         )
+
+
+def _provider_trouble(error: ModelError | ToolLoopLimit) -> bool:
+    return isinstance(error, ModelError) and (
+        error.kind in _PROVIDER_TROUBLE or error.status in (401, 403)
+    )
 
 
 def _policy_text(fact: Fact) -> str:

@@ -351,15 +351,15 @@ Settings are typed and come from `VAGENT_*` environment variables or a `.env` fi
 | --- | --- |
 | Runtime | `VAGENT_RUNTIME__ENVIRONMENT`, `UVICORN_HOST`, `UVICORN_PORT`, `WEB_CONCURRENCY` |
 | HTTP | `VAGENT_HTTP__CORS_ORIGINS`, `VAGENT_HTTP__TRUSTED_PROXIES`, `VAGENT_HTTP__CLIENT_IP_HEADER`, `VAGENT_HTTP__SITE_DIR`, `VAGENT_HTTP__DOCS_DIR` |
-| Text model | `VAGENT_MODEL__PROTOCOL`, `VAGENT_MODEL__ROUTE`, `VAGENT_MODEL__MODEL_ID`, `VAGENT_MODEL__BASE_URL`, `VAGENT_MODEL__API_KEY`, `VAGENT_MODEL__TOOLS`, `VAGENT_MODEL__MAX_OUTPUT_TOKENS`, `VAGENT_MODEL__PRICE_*`; summaries: `VAGENT_SUMMARY_MODEL__*` |
+| Text model | `VAGENT_MODEL__PROTOCOL`, `VAGENT_MODEL__ROUTE`, `VAGENT_MODEL__MODEL_ID`, `VAGENT_MODEL__BASE_URL`, `VAGENT_MODEL__API_KEY`, `VAGENT_MODEL__TOOLS`, `VAGENT_MODEL__MAX_OUTPUT_TOKENS`, `VAGENT_MODEL__PRICE_*`; backup when its provider fails: `VAGENT_FALLBACK_MODEL__*`; summaries: `VAGENT_SUMMARY_MODEL__*` |
 | Database | `VAGENT_DATABASE__URL`, `VAGENT_DATABASE__POOL_SIZE`, `VAGENT_DATABASE__MAX_OVERFLOW` |
 | Identity and memory | `VAGENT_IDENTITY__TOKEN_SECRET`, `VAGENT_IDENTITY__TOKEN_DAYS`, `VAGENT_MEMORY__ENABLED`, `VAGENT_MEMORY__STORE_INFERRED`, `VAGENT_MEMORY__MIN_CONFIDENCE_TO_USE`, `VAGENT_MEMORY__RETENTION_DAYS`, `VAGENT_SESSIONS__LEASE_TTL_S` |
 | Retrieval | `VAGENT_RETRIEVAL__PRODUCTS_PROFILE`, `VAGENT_RETRIEVAL__POLICIES_PROFILE`, `VAGENT_RETRIEVAL__DOCS_PROFILE`, `VAGENT_RETRIEVAL__EMBEDDING_API_KEY`, `VAGENT_RETRIEVAL__VECTOR_DIR`, `VAGENT_RETRIEVAL__EMBEDDING_BUILD_*` |
-| Sites and shop | `VAGENT_SITES__EXTRA_FILE`, `VAGENT_COMMERCE__SECRETS_DIR`, `VAGENT_COMMERCE__TIMEOUT_S`, `VAGENT_COMMERCE__RETRIES`, `VAGENT_COMMERCE__REFRESH_S`, `VAGENT_COMMERCE__RECONCILE_EVERY_S`, `VAGENT_COMMERCE__WEBHOOK_MAX_BYTES`, `VAGENT_COMMERCE__EFFECT_SETTLE_S` |
-| Voice (native) | `VAGENT_VOICE__ENABLED`, `VAGENT_VOICE__SITES`, `VAGENT_VOICE__API_KEY`, `VAGENT_VOICE__TICKET_TTL_S`, `VAGENT_VOICE__MAX_CONNECTIONS`, `VAGENT_VOICE__MAX_CONNECTIONS_PER_IP`, `VAGENT_VOICE__MAX_RECONNECTS`, `VAGENT_VOICE__PRICE_*` |
+| Sites and shop | `VAGENT_SITES__EXTRA_FILE`, `VAGENT_SITES__ONLY`, `VAGENT_COMMERCE__SECRETS_DIR`, `VAGENT_COMMERCE__TIMEOUT_S`, `VAGENT_COMMERCE__RETRIES`, `VAGENT_COMMERCE__REFRESH_S`, `VAGENT_COMMERCE__RECONCILE_EVERY_S`, `VAGENT_COMMERCE__WEBHOOK_MAX_BYTES`, `VAGENT_COMMERCE__EFFECT_SETTLE_S` |
+| Voice (native) | `VAGENT_VOICE__ENABLED`, `VAGENT_VOICE__SITES`, `VAGENT_VOICE__API_KEY`, `VAGENT_VOICE__TICKET_TTL_S`, `VAGENT_VOICE__MAX_CONNECTIONS`, `VAGENT_VOICE__MAX_CONNECTIONS_PER_IP`, `VAGENT_VOICE__MAX_CONNECTIONS_PER_SITE`, `VAGENT_VOICE__MAX_RECONNECTS`, `VAGENT_VOICE__PRICE_*` |
 | Speech (cascade) | `VAGENT_SPEECH__STT_PROVIDER`, `VAGENT_SPEECH__STT_MODEL`, `VAGENT_SPEECH__STT_API_KEY`, `VAGENT_SPEECH__STT_ENDPOINTING_MS`, `VAGENT_SPEECH__STT_UTTERANCE_END_MS` |
 | WebRTC | `VAGENT_LIVEKIT__URL`, `VAGENT_LIVEKIT__BROWSER_URL`, `VAGENT_LIVEKIT__API_KEY`, `VAGENT_LIVEKIT__API_SECRET`, `VAGENT_LIVEKIT__ROOM_PREFIX` |
-| Limits | `VAGENT_LIMITS__TURNS_PER_MINUTE_PER_IP`, `VAGENT_LIMITS__TURNS_PER_MINUTE_PER_SITE`, `VAGENT_LIMITS__DAILY_TURN_CAP`, `VAGENT_LIMITS__BOOTSTRAPS_PER_MINUTE_PER_IP`, `VAGENT_LIMITS__MAX_BODY_BYTES` |
+| Limits | `VAGENT_LIMITS__TURNS_PER_MINUTE_PER_IP`, `VAGENT_LIMITS__TURNS_PER_MINUTE_PER_SITE`, `VAGENT_LIMITS__DAILY_TURN_CAP`, `VAGENT_LIMITS__DAILY_TURN_CAP_PER_SITE`, `VAGENT_LIMITS__MAX_CONCURRENT_TURNS`, `VAGENT_LIMITS__BOOTSTRAPS_PER_MINUTE_PER_IP`, `VAGENT_LIMITS__MAX_BODY_BYTES` |
 | Observability | `VAGENT_OBSERVABILITY__LOG_LEVEL`, `VAGENT_OBSERVABILITY__TURN_LEDGER_PATH`, `VAGENT_OBSERVABILITY__RESOURCE_LEDGER_PATH`, `VAGENT_OBSERVABILITY__OTLP_ENDPOINT`, `VAGENT_OBSERVABILITY__OTLP_AUTHORIZATION`, `VAGENT_OBSERVABILITY__TRACE_VISITOR_CONTENT`, `VAGENT_OBSERVABILITY__RETENTION_DAYS` |
 
 When a site goes over a limit it gets a `429` with `Retry-After`, and the widget tells the visitor. Behind a proxy, the client IP is read from its header only for requests that come from `VAGENT_HTTP__TRUSTED_PROXIES`.
@@ -384,19 +384,19 @@ deploy/release.sh /opt/vagent/releases/<commit>   # install, switch, restart, wa
 - Run one worker per service (`WEB_CONCURRENCY=1`). Live voice sessions are held in the process.
 - The `Dockerfile` builds the same service as a container image.
 
-Lifecycle and branches are covered in [`docs/ENVIRONMENTS.md`](docs/ENVIRONMENTS.md); hosting notes are in `docs/deployment/`.
+Lifecycle and branches are covered in [`docs/ENVIRONMENTS.md`](docs/ENVIRONMENTS.md); hosting notes and the operator's runbooks are in [`docs/deployment/`](docs/deployment/RUNBOOKS.md).
 
 ---
 
 ## Roadmap
 
-Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a help site, native and cascade voice, the voice widget) are done. Release 3 has started: P10 and P11 are done, P12 is next.
+Release 1 (text agent, durable state, deployment) and Release 2 (a real shop, a help site, native and cascade voice, the voice widget) are done. Release 3 (orchestration, voice execution modes, production hardening) is done.
 
 | Phase | Goal |
 | --- | --- |
 | **P10** (done) | Orchestration: a router sends each turn to a role with its own context; a return request is a durable PostgreSQL workflow, measured against a LangGraph build of the same flow, which is kept as an optional backend ([ADR 0014](docs/adr/0014-orchestration.md)) |
 | **P11** (done) | How voice work is executed: direct (default), a small hybrid front that delegates, or auto; a returns specialist and one step up to a stronger model, all by configuration ([ADR 0015](docs/adr/0015-voice-execution.md), [measurements](docs/phases/P11.md)) |
-| **P12** | Production V2-FULL: security review, capacity, deployment modes and total cost of ownership |
+| **P12** (done) | Production hardening: failure drills, fallback model, admission limits, measured capacity and cost per voice minute, shared or dedicated deployment, runbooks ([P12](docs/phases/P12.md)) |
 
 Every phase fixes its targets and evaluation set before any code is written, and ends at a numeric gate.
 

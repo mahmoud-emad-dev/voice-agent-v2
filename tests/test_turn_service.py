@@ -10,9 +10,16 @@ import pytest
 from tests.test_prompts import OVERLAY_ENTRY, with_overlay
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.application import turn_service
 from vagent.application.context import ContextBudget
 from vagent.application.model_profiles import ModelProfile, Pricing
-from vagent.application.ports import ModelError, ModelResponse, ToolCall, UnknownSession
+from vagent.application.ports import (
+    ModelError,
+    ModelResponse,
+    StateUnavailable,
+    ToolCall,
+    UnknownSession,
+)
 from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
@@ -27,8 +34,9 @@ from vagent.application.turn_service import (
     TurnService,
     UnknownSite,
 )
-from vagent.bootstrap import load_catalogs, load_policies, load_sites
-from vagent.domain.sessions import Scope, SessionMessage
+from vagent.bootstrap import build_turn_service, load_catalogs, load_policies, load_sites
+from vagent.config import Settings
+from vagent.domain.sessions import Scope, SessionKey, SessionMessage
 from vagent.domain.turns import Message, TurnRequest, Usage
 from vagent.observability.measurement import TurnRecord
 
@@ -442,7 +450,7 @@ async def test_a_tool_turn_runs_the_tool_and_records_the_breakdown() -> None:
     assert result.reply == "Cheapest laptop is ..."
     assert [(t.name, t.status) for t in result.tools] == [("search_products", "ok")]
     (record,) = records
-    assert record.schema_version == 7 and record.tools_version and record.tool_schema_tokens
+    assert record.schema_version == 8 and record.tools_version and record.tool_schema_tokens
     assert record.tool_rounds == 1 and record.model_calls == 2
     (call,) = record.tool_calls
     assert call.args == {"category": "laptops", "sort": "price_asc", "limit": 5}
@@ -500,3 +508,44 @@ async def test_verified_events_drive_the_page_and_are_traced() -> None:
         ("show_products", ["NB-SW-001", "NB-SW-002"], "event"),
         ("highlight_products", ["NB-SW-001"], "reply_names"),
     ]
+
+
+@pytest.mark.anyio
+async def test_a_database_that_is_busy_at_the_end_of_a_turn_does_not_lock_the_conversation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Busy(InMemorySessionStore):
+        refusals = 2
+
+        async def release_turn(self, key: SessionKey, token: str) -> None:
+            if self.refusals:
+                self.refusals -= 1
+                raise StateUnavailable("TimeoutError")
+            await super().release_turn(key, token)
+
+    monkeypatch.setattr(turn_service, "RELEASE_RETRIES_S", (0.01, 0.01, 0.01))
+    store = Busy(idle_ttl_s=600, max_sessions=10)
+    service = build_turn_service(Settings(_env_file=None), FakeTextModel(), sessions=store)
+    first = await service.handle(TurnRequest(site_id="demo-perfume", message="hi"))
+    again = TurnRequest(site_id="demo-perfume", session_id=first.session_id, message="and?")
+    with pytest.raises(SessionBusy):  # the release is still being retried
+        await service.handle(again)
+    async with asyncio.timeout(5):
+        await service.aclose()  # waits for what outlives its turn
+    assert (await service.handle(again)).recent_messages == 2
+
+
+@pytest.mark.anyio
+async def test_shutdown_does_not_wait_for_a_database_that_stays_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Gone(InMemorySessionStore):
+        async def release_turn(self, key: SessionKey, token: str) -> None:
+            raise StateUnavailable("OperationalError")
+
+    monkeypatch.setattr(turn_service, "CLOSE_WAIT_S", 0.05)
+    store = Gone(idle_ttl_s=600, max_sessions=10)
+    service = build_turn_service(Settings(_env_file=None), FakeTextModel(), sessions=store)
+    await service.handle(TurnRequest(site_id="demo-perfume", message="hi"))
+    async with asyncio.timeout(2):  # the retries alone would take two minutes
+        await service.aclose()

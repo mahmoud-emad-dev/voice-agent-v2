@@ -20,7 +20,7 @@ from starlette.responses import Response
 from starlette.types import Scope as AsgiScope
 
 from vagent import __version__
-from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits
+from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits, TurnSlots
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
 from vagent.adapters.inbound.http.voice import VoiceTickets
@@ -132,8 +132,13 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
         strong_model = None
         if settings.strong_model and model is None:
             strong_model = build_model(settings.strong_model)
+        fallback_model = None
+        if settings.fallback_model and model is None:
+            fallback_model = build_model(settings.fallback_model)
         loaded.append("model")
-        sites = app.state.sites = load_sites(extra=settings.sites.extra_file)
+        sites = app.state.sites = load_sites(
+            extra=settings.sites.extra_file, only=settings.sites.only
+        )
         if engine is None and any(site.commerce for site in sites.values()):
             raise ValueError("a site with a commerce backend needs database.url (its catalog)")
         sessions, preferences = None, None
@@ -202,6 +207,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             record=_recorder(settings, exporter),
             summary_model=summary_model,
             strong_model=strong_model,
+            fallback_model=fallback_model,
             sessions=sessions,
             preferences=preferences,
             sites=sites,
@@ -248,7 +254,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             await text_model.aclose()
             if tts is not None:
                 await tts.aclose()
-            for extra in (summary_model, strong_model):
+            for extra in (summary_model, strong_model, fallback_model):
                 if extra:
                     await extra.aclose()
             if engine:
@@ -266,6 +272,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.webhook_secrets = {}
     app.state.tokens = _visitor_tokens(settings)
     app.state.limits = TurnLimits(settings.limits)
+    app.state.turn_slots = TurnSlots(settings.limits.max_concurrent_turns)
     app.state.voice_port = None
     app.state.voice_usage = InMemoryVoiceUsage()
     # The cascade lane's speech providers; None: that lane cannot start here.
@@ -275,6 +282,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
     app.state.voice_sessions = {}  # session id -> voice.Live
+    app.state.voice_lane_rests = {}  # lane -> until when a failed provider is left alone
     app.state.livekit_rooms = {}  # room name -> livekit.Room
     app.state.voice_pricing = VoicePricing(
         text_in=settings.voice.price_text_in_per_m,
@@ -286,7 +294,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     # browser read the answers; the boundary is the bootstrap's origin check (widget.py).
     merchants = [
         origin
-        for site in load_sites(extra=settings.sites.extra_file).values()
+        for site in load_sites(extra=settings.sites.extra_file, only=settings.sites.only).values()
         for origin in site.allowed_origins
     ]
     if origins := list(dict.fromkeys([*settings.http.cors_origins, *merchants])):

@@ -5,7 +5,7 @@ Switching the model is a settings change; nothing in the application layer chang
 
 import time
 import tomllib
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from datetime import timedelta
 from functools import partial
 from pathlib import Path
@@ -30,6 +30,7 @@ from vagent.application.page_context import PagePolicy
 from vagent.application.ports import (
     CommercePort,
     EmbeddingPort,
+    ModelError,
     PreferenceStore,
     SessionStore,
     TextModelPort,
@@ -79,15 +80,22 @@ EMBEDDING_ROUTES = {"gemini": "https://generativelanguage.googleapis.com/v1beta"
 logger = structlog.stdlib.get_logger("vagent")
 
 
-def load_sites(path: Path = SITES_FILE, extra: Path | None = None) -> dict[str, Site]:
+def load_sites(
+    path: Path = SITES_FILE, extra: Path | None = None, only: Collection[str] = ()
+) -> dict[str, Site]:
     """The packaged site profiles, plus a server-local file's (a real store's address stays
-    out of the repository). A site id in both is a configuration error."""
+    out of the repository). A site id in both is a configuration error. `only`: serve these
+    and no others."""
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     if extra is not None:
         more = tomllib.loads(extra.read_text(encoding="utf-8"))
         if twice := set(data) & set(more):
             raise ValueError(f"sites defined twice: {', '.join(sorted(twice))}")
         data |= more
+    if only:
+        if unknown := set(only) - set(data):
+            raise ValueError(f"sites.only names unknown sites: {', '.join(sorted(unknown))}")
+        data = {site_id: data[site_id] for site_id in only}
     return {site_id: Site(site_id=site_id, **fields) for site_id, fields in data.items()}
 
 
@@ -319,8 +327,10 @@ async def build_retrieval(
     policies: Mapping[str, PolicyBook],
 ) -> Retrieval:
     """Build each site's retrievers. A dense leg loads its unit vectors from the cache or
-    embeds them now, so the first visitor never waits on indexing; a failure here stops
-    the startup (a configured dense leg that cannot be built is a configuration error)."""
+    embeds them now, so the first visitor never waits on indexing. A provider that is down
+    or over its quota does not stop the startup: a profile with a lexical leg serves on that
+    leg alone (its results say so) until the next start, which resumes the saved build. Any
+    other failure (a refused key, an unknown model) does: that is a configuration error."""
     profiles = load_retrieval_profiles()
     embedders: dict[str, EmbeddingPort] = {}
 
@@ -359,6 +369,13 @@ async def build_retrieval(
         started = time.perf_counter()
         try:
             index, build = await build_index(docs, builder, settings.vector_dir, pacing)
+        except ModelError as error:
+            outage = error.kind in ("rate_limited", "timeout", "unavailable")
+            if not (outage and p.lexical.enabled):
+                raise
+            logger.error("dense index not built: lexical search only until the next start",
+                         profile=p.label, model=space, error_kind=error.kind)  # fmt: skip
+            return None
         finally:
             await builder.aclose()
         logger.info("dense index ready", profile=p.label, model=space, cached=build.cached,
@@ -396,6 +413,7 @@ def build_turn_service(
     *,
     summary_model: TextModelPort | None = None,
     strong_model: TextModelPort | None = None,
+    fallback_model: TextModelPort | None = None,
     sessions: SessionStore | None = None,
     preferences: PreferenceStore | None = None,
     record: Callable[[TurnRecord], None] | None = None,
@@ -411,6 +429,8 @@ def build_turn_service(
     app passes the PostgreSQL store when a database is configured);
     `preferences` to a new in-memory store (PostgreSQL likewise);
     `strong_model`: what delegated work may escalate to (settings strong_model describes it);
+    `fallback_model`: what answers when the turn model's provider fails (settings
+    fallback_model describes it);
     `record` (turn records) to appending to the configured turn ledger; site data to the
     fixtures; no `retrieval`: free-text search uses the catalog's word matching."""
     if sessions is None:
@@ -463,6 +483,14 @@ def build_turn_service(
                 build_profile(strong_model.info, settings.strong_model or settings.model),
             )
             if strong_model
+            else None
+        ),
+        fallback=(
+            (
+                fallback_model,
+                build_profile(fallback_model.info, settings.fallback_model or settings.model),
+            )
+            if fallback_model
             else None
         ),
         execution=ExecutionPolicy(

@@ -59,6 +59,13 @@ class LimitSettings(_Group):
     # Turns of all visitors per UTC day; past it the widget says the demo is resting.
     # 0: no daily cap.
     daily_turn_cap: int = Field(default=500, ge=0)
+    # The same for each site, so one site of a shared deployment cannot spend the day of all
+    # the others. 0: only the total above.
+    daily_turn_cap_per_site: int = Field(default=0, ge=0)
+    # Typed turns running at once in this process; one more is told "busy" at once (503).
+    # Measured: about 22 at once were served with room to spare; at about 67 the database
+    # pool (4 + 2) was full and turns waited for a connection until they failed.
+    max_concurrent_turns: int = Field(default=32, ge=1)
     # Largest request body; a turn with a full page state is a few kilobytes.
     max_body_bytes: int = Field(default=65536, gt=0)
     # Widget bootstraps per client IP (each page load asks for its visitor token once).
@@ -286,6 +293,9 @@ class SitesSettings(_Group):
     # A server-local TOML file of more sites (same format), read at startup: a real store's
     # address stays out of the repository. A site id in both files is an error.
     extra_file: Path | None = None
+    # The only sites this deployment serves; empty: all of them, the packaged demo sites
+    # included. A deployment dedicated to one client names that client's sites here.
+    only: list[str] = []
 
 
 class CommerceSettings(_Group):
@@ -335,10 +345,15 @@ class VoiceSettings(_Group):
     # Open voice connections this process serves at once (each holds a provider socket and
     # streams audio both ways); one more is refused with voice_busy. A LiveKit room counts
     # once, from its creation; a visitor has at most one (a new one replaces its earlier).
-    max_connections: int = Field(default=4, ge=1, le=50)
-    # Of those, how many one client address may hold. Visitors behind one shared address
-    # (an office, a carrier's NAT) share it too: a third one there waits for a slot.
-    max_connections_per_ip: int = Field(default=2, ge=1, le=50)
+    # One process has about 1.5 cores of work in it and a native session over LiveKit takes
+    # about 0.7, so two; a lighter setup may allow more, once measured.
+    max_connections: int = Field(default=2, ge=1, le=50)
+    # Of those, how many one site may hold (a shared deployment). None: all of them.
+    max_connections_per_site: int | None = Field(default=None, ge=1, le=50)
+    # And how many one client address may hold, below the total so that one address cannot
+    # take every slot. Visitors behind one shared address (an office, a carrier's NAT) share
+    # it: the next one there waits for a slot.
+    max_connections_per_ip: int = Field(default=1, ge=1, le=50)
     # Seconds of voice a visitor, and a whole site, may use per UTC day (both lanes; counted
     # when a connection ends, checked before a ticket or room is issued with the time of the
     # sessions still running added, so each running session can overrun by at most its own
@@ -466,6 +481,9 @@ class Settings(BaseSettings):
     # A stronger (slower, dearer) model some delegated work may be repeated on; None: no
     # escalation. The same model with more `reasoning_effort` counts.
     strong_model: ModelSettings | None = None
+    # The approved second model, at another provider: it answers a turn the first model's
+    # provider failed (timeout, quota, outage). None: such a turn fails and says so.
+    fallback_model: ModelSettings | None = None
 
     @model_validator(mode="after")
     def _real_model_outside_development(self) -> Self:
@@ -475,6 +493,7 @@ class Settings(BaseSettings):
             ("model", self.model),
             ("summary_model", self.summary_model),
             ("strong_model", self.strong_model),
+            ("fallback_model", self.fallback_model),
         ):
             if model is None:
                 continue
@@ -494,10 +513,13 @@ class Settings(BaseSettings):
         if self.database.pool_size + self.database.max_overflow > 10:
             raise ValueError("database.pool_size + database.max_overflow exceeds 10 connections")
         slowest_turn_s = self.model.timeout_s * (self.tools.max_rounds + 2)
+        if self.fallback_model:  # the whole answer once more, on the backup
+            slowest_turn_s += self.fallback_model.timeout_s * (self.tools.max_rounds + 1)
         if self.sessions.lease_ttl_s <= slowest_turn_s:
             raise ValueError(
                 f"sessions.lease_ttl_s must exceed the slowest turn ({slowest_turn_s:g} s:"
-                " model.timeout_s x (tools.max_rounds + 2))"
+                " model.timeout_s x (tools.max_rounds + 2), and with a fallback_model its"
+                " timeout_s x (tools.max_rounds + 1))"
             )
         if self.sessions.keep_recent_messages > self.context.recent_max_messages:
             raise ValueError("sessions.keep_recent_messages exceeds context.recent_max_messages")

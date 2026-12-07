@@ -62,7 +62,12 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any
     contexts: list[Any] = []
 
     def make(
-        *, sites: list[str], livekit_on: bool = True, max_connections: int = 4, extra: str = ""
+        *,
+        sites: list[str],
+        livekit_on: bool = True,
+        max_connections: int = 4,
+        extra: str = "",
+        **voice: Any,
     ) -> Any:
         site_file = tmp_path / f"sites-{len(contexts)}.toml"
         site_file.write_text(extra, encoding="utf-8")
@@ -75,6 +80,8 @@ def make_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Any
                 "api_key": "voice-key-0123456789",
                 "sites": sites,
                 "max_connections": max_connections,
+                "max_connections_per_ip": 2,
+                **voice,
             },
             livekit=(
                 {
@@ -198,6 +205,17 @@ def test_one_address_holds_only_its_share_of_the_slots(
     third = room("203.0.113.7")
     assert (third.status_code, third.json()["detail"]["code"]) == (503, "voice_busy")
     assert room("198.51.100.9").status_code == 200
+
+
+def test_one_site_holds_only_its_share_of_the_slots(make_client: Any) -> None:
+    client = make_client(sites=["demo-electronics", "demo-docs"], max_connections_per_site=1)
+
+    def room(site: str) -> int:
+        answer = Visitor(client, site).post("/api/v1/voice/livekit", json={})
+        return int(answer.status_code)
+
+    assert [room("demo-electronics") for _ in range(2)] == [200, 503]
+    assert room("demo-docs") == 200  # the other site's slot is still there
 
 
 def test_a_live_room_takes_one_slot_not_two(

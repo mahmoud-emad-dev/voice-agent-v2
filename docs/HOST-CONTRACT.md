@@ -35,6 +35,11 @@ Without it a first-time shopper's cart token names a cart the browser does not h
 confirmed line lands where the shopper never sees it ([ADR 0009](adr/0009-shop-cart.md),
 amendment). The widget checks the browser's own cart before it says "added".
 
+**When the service is full or a provider is down** the host has nothing to do: the widget says so in
+the visitor's language and keeps their text. The server answers 503 `busy` with `Retry-After` when too
+many turns run at once or no voice slot is free, and 429 over a rate limit; a call whose provider
+fails ends with a message asking the visitor to type.
+
 On load the widget reads `GET /api/v1/widget/config`. When the deployment keeps visitor
 text (`visitor_text_days` set), it shows a one-line notice with the period before the
 first message.

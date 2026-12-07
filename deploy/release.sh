@@ -2,8 +2,10 @@
 # Switch a machine to one release and prove it, or roll back. Run as root on the machine
 # that runs the service, after the release is unpacked in its own folder:
 #   deploy/release.sh <release-dir> [--drill-fail]
-# Installs it (install.sh), installs the systemd units, points `current` at it, restarts
-# the service and waits for /health/ready. A start that crashes or fails is a failed
+# Installs it (install.sh) and runs its preflight (settings, site files, schema) while the
+# running service is untouched: a release that cannot start with these settings or this
+# database stops there, exit 1. Then installs the systemd units, points `current` at it,
+# restarts the service and waits for /health/ready. A start that crashes or fails is a failed
 # release at once (no waiting out the whole window): `current` goes back to the previous
 # release, which must be ready again. --drill-fail makes this start fail on purpose, to
 # time the rollback. Exit 0 only when the new release is serving.
@@ -23,6 +25,13 @@ show() { systemctl show "$service" -p "$1" --value; }
 log() { echo "release: $*"; }
 
 "$release/deploy/install.sh" "$release"
+# As the service will run: its user, its folder, its settings file read by systemd itself.
+# Rolling back would not help here: the previous release reads the same settings file.
+if ! systemd-run --quiet --wait --pipe --collect -p User=vagent -p Group=vagent \
+    -p WorkingDirectory="$release" -p EnvironmentFile="$etc/vagent.env" \
+    "$release/.venv/bin/python" -m vagent.preflight; then
+  log "preflight failed: nothing was changed, the running release keeps serving"; exit 1
+fi
 for unit in vagent.service vagent-prune.service vagent-prune.timer \
             vagent-db-backup.service vagent-db-backup.timer \
             vagent-catalog.service vagent-catalog.timer; do

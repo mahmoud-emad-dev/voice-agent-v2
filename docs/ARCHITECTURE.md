@@ -250,6 +250,14 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 - Contracts: `domain/delegation.py` (`DelegationRequest`, `DelegatedResult`), `domain/specialists.py` (`SpecialistProfile`). A site lists its `specialists`; the deployment sets `VAGENT_EXECUTION__*` and, for escalation, `VAGENT_STRONG_MODEL__*`.
 - Records: `delegation` (path, reason, role, specialist, tier, escalation, attempts with tokens and list price, why it was dropped, time to cancel), joined to its voice turn and backend turns by `delegation_id`. With `VAGENT_EXECUTION__DEMO` (refused in production) a connection may pick its mode and the widget shows the path.
 
+## When something fails or is full (P12)
+- **A model's provider fails:** `TurnService` may start the turn over once on the next approved model: the stronger falls back to the ordinary one, the ordinary one to `VAGENT_FALLBACK_MODEL__*`. Only while the visitor has seen nothing of the answer and no tool has written anything. The failed model rests for 30 s. Both attempts are records of the same turn (`fallback_from`).
+- **The backend of hybrid voice is down:** with no fallback model, new connections open as direct, so the voice model does the work itself (`execution_reason: backend_model_down`).
+- **A voice lane's provider fails:** the call ends with a message to type; for a minute new calls start on the site's `fallback_lane`. A lane never changes inside a call.
+- **A turn lease that could not be released** (the database was busy) is released again in the background until it works or the lease has run out; shutdown waits at most 10 s for it.
+- **Admission:** at most `VAGENT_LIMITS__MAX_CONCURRENT_TURNS` typed turns at once; the next is told `busy` (503, `Retry-After`) before it costs anything. Voice: two calls a process, one per client address, optionally fewer per site.
+- `/health/ready` names these in `degraded` without turning unready.
+
 ## HTTP routing
 - `router.py` only composes routers; each endpoint group has its own module (`health.py`, `turns.py`).
 - Infrastructure endpoints are unversioned: `/health/live` (the process answers HTTP; no work) and `/health/ready` (every startup part loaded: database, model, sites, catalogs, retrieval index, turn service; until then 503 with the missing parts by name). With a database configured, each probe also runs one bounded query: an unreachable database, or a schema not at the version the release needs, answers 503 with `database` missing. Nothing else outside the process is probed.
