@@ -220,8 +220,10 @@ _PROVIDER_TROUBLE = frozenset({"timeout", "rate_limited", "unavailable"})
 # an outage costs one visitor the wait, not every visitor.
 MODEL_REST_S = 30.0
 # When a finished turn could not free its session (the database was busy or restarting), it
-# tries again after each of these waits.
-RELEASE_RETRIES_S = (0.5, 1.0, 2.0, 4.0, 8.0)
+# tries again after each of these waits: about as long as the default lease lasts.
+RELEASE_RETRIES_S = (0.5, 1.0, 2.0, 4.0, 8.0, *(15.0,) * 7)
+# At shutdown, unfinished records and releases get this long (systemd kills after 30 s).
+CLOSE_WAIT_S = 10.0
 
 
 @dataclass(frozen=True)
@@ -313,9 +315,11 @@ class TurnService:
         self.voice_active: dict[str, str] = {}
 
     async def aclose(self) -> None:
-        """Let late records and lease releases finish (each wait is bounded)."""
+        """Let late records and lease releases finish, for a bounded time."""
         if self._pending:
-            await asyncio.gather(*self._pending, return_exceptions=True)
+            _, late = await asyncio.wait(set(self._pending), timeout=CLOSE_WAIT_S)
+            for task in late:
+                task.cancel()
 
     async def handle(
         self,

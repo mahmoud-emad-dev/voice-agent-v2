@@ -533,3 +533,19 @@ async def test_a_database_that_is_busy_at_the_end_of_a_turn_does_not_lock_the_co
     async with asyncio.timeout(5):
         await service.aclose()  # waits for what outlives its turn
     assert (await service.handle(again)).recent_messages == 2
+
+
+@pytest.mark.anyio
+async def test_shutdown_does_not_wait_for_a_database_that_stays_away(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Gone(InMemorySessionStore):
+        async def release_turn(self, key: SessionKey, token: str) -> None:
+            raise StateUnavailable("OperationalError")
+
+    monkeypatch.setattr(turn_service, "CLOSE_WAIT_S", 0.05)
+    store = Gone(idle_ttl_s=600, max_sessions=10)
+    service = build_turn_service(Settings(_env_file=None), FakeTextModel(), sessions=store)
+    await service.handle(TurnRequest(site_id="demo-perfume", message="hi"))
+    async with asyncio.timeout(2):  # the retries alone would take two minutes
+        await service.aclose()
