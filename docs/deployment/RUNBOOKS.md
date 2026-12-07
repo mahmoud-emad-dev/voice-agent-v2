@@ -7,7 +7,7 @@ know it worked. Commands run as root on the machine that runs the service, unles
 cd /opt/vagent/current                       # the live release
 journalctl -u vagent -n 200 --no-pager       # the service's log
 curl -s localhost:8000/health/ready          # what is missing, what is degraded
-systemctl restart vagent                     # the only way a changed setting takes effect
+systemctl restart vagent                     # a changed setting takes effect; see Change a setting
 ```
 
 Settings are in `/etc/vagent/vagent.env` (root only; names in `deploy/vagent.env.example`). A restart ends
@@ -34,6 +34,23 @@ Once a day, look at: `/health/ready`, `systemctl list-timers 'vagent-*'`, `syste
    starts with these settings and this schema; a bad setting or a missing migration stops it there with nothing changed. Then it
    switches, waits for ready, and goes back by itself if the start fails. Exit 0 means the new release serves.
 4. Open the site, send one typed question that needs a tool, and one spoken question if voice is on.
+
+### Change a setting
+A value the service refuses stops its next start, and nothing goes back by itself. So check a copy first:
+1. `cp -p /etc/vagent/vagent.env /etc/vagent/vagent.env.new` and edit the copy.
+2. Check it as the service will read it; it must print `preflight: ok`. If not, the service has not been touched:
+   ```bash
+   cd /opt/vagent/current
+   systemd-run --wait --pipe --collect -p User=vagent -p Group=vagent -p WorkingDirectory="$(pwd -P)" \
+     -p EnvironmentFile=/etc/vagent/vagent.env.new "$(pwd -P)/.venv/bin/python" -m vagent.preflight
+   ```
+3. Keep the old file until the service is ready, then delete it (it holds keys): `cp -p /etc/vagent/vagent.env /etc/vagent/vagent.env.old`,
+   `mv /etc/vagent/vagent.env.new /etc/vagent/vagent.env`, `systemctl restart vagent`, and wait for `/health/ready`.
+
+**It stays down after a bad value:** put the old file back, then `systemctl reset-failed vagent` and `systemctl start vagent`.
+After 3 starts in 10 minutes systemd refuses any start until it is reset.
+**"lease_ttl_s must exceed the slowest turn":** a longer model timeout or a fallback model makes the slowest turn longer. The message
+gives the seconds; set `VAGENT_SESSIONS__LEASE_TTL_S` above them.
 
 ### Rollback
 A release that starts but misbehaves: `deploy/release.sh /opt/vagent/releases/<previous>`. Keep the sites file of each
