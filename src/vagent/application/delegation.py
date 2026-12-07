@@ -66,6 +66,9 @@ FIRST_ATTEMPT_SHARE = 0.6
 _NO_ANSWER = frozenset(
     {"timeout", "error", "invalid_args", "unknown_tool", "unavailable", "loop_limit"}
 )
+# Of those, our side broke: what the model says next rests on nothing (after invalid
+# arguments it may rightly ask the visitor for what is missing).
+_BROKE = frozenset({"timeout", "error", "unavailable"})
 
 # The visitor says something about the product's state. The shop's yes to a return covers only
 # the order and the dates, so the two together need the policy read with care.
@@ -400,6 +403,9 @@ class Delegations:
         reply = turn.result.reply.strip()
         if {"unsupported_number", "amount_in_words"} & set(doubts):
             reply = ""  # its facts are still given: the front answers from those
+        asks = reply.endswith(("?", "؟"))
+        if "tools_failed" in doubts and not asks and _BROKE & {e.status for e in turn.executions}:
+            reply = ""  # nothing was found out or prepared: the front says it did not work
         done = [e for e in turn.executions if e.status == "ok" and e.result is not None]
         facts = tuple(
             Fact(source=e.name, evidence_ids=_evidence_ids(e), data=e.result or {}) for e in done
@@ -410,7 +416,7 @@ class Delegations:
         action: NextAction = "none"
         if proposal:
             action = "confirm_on_card"
-        elif reply.endswith(("?", "؟")):
+        elif asks:
             action = "answer_question"
         if not reply and not done:
             return self._outcome(job, "failed", doubts)

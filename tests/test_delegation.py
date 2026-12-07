@@ -21,6 +21,7 @@ from vagent.application.grounding import unsupported_numbers
 from vagent.application.ports import (
     ModelError,
     ModelResponse,
+    StateUnavailable,
     TextSink,
     ToolCall,
     ToolHandler,
@@ -518,6 +519,26 @@ async def test_the_returns_specialist_gets_its_evidence_and_only_its_tools(
         assert (record.path, record.specialist) == ("hybrid_specialist", "support_returns")
         assert record.model_tier == "cheap" and record.escalation is None
         assert run.shop.asked == 0  # asking whether it can be returned requests nothing
+
+
+async def test_a_return_that_could_not_be_prepared_is_not_told_as_waiting_for_a_click(
+    postgres: Postgres, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with shop_world(postgres) as run:
+
+        async def gone(*_: Any) -> Any:
+            raise StateUnavailable("OperationalError")
+
+        assert run.engine is not None
+        monkeypatch.setattr(run.engine, "start", gone)  # the database went away
+        model = FakeTextModel(scripts=[[[REQUEST], "Please confirm on the card."]])
+        w = await returning(run, model)
+        _, conn = await w.start()
+        conn.emit(InputText(WORDS), ask("returns", "return the headphones"), TurnDone())
+        (reply,) = await replies(conn)
+        await w.stop()
+        assert reply.content["status"] == "failed"
+        assert "confirm on the card" not in str(reply.content)
 
 
 async def test_a_doubtful_first_attempt_is_repeated_once_on_the_stronger_model(
