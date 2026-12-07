@@ -786,7 +786,10 @@ def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Pat
         assert (box(page, ".panel")["x"], box(page, ".panel")["y"]) == (32, 8)
         drag(page, "h2", (3000, 3000))
         page.set_viewport_size({"width": 900, "height": 700})  # a smaller window: still inside
-        page.wait_for_function("innerWidth === 900")  # its resize event has run by then
+        page.wait_for_function(  # the widget moves it when the resize event arrives
+            f"""() => {WIDGET}.shadowRoot.querySelector('.panel')
+                .getBoundingClientRect().right === 892"""
+        )
         panel = box(page, ".panel")
         assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] == 692
         page.locator("agent-widget h2").dblclick()  # back to its corner
