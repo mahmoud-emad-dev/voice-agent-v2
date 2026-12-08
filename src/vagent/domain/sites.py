@@ -6,7 +6,7 @@ never belong here; they arrive later through tools and retrieval.
 """
 
 import re
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -112,6 +112,34 @@ class VoiceProfile(BaseModel):
         return self
 
 
+class Greeting(BaseModel):
+    """The widget's opening words for a site: fixed text the widget shows, never a model call
+    and never sound. Shown once per browser session (not again on navigation, reconnect or
+    reload)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    # The opening line in the conversation, per language (it names the site and what the
+    # assistant can do); a language left out uses the widget's own default line.
+    ar: str | None = Field(default=None, min_length=1, max_length=400)
+    en: str | None = Field(default=None, min_length=1, max_length=400)
+    # For a visitor this site has seen before (a kept visitor token).
+    returning_ar: str | None = Field(default=None, min_length=1, max_length=400)
+    returning_en: str | None = Field(default=None, min_length=1, max_length=400)
+    # The short note beside the closed launcher; None: the opening line.
+    nudge_ar: str | None = Field(default=None, min_length=1, max_length=120)
+    nudge_en: str | None = Field(default=None, min_length=1, max_length=120)
+    # Opening the panel on an empty conversation shows the greeting as the assistant's line.
+    on_open: bool = True
+    # A short note beside the closed launcher after this many seconds on the site; None: none.
+    nudge_after_s: int | None = Field(default=None, ge=3, le=120)
+    # Page events the site approves to show that note at once (the page dispatches
+    # `vagent:greet` with {detail: {event}}), e.g. "added_to_cart".
+    events: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,31}$")]] = Field(
+        default=[], max_length=5
+    )
+
+
 class Site(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -159,6 +187,8 @@ class Site(BaseModel):
     # Days after delivery a return may be requested through the agent; None: returns off.
     # Needs a commerce backend that records returns (WooCommerce does not: see its adapter).
     returns_window_days: int | None = Field(default=None, ge=1, le=365)
+    # The widget's opening words; None: the widget's default line, no nudge.
+    greeting: Greeting | None = None
 
     @field_validator("roles")
     @classmethod

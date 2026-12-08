@@ -27,6 +27,12 @@ setup (model, system instruction) -> the bounded history and the user message as
   limit replies are the only brake.
 - Errors arrive as WebSocket close codes: 1007 invalid request, 1008 policy or auth,
   1011 internal error or quota ("exceeded your current quota").
+- Spare session (`spare_session_s`, off by default): connect + setup take about 0.4 s of a
+  ~1 s time to first text. After a turn, one session is set up again with
+  the same setup and kept idle for that long; the next turn with the same setup (same
+  site prompt and tools) takes it. Measured: an idle session survives 70 s; no tokens are
+  reported until a message is sent; Live reported no cached input tokens, even within one
+  session, so the spare saves time, not tokens.
 """
 
 import asyncio
@@ -64,6 +70,7 @@ class GeminiLiveTextModel:
         timeout_s: float,
         usage_wait_s: float = 12.0,
         max_reply_s: float = 60.0,
+        spare_session_s: float = 0.0,
     ) -> None:
         self.info = ModelInfo(route=route, protocol="gemini_live", model_id=model_id, lane="live")
         self._url = url
@@ -73,9 +80,67 @@ class GeminiLiveTextModel:
         self._timeout_s = timeout_s
         self._usage_wait_s = usage_wait_s
         self._max_reply_s = max(max_reply_s, timeout_s)  # the hard total, whatever arrives
+        self._spare_s = spare_session_s
+        # (setup text, session, monotonic expiry): at most one, taken by the next turn.
+        self._spare: tuple[str, ClientConnection, float] | None = None
+        self._spare_task: asyncio.Task[None] | None = None
+        self.spare_used = 0  # turns that skipped connect + setup (for measurements)
 
     async def aclose(self) -> None:
-        return None  # a session per turn: nothing stays open between turns
+        if self._spare_task is not None:
+            self._spare_task.cancel()
+        await self._drop_spare()
+
+    async def _drop_spare(self) -> None:
+        spare, self._spare = self._spare, None
+        if spare is not None:
+            await _close(spare[1])
+
+    async def _session(self, setup: str) -> ClientConnection:
+        """The spare session when it fits this turn, else a new one, set up."""
+        spare, self._spare = self._spare, None
+        if spare is not None:
+            key, session, expires = spare
+            if self._spare_task is not None:
+                self._spare_task.cancel()  # its expiry no longer applies
+            if key == setup and time.monotonic() < expires and session.state.name == "OPEN":
+                self.spare_used += 1
+                return session
+            await _close(session)
+        return await self._new_session(setup)
+
+    async def _new_session(self, setup: str) -> ClientConnection:
+        session = await connect(
+            self._url,
+            additional_headers=self._headers,
+            open_timeout=self._timeout_s,
+            max_size=None,  # audio frames can exceed the 1 MiB default
+        )
+        try:
+            await session.send(setup)
+            if "setupComplete" not in decode(await session.recv()):
+                raise ModelError("malformed", "the session did not confirm the setup")
+        except BaseException:
+            await _close(session)
+            raise
+        return session
+
+    def _prepare_spare(self, setup: str) -> None:
+        if self._spare_s <= 0 or (self._spare_task is not None and not self._spare_task.done()):
+            return
+
+        async def prepare() -> None:
+            try:
+                session = await self._new_session(setup)
+            except Exception:  # a spare is only a head start: the next turn opens its own
+                return
+            await self._drop_spare()
+            self._spare = (setup, session, time.monotonic() + self._spare_s)
+            await asyncio.sleep(self._spare_s)
+            if self._spare is not None and self._spare[1] is session:
+                await self._drop_spare()  # unused: let it go
+
+        self._spare_task = asyncio.create_task(prepare())
 
     async def generate(
         self,
@@ -103,13 +168,8 @@ class GeminiLiveTextModel:
                     if on_text is not None:
                         on_text(delta)
 
-                session = await connect(
-                    self._url,
-                    additional_headers=self._headers,
-                    open_timeout=self._timeout_s,
-                    max_size=None,  # audio frames can exceed the 1 MiB default
-                )
-                await self._open(session, model_id, system, tools)
+                setup = self._setup(model_id, system, tools)
+                session = await self._session(setup)
                 connected = time.perf_counter()
                 await session.send(json.dumps(_client_content(messages), ensure_ascii=False))
                 response = await self._read_reply(
@@ -137,6 +197,7 @@ class GeminiLiveTextModel:
         except BaseException:
             await _close(session)
             raise
+        self._prepare_spare(setup)
         if response.usage is not None:
             await _close(session)
             return response
@@ -144,9 +205,7 @@ class GeminiLiveTextModel:
         late = asyncio.ensure_future(self._late_usage(session))
         return replace(response, late_usage=late)
 
-    async def _open(
-        self, session: ClientConnection, model_id: str, system: str, tools: ToolHandler | None
-    ) -> None:
+    def _setup(self, model_id: str, system: str, tools: ToolHandler | None) -> str:
         setup: dict[str, Any] = {
             "model": f"models/{model_id}",
             "generationConfig": {
@@ -160,9 +219,7 @@ class GeminiLiveTextModel:
             setup["tools"] = [
                 {"functionDeclarations": [function_declaration(d) for d in tools.declarations]}
             ]
-        await session.send(json.dumps({"setup": setup}, ensure_ascii=False))
-        if "setupComplete" not in decode(await session.recv()):
-            raise ModelError("malformed", "the session did not confirm the setup")
+        return json.dumps({"setup": setup}, ensure_ascii=False)
 
     async def _read_reply(
         self,

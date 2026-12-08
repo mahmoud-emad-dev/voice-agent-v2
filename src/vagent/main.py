@@ -23,6 +23,7 @@ from vagent import __version__
 from vagent.adapters.inbound.http.limits import BodyLimitMiddleware, TurnLimits, TurnSlots
 from vagent.adapters.inbound.http.request_logging import RequestLoggingMiddleware
 from vagent.adapters.inbound.http.router import router
+from vagent.adapters.inbound.http.turn_ledger import TurnLedger
 from vagent.adapters.inbound.http.voice import VoiceTickets
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.otlp import TraceExporter
@@ -281,6 +282,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
     app.state.tts_port = None
     app.state.widget_version = None
     app.state.voice_tickets = VoiceTickets(settings.voice.ticket_ttl_s)
+    app.state.socket_tickets = VoiceTickets(settings.voice.ticket_ttl_s)  # the widget socket's
+    app.state.turn_ledger = TurnLedger()
     app.state.voice_sessions = {}  # session id -> voice.Live
     app.state.voice_lane_rests = {}  # lane -> until when a failed provider is left alone
     app.state.livekit_rooms = {}  # room name -> livekit.Room

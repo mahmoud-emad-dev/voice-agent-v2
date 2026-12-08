@@ -8,6 +8,8 @@ import { Effects } from "./effects.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
 import { Placement } from "./placement.js";
+import { Reveal, textDirection } from "./render.js";
+import { Failure, Outbox, Status, fromError, fromStreamError, recover } from "./runtime.js";
 import { AgentApi } from "./stream.js";
 import { VoiceLink } from "./voice.js";
 
@@ -30,6 +32,9 @@ const MIN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="t
   stroke-width="2.2" stroke-linecap="round"><path d="M6 13h12"/></svg>`;
 const TRASH_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
   stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`;
+const RETRY_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>`;
+const STOP_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
 const SEND_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">
   <path d="M3.4 20.4 21 12 3.4 3.6l-.1 6.5L15 12 3.3 13.9z"/></svg>`;
 
@@ -39,6 +44,11 @@ const TEXT = {
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
     greeting: "How can I help you today?",
     retry: "Try again", failed: "Something went wrong.",
+    conn: { connecting: "Connecting…", reconnecting: "Reconnecting…", offline: "You're offline. We'll reconnect when you're back.",
+            unavailable: "The assistant isn't reachable right now.", retry: "Try again", notSent: "Not sent",
+            interrupted: "The reply was cut off.", regenerate: "Regenerate", timeout: "This is taking too long.",
+            modelFailed: "The assistant couldn't finish this reply.", refused: "This message couldn't be sent.",
+            busyWait: "Busy, retrying in a moment…", micOn: "Microphone on", stopMic: "Stop the microphone" },
     notice: (days) => `Demo: messages are logged for ${days} days to improve the agent; please don't share personal data.`,
     limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
                busy: "Busy right now: try again in a few seconds.",
@@ -86,6 +96,11 @@ const TEXT = {
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
     greeting: "كيف أقدر أساعدك اليوم؟",
     retry: "حاول مرة أخرى", failed: "حدث خطأ.",
+    conn: { connecting: "جارٍ الاتصال…", reconnecting: "جارٍ إعادة الاتصال…", offline: "أنت غير متصل. سنعيد الاتصال عند عودة الشبكة.",
+            unavailable: "المساعد غير متاح الآن.", retry: "حاول مرة أخرى", notSent: "لم تُرسل",
+            interrupted: "انقطع الرد.", regenerate: "أعد الرد", timeout: "استغرق الأمر وقتًا أطول من المعتاد.",
+            modelFailed: "لم يتمكن المساعد من إكمال هذا الرد.", refused: "تعذر إرسال هذه الرسالة.",
+            busyWait: "مشغول، سنعيد المحاولة بعد لحظة…", micOn: "الميكروفون يعمل", stopMic: "أوقف الميكروفون" },
     notice: (days) => `عرض تجريبي: تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
     limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
                busy: "الخدمة مشغولة الآن: حاول مرة أخرى بعد ثوانٍ.",
@@ -134,7 +149,7 @@ class AgentWidget extends HTMLElement {
   connectedCallback() {
     if (this.shadowRoot) return;
     this.host = findHost();
-    this.api = new AgentApi(API, SITE);
+    this.api = new AgentApi(API, SITE, this.host);
     this.sessionKey = `vagent:${SITE}:session`;
     this.logKey = `vagent:${SITE}:log`;
     this.langKey = `vagent:${SITE}:lang`;
@@ -147,6 +162,10 @@ class AgentWidget extends HTMLElement {
     this.recent = [];
     this.turnId = null;
     this.busy = false;
+    // Connection, conversation and voice: three states, read together (runtime.js).
+    this.status = new Status();
+    this.outbox = new Outbox(`vagent:${SITE}:outbox`);
+    this.debug = new URLSearchParams(location.search).has("debug");
     this.noticeDays = null; // set when this deployment keeps visitor text
     this.dataset.look = pickLook(LOOK);
     const avatar = pickAvatar(AVATAR);
@@ -157,12 +176,9 @@ class AgentWidget extends HTMLElement {
       this.noticeDays = config.visitor_text_days ?? null;
       this.applyLanguage();
     });
-    this.api.visitorToken().then(() => {
-      this.ui.mic.hidden = !this.api.voice;
-      this.paintModes();
-      if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
-      this.refresh();
-    });
+    this.status.on(() => this.paintConnection());
+    this.api.onTransport = (state) => this.status.set(state);
+    this.connect(); // at load: a token now, so the first message does not wait for it
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.getPage().then((page) => (this.page = page), () => {});
     // Arrived through go_to_page: show the section asked for, with the conversation open.
@@ -177,13 +193,14 @@ class AgentWidget extends HTMLElement {
     root.append(css);
     root.append(...this.make(`
       <div class="fx" aria-hidden="true"></div>
-      <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}<span class="launcher-face"></span></button>
+      <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}<span class="launcher-face"></span><span class="launcher-mark" aria-hidden="true"></span></button>
       <p class="greeting" hidden><button class="greeting-text" type="button"></button><button class="greeting-close" type="button">×</button></p>
       <button class="pill" type="button" hidden><span class="pill-dot"></span><span class="pill-label"></span>
         <span class="pill-caption" dir="auto"></span></button>
+      <button class="pill-stop" type="button" hidden>${STOP_ICON}</button>
       <section class="panel" role="dialog" hidden>
         <div class="handle" aria-hidden="true"></div>
-        <header><span class="orb"></span><div><h2></h2><p class="status" role="status" aria-live="polite"></p></div>
+        <header><span class="orb"></span><div><h2></h2><p class="status-row"><span class="conn" aria-hidden="true"></span><span class="status" role="status" aria-live="polite"></span></p></div>
           <span class="langs" role="group"><button type="button" lang="ar" data-lang="ar">ع</button><button type="button" lang="en" data-lang="en">EN</button></span>
           <button class="forget" type="button">${TRASH_ICON}<span class="forget-text"></span></button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
         <p class="execution" dir="ltr" hidden><span class="langs modes" role="group" aria-label="Voice execution mode"><button type="button" data-mode="direct">Direct</button><button type="button" data-mode="hybrid">Hybrid</button><button type="button" data-mode="auto">Auto</button></span><output></output></p>
@@ -193,6 +210,7 @@ class AgentWidget extends HTMLElement {
           <div class="face" aria-hidden="true"></div><p class="stage-label" aria-hidden="true"></p>
           <p class="stage-caption" aria-hidden="true" dir="auto"></p></div>
         <ol class="log"></ol>
+        <pre class="debug" hidden></pre>
         <form><textarea rows="1" maxlength="2000"></textarea><button class="mic" type="button" hidden aria-pressed="false">${MIC_ICON}</button><button class="send" type="submit">${SEND_ICON}</button></form>
       </section>`));
     const $ = (s) => root.querySelector(s);
@@ -201,7 +219,9 @@ class AgentWidget extends HTMLElement {
                 forget: $(".forget"), langs: $(".langs"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
                 stageCaption: $(".stage-caption"), face: $(".face"), header: $("header"), handle: $(".handle"),
                 minimise: $(".minimise"), pill: $(".pill"), pillLabel: $(".pill-label"), pillCaption: $(".pill-caption"),
-                execution: $(".execution"), alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry") };
+                execution: $(".execution"), alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry"),
+                conn: $(".conn"), pillStop: $(".pill-stop"), debug: $(".debug"), launcherMark: $(".launcher-mark") };
+    this.ui.pillStop.addEventListener("click", (e) => { e.stopPropagation(); if (this.voice?.active) this.voice.stop(); });
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                        matchMedia("(prefers-reduced-motion: reduce)").matches,
@@ -210,6 +230,13 @@ class AgentWidget extends HTMLElement {
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
     this.ui.launcher.addEventListener("click", () => this.toggle(true));
+    // Intent (a pointer over the launcher, focus, a touch) opens the application socket ahead
+    // of the click, so the first message does not wait for it; idle visitors never open one.
+    // It warms only the connection: no model session starts before a message.
+    const intent = () => { if (this.status.get("connection") === "ready") this.api.socket.connect(); };
+    for (const type of ["pointerenter", "focus", "touchstart"]) {
+      this.ui.launcher.addEventListener(type, intent, { passive: true });
+    }
     root.querySelector(".greeting-text").addEventListener("click", () => this.toggle(true));
     root.querySelector(".greeting-close").addEventListener("click", () => this.hideGreeting());
     this.ui.close.addEventListener("click", () => this.toggle(false));
@@ -222,7 +249,11 @@ class AgentWidget extends HTMLElement {
     });
     this.ui.minimise.addEventListener("click", () => this.minimise(true));
     this.ui.pill.addEventListener("click", () => this.minimise(false));
-    this.ui.alertRetry.addEventListener("click", () => { this.voiceProblem = null; this.toggleVoice(); });
+    this.ui.alertRetry.addEventListener("click", () => {
+      if (this.connectionProblem()) return this.connect(true); // a new bounded cycle
+      this.voiceProblem = null;
+      this.toggleVoice();
+    });
     this.placement = new Placement(this, `vagent:${SITE}:pos`);
     this.ui.mic.addEventListener("click", () => this.toggleVoice());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
@@ -232,10 +263,24 @@ class AgentWidget extends HTMLElement {
     this.ui.input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); this.submit(); }
     });
-    addEventListener("offline", () => this.setStatus(this.t.offline, "error"));
-    addEventListener("online", () => this.setStatus(this.t.ready));
+    // The browser knows first: offline at once; back online, one recovery cycle.
+    addEventListener("offline", () => this.connectionDown(new Failure("offline"), false));
+    addEventListener("online", () => { if (this.status.get("connection") !== "ready") this.connect(true); });
+    // Back to the tab (or the laptop woke up): look once if something was wrong.
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && this.status.get("connection") !== "ready") this.connect(true);
+    });
     this.applyLanguage();
-    for (const item of this.savedLog()) this.addBubble(item.role, item.text, false);
+    for (const item of this.savedLog()) {
+      if (item.role === "welcome") this.welcomeCard(false, item.text, false);
+      else this.addBubble(item.role, item.text, false);
+    }
+    // Sent but never answered before a refresh: shown again, ready to send.
+    for (const m of this.outbox.all()) {
+      const user = this.addBubble("user", m.text, false);
+      user.classList.add("unsent");
+      this.note(user, this.t.conn.notSent, "", () => this.submit(m.text, { user, outboxId: m.id }), this.t.conn.retry);
+    }
   }
 
   /** An element centred on the orb, empty by default: a face (an animated avatar) can be
@@ -283,7 +328,7 @@ class AgentWidget extends HTMLElement {
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
     this.ui.input.placeholder = this.t.placeholder;
-    this.shadowRoot.querySelector(".greeting-text").textContent = this.t.greeting;
+    this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
     this.shadowRoot.querySelector(".greeting-close").setAttribute("aria-label", this.t.close);
     this.ui.panel.setAttribute("aria-label", this.t.title);
     this.ui.notice.hidden = this.noticeDays === null;
@@ -314,12 +359,23 @@ class AgentWidget extends HTMLElement {
   }
 
   toggle(open) {
+    // Closing while the microphone is on would hide a live microphone: minimise instead,
+    // so its pill (with a stop button) stays in view.
+    if (!open && this.voice?.active) return this.minimise(true);
+    // Opening while the agent is unreachable starts one recovery cycle.
+    if (open && ["unavailable", "offline"].includes(this.status.get("connection"))) this.connect(true);
+    // The application socket lives while the widget is in use: opened with the panel,
+    // closed a quiet minute after it closes (no socket for visitors who never open it).
+    clearTimeout(this.socketTimer);
+    if (open && this.status.get("connection") === "ready") this.api.socket.connect();
+    if (!open) this.socketTimer = setTimeout(() => this.api.socket.close(), 60000);
     this.minimised = false;
     delete this.dataset.minimised;
     this.ui.pill.hidden = true;
     this.ui.panel.hidden = !open;
     this.ui.launcher.hidden = open;
     if (open) this.hideGreeting();
+    if (open) this.greetOnOpen();
     if (open) this.launcherFace?.stop();
     else this.launcherFace?.start();
     if (open) this.placement.restore();
@@ -378,30 +434,51 @@ class AgentWidget extends HTMLElement {
 
   // ---- a turn ----------------------------------------------------------------------------
 
-  async submit(retryText) {
+  /** Send a message. `again` re-sends one that failed: its own bubble (`user`) and, when the
+   * reply broke off, the bubble to replace (`reply`), so a retry never adds a duplicate. */
+  async submit(retryText, again = {}) {
     const text = (retryText ?? this.ui.input.value).trim();
     if (!text || this.busy || this.voice?.active) return;
-    if (!retryText) { this.ui.input.value = ""; this.ui.input.dir = ""; this.addBubble("user", text); }
+    let user = again.user;
+    if (!user) {
+      this.ui.input.value = ""; this.ui.input.dir = "";
+      user = this.addBubble("user", text, false);
+    }
+    // Kept until the reply is complete: a refresh or a lost connection does not lose it.
+    const outboxId = again.outboxId || this.outbox.add(text);
+    user.classList.remove("unsent");
     this.busy = true;
     this.voiceProblem = null; // they typed instead: the row has done its job
     this.ui.send.disabled = true;
-    this.refresh();
     this.effects.clear(); // an old highlight must not outlive the turn it belonged to
-    this.setStatus(this.t.thinking, "busy");
-    const reply = this.addBubble("assistant", "", false);
+    const reply = again.reply || this.addBubble("assistant", "", false);
+    reply.textContent = "";
+    reply.classList.remove("interrupted");
     reply.classList.add("streaming");
+    // Each send has its own identity: events of an older, abandoned stream are ignored.
+    const attempt = (this.attempt = {});
+    this.turnAbort?.abort();
+    const abort = (this.turnAbort = new AbortController());
+    this.status.set({ conversation: "preparing", turnId: null, traceId: null, turn: "sending" });
+    this.refresh();
+
     let replyText = "";
     let turn = null;
+    let accepted = false;
+    const reveal = new Reveal(reply, { lang: this.lang, onPaint: () => this.scrollLog() });
     let chain = Promise.resolve(); // page commands run one after another, in order
     const acks = [];
-    let failure = null;
+    let streamFailure = null; // the server's own error event
 
     const onEvent = (event) => {
+      if (this.attempt !== attempt) return; // a newer send owns the screen
       switch (event.type) {
         case "turn_started":
           turn = event.turn_id;
           this.turnId = turn;
+          reply.dataset.turn = turn; // one bubble per turn
           sessionStorage.setItem(this.sessionKey, event.session_id);
+          this.status.set({ conversation: "thinking", turnId: turn, sessionId: event.session_id, turn: "started" });
           break;
         case "tool_started":
           this.setStatus(this.t.tools[event.name] || this.t.thinking, "busy");
@@ -413,6 +490,8 @@ class AgentWidget extends HTMLElement {
           event.commands.forEach((command, i) => {
             const received = performance.now();
             chain = chain.then(async () => {
+              // Text first: wait for the reply's first words, but never long.
+              await Promise.race([reveal.started, new Promise((r) => setTimeout(r, 1500))]);
               const outcome = turn === this.turnId
                 ? await this.effects.run(command, { turn, seq: event.seq + i })
                 : { status: "stale" };
@@ -422,49 +501,305 @@ class AgentWidget extends HTMLElement {
           });
           break;
         case "assistant_text_delta":
+          if (!replyText) this.status.set({ conversation: "streaming", turn: "streaming" });
           replyText += event.text;
-          reply.textContent = replyText;
-          this.scrollLog();
+          reveal.push(event.text);
           break;
         case "assistant_done":
           replyText = event.result.reply;
-          reply.textContent = replyText;
+          reveal.finish(replyText);
           break;
         case "error":
-          failure = event;
+          streamFailure = fromStreamError(event);
           break;
       }
     };
 
+    let failure = null;
+    let completed = false;
     try {
-      const page = await this.pageToSend();
-      const sessionId = sessionStorage.getItem(this.sessionKey);
-      await this.api.turn({ sessionId, message: text, page }, onEvent);
-      if (failure?.code === "unknown_session" && sessionId) {
-        sessionStorage.removeItem(this.sessionKey); // expired: start a new conversation
-        this.lastPage = null;
-        reply.remove();
-        this.busy = false;
-        return this.submit(text);
+      // Only what never reached the server is sent again by itself (offline, the agent
+      // down, a busy answer with Retry-After). A reply that started is never replayed
+      // automatically: its tools may have run.
+      completed = await recover(async () => {
+        if (this.attempt !== attempt) throw new Failure("cancelled");
+        this.status.set({ conversation: "preparing", turn: "sending" });
+        user.classList.add("sending");
+        const page = await this.pageToSend();
+        // The socket when it can be had quickly; SSE otherwise (and as the fallback).
+        if (!this.api.socket.open && this.status.get("connection") === "ready") {
+          await Promise.race([this.api.socket.connect(), new Promise((r) => setTimeout(r, 3000))]);
+        }
+        // A lost network is often silent (Wi-Fi off, no "offline" event): a request just
+        // hangs. The watchdog probes the agent when an answer is late or a stream goes quiet,
+        // and when the probe fails it ends this attempt at once as a connection failure.
+        const one = new AbortController();
+        abort.signal.addEventListener("abort", () => one.abort(abort.signal.reason), { once: true });
+        const watch = this.watchdog(one);
+        let done;
+        try {
+          done = await this.api.sendTurn({ id: outboxId, sessionId: sessionStorage.getItem(this.sessionKey), message: text, page }, (e) => { watch.saw(); onEvent(e); }, {
+          signal: one.signal,
+          onAccepted: (requestId) => {
+            watch.saw();
+            user.classList.remove("sending");
+            accepted = true;
+            this.status.ok();
+            this.status.set({ traceId: requestId, turn: "accepted" });
+            this.connectionUp();
+          },
+          });
+        } finally {
+          watch.stop();
+          user.classList.remove("sending");
+        }
+        return done;
+      }, {
+        signal: abort.signal,
+        onWait: ({ attempt: n, ms, failure: f }) => {
+          if (this.attempt !== attempt) return;
+          this.status.set({ error: f.kind, attempts: n });
+          this.connectionDown(f, true);
+          this.setStatus(f.kind === "limit" ? this.t.conn.busyWait : this.t.conn.reconnecting, "busy");
+        },
+      });
+    } catch (error) {
+      failure = fromError(error);
+    }
+    if (this.attempt !== attempt || failure?.kind === "cancelled") return; // replaced by a newer send
+
+    // The conversation is unknown here (expired): start a new one and send once more.
+    const lost = streamFailure?.kind === "session" ? streamFailure : null;
+    if (lost && !again.newSession) {
+      sessionStorage.removeItem(this.sessionKey);
+      this.lastPage = null;
+      reveal.cancel();
+      this.busy = false;
+      return this.submit(text, { user, reply, outboxId, newSession: true });
+    }
+    failure ??= streamFailure;
+    if (!failure && !completed && accepted) failure = new Failure("stream", { code: "ended" });
+    // A reply that broke off (or is still running elsewhere) may have finished on the server:
+    // ask before showing it as cut off, and never send it again while it may run.
+    if (accepted && (failure?.kind === "stream" || failure?.code === "turn_in_progress")) {
+      const found = await this.reconcile(outboxId);
+      if (this.attempt !== attempt) return;
+      if (found?.state === "done" && found.result?.reply) {
+        failure = null;
+        completed = true;
+        replyText = found.result.reply;
+        turn = found.result.turn_id;
+        this.status.set({ turnId: turn, turn: "recovered" });
+        reveal.finish(replyText);
       }
-    } catch {
-      failure = { code: "network", retryable: true };
+    }
+
+    if (failure) reveal.cancel();
+    await Promise.race([reveal.done, new Promise((r) => setTimeout(r, 15000))]);
+    reveal.flush();
+    if (reveal.completedAt !== null && reveal.visibleAt !== null) {
+      this.lastTiming = { turn, model_done_to_visible_ms: Math.round(reveal.visibleAt - reveal.completedAt) };
     }
     await chain;
+    // The streaming width was fixed (widget.css); settle to the reply's own size smoothly.
+    const wide = reply.offsetWidth;
     reply.classList.remove("streaming");
-    if (failure || !replyText) {
-      this.lastPage = null; // the server may not have the page: send it again next time
-      reply.remove();
-      this.addError(text, failure?.retryable !== false, this.t.limited[failure?.code]);
-    } else {
+    const fit = reply.offsetWidth;
+    if (fit < wide && reply.isConnected) {
+      reply.animate?.([{ width: `${wide}px` }, { width: `${fit}px` }], { duration: 180, easing: "ease-out" });
+    }
+
+    if (!failure && replyText) {
+      this.outbox.remove(outboxId);
+      this.saveLog("user", text);
       this.saveLog("assistant", replyText);
+      this.status.set({ conversation: "completed", turn: "completed", error: null });
       this.setStatus(this.t.ready);
+    } else {
+      failure ??= new Failure("model", { retry: true, code: "empty_reply" });
+      this.lastPage = null; // the server may not have the page: send it again next time
+      this.turnFailed({ failure, text, user, reply, outboxId, accepted, partial: !!replyText });
     }
     if (turn) this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
     this.busy = false;
     this.ui.send.disabled = false;
     this.refresh();
     this.effects.leave(); // last: the reply is saved, so it is there on the next page
+  }
+
+  /** Ask the server what became of a message: wait while it is still running (up to ~8 s).
+   * null when it could not be asked. */
+  async reconcile(id) {
+    for (let i = 0; i < 8; i++) {
+      const found = await this.api.clientTurn(id);
+      if (!found || found.state !== "running") return found;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    return { state: "running" };
+  }
+
+  /** Probe the agent when nothing has come for a while: 4 s before the answer starts,
+   * 8 s between stream events. A failed probe aborts the attempt with that failure (a
+   * "stream" failure once the reply has started) and marks the connection down at once. */
+  watchdog(controller) {
+    let last = performance.now();
+    let started = false;
+    let probing = false;
+    const timer = setInterval(async () => {
+      const quiet = performance.now() - last;
+      if (probing || quiet < (started ? 8000 : 4000)) return;
+      probing = true;
+      try {
+        await this.api.ping(3000);
+        last = performance.now(); // the agent answers: the model is just slow
+      } catch (error) {
+        const lost = fromError(error);
+        controller.abort(started ? new Failure("stream", { code: lost.kind }) : lost);
+        // The connection gets its own recovery cycle, so its mark always ends as ready or
+        // unavailable, whatever happens to this message.
+        this.connect(true);
+      } finally {
+        probing = false;
+      }
+    }, 1000);
+    return {
+      saw: () => { last = performance.now(); started = true; },
+      stop: () => clearInterval(timer),
+    };
+  }
+
+  /** Show a failed send where it happened, with the one action that fits:
+   * never reached the server → the message is marked "not sent" with Try again;
+   * broke off or the model failed → what arrived stays, marked, with Regenerate (the
+   * server stores no unfinished turn, so the new reply replaces this one, not a duplicate);
+   * refused for good (the day's cap, a refused request) → said once, no button. */
+  turnFailed({ failure, text, user, reply, outboxId, accepted, partial }) {
+    const c = this.t.conn;
+    const conversation = accepted ? (failure.kind === "stream" ? "interrupted" : "failed") : "failed";
+    this.status.set({ conversation, error: failure.code ? `${failure.kind}:${failure.code}` : failure.kind,
+                      turn: accepted ? (failure.kind === "stream" ? "interrupted" : "failed") : "not_sent" });
+    const message = {
+      offline: c.offline, backend: c.unavailable, timeout: c.timeout, auth: c.unavailable, session: c.unavailable,
+      limit: this.t.limited.busy, quota: this.t.limited.demo_resting, model: c.modelFailed, stream: c.interrupted,
+      invalid: c.refused,
+    }[failure.kind] || this.t.failed;
+    // A reply bubble is reused only when it is still shown (it had words); a removed one is not.
+    const resend = () => this.submit(text, accepted && partial ? { user, reply, outboxId } : { user, outboxId });
+    if (!accepted) {
+      reply.remove();
+      user.classList.add("unsent");
+      // When the row at the top already says the agent is unreachable, the note only marks the message.
+      const said = ["offline", "backend", "timeout", "auth"].includes(failure.kind);
+      this.note(user, failure.kind === "quota" || failure.kind === "invalid" ? null : c.notSent, said ? "" : message,
+                failure.kind === "quota" || failure.kind === "invalid" ? null : resend, c.retry);
+      if (["offline", "backend", "timeout", "auth"].includes(failure.kind)) this.connectionDown(failure, false);
+    } else {
+      if (!partial) reply.remove();
+      else reply.classList.add("interrupted");
+      if (this.status.get("connection") !== "ready") this.connect(true);
+      const anchor = partial ? reply : user;
+      this.note(anchor, null, message, failure.kind === "quota" || failure.kind === "invalid" ? null : resend,
+                partial ? c.regenerate : c.retry, partial ? reply : null);
+    }
+    this.setStatus(message, "error");
+  }
+
+  /** A small line under a bubble: what happened, and its action. Removed when acted on. */
+  note(after, label, message, action, actionText, replaced = null) {
+    after.nextElementSibling?.classList.contains("note") && after.nextElementSibling.remove();
+    const item = document.createElement("li");
+    item.className = "msg note";
+    item.setAttribute("role", "status");
+    const text = document.createElement("span");
+    text.textContent = [label, message].filter(Boolean).join(" · ");
+    item.append(text);
+    if (action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.innerHTML = `${RETRY_ICON}<span></span>`;
+      button.querySelector("span").textContent = actionText;
+      button.addEventListener("click", () => { item.remove(); action(); });
+      item.append(button);
+    }
+    after.after(item);
+    this.scrollLog();
+    return item;
+  }
+
+  // ---- connection ------------------------------------------------------------------------
+
+  /** Get ready: a visitor token (which proves the agent answers). Up to three more tries
+   * with backoff, then "unavailable" and a Try again; one cycle at a time. */
+  connect(manual = false) {
+    if (this.connecting) return this.connecting;
+    const s = this.status;
+    if (s.get("connection") === "ready" && !manual) return Promise.resolve(true);
+    const since = performance.now();
+    const first = s.get("readyMs") === null;
+    s.set({ connection: first ? "connecting" : "reconnecting", attempts: 0 });
+    this.connecting = recover(async () => {
+      if (this.api.token) await this.api.ping(4000); else await this.api.visitorToken();
+    }, {
+      onWait: ({ attempt, failure }) => s.set({
+        connection: failure.kind === "offline" ? "offline" : "reconnecting", attempts: attempt, error: failure.kind }),
+    }).then(() => {
+      if (first) s.set({ readyMs: Math.round(performance.now() - s.get("startedAt")) });
+      else s.set({ recoveryMs: Math.round(performance.now() - since) });
+      this.connectionUp();
+      return true;
+    }, (failure) => {
+      this.connectionDown(failure, false);
+      return false;
+    }).finally(() => { this.connecting = null; });
+    return this.connecting;
+  }
+
+  /** Something answered: ready, and the first time, show what the site offers. */
+  connectionUp() {
+    const s = this.status;
+    if (s.get("connection") !== "ready" && this.problemSince) {
+      s.set({ recoveryMs: Math.round(performance.now() - this.problemSince) });
+    }
+    this.problemSince = null;
+    this.rechecks = 0;
+    clearTimeout(this.recheckTimer);
+    s.set({ connection: "ready", auth: this.api.token ? "ok" : "none", error: null });
+    s.ok();
+    if (!this.offered) {
+      this.offered = true;
+      this.armGreeting();
+      this.ui.mic.hidden = !this.api.voice;
+      this.paintModes();
+      if (this.api.voiceBeta) this.ui.mic.dataset.beta = this.t.voice.beta; // a visible label
+    }
+    this.refresh();
+  }
+
+  /** While unreachable with the panel open, look again now and then (every 15 s, at most
+   * 8 times): a network that comes back quietly is noticed without a click. */
+  recheckLater() {
+    clearTimeout(this.recheckTimer);
+    this.rechecks = (this.rechecks || 0) + 1;
+    if (this.rechecks > 8) return;
+    this.recheckTimer = setTimeout(() => {
+      const open = !this.ui.panel.hidden || this.minimised;
+      if (open && ["unavailable", "offline"].includes(this.status.get("connection"))) this.connect(true);
+    }, 15000);
+  }
+
+  /** Nothing answered. `trying`: an automatic retry is under way. */
+  connectionDown(failure, trying) {
+    this.problemSince ??= performance.now();
+    const offline = failure.kind === "offline" || navigator.onLine === false;
+    const permanent = failure.kind === "invalid" || failure.kind === "quota";
+    this.status.set({
+      connection: offline ? "offline" : trying ? "reconnecting" : "unavailable",
+      auth: failure.kind === "auth" ? "refused" : this.status.get("auth"),
+      error: failure.code ? `${failure.kind}:${failure.code}` : failure.kind,
+      permanent,
+    });
+    if (!trying && !permanent) this.recheckLater();
+    this.refresh();
   }
 
   // ---- voice -----------------------------------------------------------------------------
@@ -500,6 +835,7 @@ class AgentWidget extends HTMLElement {
   voiceEvents() {
     let heard = null;
     let said = null;
+    let greetingTurn = false; // the server said the next spoken turn is the greeting
     let interim = null; // the visitor's words while they speak, before the provider's
     let interimTimer = null;
     const dropInterim = () => {
@@ -598,7 +934,10 @@ class AgentWidget extends HTMLElement {
         return this.api.voiceLanguage?.startsWith("ar") ? this.api.voiceLanguage : "ar-SA";
       },
       level: (rms) => this.style.setProperty("--va-level", Math.min(1, rms * 8).toFixed(2)),
+      greeting: () => { greetingTurn = true; },
       said: (text) => {
+        // The spoken greeting is the welcome card's: it plays, its words are not repeated.
+        if (greetingTurn) { this.welcomeCard(true, null, true); return; }
         said = bubble("assistant", said, text);
         this.stageCaption("assistant", said.textContent);
       },
@@ -617,6 +956,7 @@ class AgentWidget extends HTMLElement {
         this.refresh();
       },
       turn_done: () => {
+        if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
         finish();
         delete this.dataset.thinking;
         this.refresh();
@@ -626,6 +966,7 @@ class AgentWidget extends HTMLElement {
       },
       closed: (reason) => {
         heard = said = null;
+        if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
         dropInterim();
         this.stageCaption("user", "");
         delete this.dataset.speech;
@@ -640,6 +981,7 @@ class AgentWidget extends HTMLElement {
           this.toggleVoice();
           return;
         }
+        this.voiceReason = reason;
         this.dataset.voice = "off";
         this.ui.send.disabled = false;
         this.paintLanguages();
@@ -689,11 +1031,26 @@ class AgentWidget extends HTMLElement {
                     interrupted: v.interrupted, reconnecting: v.reconnecting, error: v.unavailable,
                     "text-fallback": v.unavailable }[phase] || "";
     const failed = phase === "error" || phase === "text-fallback";
+    this.status.set({ voice: this.voiceState(phase) });
     this.ui.stageLabel.textContent = failed ? "" : label; // the row above says it, with its retry
-    this.ui.pillLabel.textContent = label;
-    this.ui.alert.hidden = !this.hint && !failed;
-    this.ui.alertText.textContent = this.hint || v.unavailable;
-    this.ui.alertRetry.hidden = !!this.hint || !failed || this.ui.mic.hidden;
+    this.ui.pillLabel.textContent = voice !== "off" ? `${this.t.conn.micOn} · ${label}` : label;
+    this.ui.pillStop.hidden = voice === "off" || !this.minimised;
+    if (!this.ui.pillStop.hidden) {
+      // Beside the pill (a button cannot hold another): after it, or before it near the edge.
+      const r = this.ui.pill.getBoundingClientRect();
+      const x = r.right + 42 < innerWidth ? r.right + 8 : r.left - 42;
+      Object.assign(this.ui.pillStop.style, { left: `${x}px`, top: `${r.top + (r.height - 34) / 2}px` });
+    }
+    this.ui.pillStop.setAttribute("aria-label", this.t.conn.stopMic);
+    // One row for what needs the visitor: the connection first (it blocks everything), then voice.
+    const conn = this.connectionProblem();
+    this.ui.alert.hidden = !this.hint && !failed && !conn;
+    this.ui.alert.dataset.kind = conn ? "connection" : "voice";
+    this.ui.alertText.textContent = this.hint || conn || v.unavailable;
+    this.ui.alertRetry.textContent = conn ? this.t.conn.retry : v.retry;
+    // No button while a cycle runs (it would only join it) or offline (the browser tells us).
+    this.ui.alertRetry.hidden = !!this.hint || (conn ? this.status.get("permanent") || ["offline", "reconnecting"].includes(this.status.get("connection"))
+      : !failed || this.ui.mic.hidden);
     const open = !this.ui.panel.hidden && !this.minimised;
     // The orb look keeps its orb in view (it is the microphone); the others show it with voice.
     const on = (voice !== "off" || this.dataset.look === "orb") && open && !this.ui.mic.hidden;
@@ -705,6 +1062,43 @@ class AgentWidget extends HTMLElement {
     }
     this.orb.start();
     this.face?.start();
+  }
+
+  /** The voice state for the status (runtime.js VOICE), from the link's phase. */
+  voiceState(phase) {
+    if ((this.dataset.voice || "off") === "off") {
+      if (this.voiceProblem && this.voiceReason === "mic_denied") return "denied";
+      return this.voiceProblem ? "unavailable" : "inactive";
+    }
+    return { opening: "connecting", reconnecting: "connecting", listening: "listening", hearing: "listening",
+             thinking: "processing", speaking: "speaking", interrupted: "interrupted" }[phase] || "listening";
+  }
+
+  /** What to tell the visitor about the connection, or null when there is nothing to say.
+   * Quiet while ready, and while a first connection is still being made. */
+  connectionProblem() {
+    const c = this.status.get("connection");
+    if (c === "offline") return this.t.conn.offline;
+    if (c === "unavailable") return this.t.conn.unavailable;
+    if (c === "reconnecting") return this.t.conn.reconnecting;
+    return null;
+  }
+
+  /** The connection as the visitor sees it: a mark by the title (shape and text, not only
+   * colour), a small mark on the launcher when something is wrong, and the debug view. */
+  paintConnection() {
+    if (!this.ui) return;
+    const c = this.status.get("connection");
+    this.dataset.conn = c;
+    this.dataset.conv = this.status.get("conversation");
+    const words = { initializing: this.t.conn.connecting, connecting: this.t.conn.connecting,
+                    reconnecting: this.t.conn.reconnecting, offline: this.t.conn.offline, unavailable: this.t.conn.unavailable };
+    this.ui.launcher.title = words[c] || "";
+    if (this.debug) {
+      this.ui.debug.hidden = false;
+      this.ui.debug.textContent = Object.entries(this.status.snapshot()).map(([k, v]) => `${k}: ${v ?? "—"}`).join("\n");
+    }
+    this.refresh();
   }
 
   /** A short visible note in the panel (the status line is hidden in the orb look). */
@@ -725,12 +1119,87 @@ class AgentWidget extends HTMLElement {
     this.launcherFace = new Avatar(this.shadowRoot.querySelector(".launcher-face"), () => ({}), () => "off", reduce);
     if (!this.ui.stage.hidden) this.face.start();
     if (!this.ui.launcher.hidden) this.launcherFace.start();
-    const seen = `vagent:${SITE}:greeted`;
-    if (sessionStorage.getItem(seen)) return;
-    setTimeout(() => {
-      if (!this.ui.launcher.hidden) this.shadowRoot.querySelector(".greeting").hidden = false;
-      sessionStorage.setItem(seen, "1");
-    }, 1200);
+    setTimeout(() => this.nudge(), 1200);
+  }
+
+  // Greetings (site profile `greeting`, domain/sites.py): fixed words, no model call, no
+  // sound. Each kind shows once per browser session: never again on navigation, reconnect
+  // or reload. Whether the visitor is "returning" is decided by the session's first
+  // bootstrap (later page loads of the same visit carry the kept token too).
+  greetingText(kind = "open") {
+    const g = this.api.greeting || {};
+    const returning = sessionStorage.getItem(`vagent:${SITE}:returning`) === "true";
+    if (kind === "nudge" && g[`nudge_${this.lang}`]) return g[`nudge_${this.lang}`]; // short, beside the launcher
+    return (returning && g[`returning_${this.lang}`]) || g[this.lang] || this.t.greeting;
+  }
+
+  armGreeting() {
+    const key = `vagent:${SITE}:returning`;
+    if (sessionStorage.getItem(key) === null) sessionStorage.setItem(key, String(this.api.returning === true));
+    this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
+    // A card restored on load was drawn before the site's name arrived.
+    const name = this.ui.log.querySelector(".msg.welcome strong");
+    if (name && this.api.siteName) name.textContent = this.api.siteName;
+    const g = this.api.greeting;
+    if (!g) return;
+    if (!this.ui.panel.hidden) this.greetOnOpen(); // opened before the site's words arrived
+    if (g.nudge_after_s) setTimeout(() => this.nudge(), g.nudge_after_s * 1000);
+    // Only events the site approved; anything else a page dispatches is ignored.
+    addEventListener("vagent:greet", (e) => { if (g.events?.includes(e.detail?.event)) this.nudge(); });
+  }
+
+  /** The opening line in an empty conversation, typed like a reply. */
+  greetOnOpen() {
+    const key = `vagent:${SITE}:greeted-open`;
+    if (!this.api.greeting?.on_open || this.ui.log.childElementCount || sessionStorage.getItem(key)) return;
+    sessionStorage.setItem(key, "1");
+    this.welcomeCard(false, this.greetingText(), true);
+    this.status.set({ greeting: "shown_on_open" });
+  }
+
+  /** The welcome card: the first thing in a conversation, set apart from replies (the site's
+   * name, a wave, its own entrance). Created once; `speaking` marks it while voice says it
+   * (the spoken greeting adds no bubble of its own). */
+  welcomeCard(speaking, text = null, animate = false) {
+    let card = this.ui.log.querySelector(".msg.welcome");
+    if (!card) {
+      if (this.ui.log.childElementCount && !text) return; // a conversation already under way
+      const words = text || this.greetingText();
+      card = document.createElement("li");
+      card.className = "msg welcome";
+      card.dir = textDirection(words, this.lang === "ar" ? "rtl" : "ltr");
+      const head = document.createElement("div");
+      head.className = "welcome-head";
+      const wave = document.createElement("span");
+      wave.className = "welcome-wave";
+      wave.textContent = "👋";
+      const name = document.createElement("strong");
+      name.textContent = this.api.siteName || this.t.title;
+      head.append(wave, name);
+      const body = document.createElement("p");
+      body.className = "welcome-text";
+      card.append(head, body);
+      this.ui.log.prepend(card);
+      if (animate) {
+        card.classList.add("enter");
+        new Reveal(body, { lang: this.lang, onPaint: () => this.scrollLog() }).finish(words);
+      } else {
+        body.textContent = words;
+      }
+      if (!this.savedLog().some((m) => m.role === "welcome")) this.saveLog("welcome", words);
+      sessionStorage.setItem(`vagent:${SITE}:greeted-open`, "1");
+    }
+    card.classList.toggle("speaking", speaking);
+  }
+
+  /** A short note beside the closed launcher. */
+  nudge() {
+    const key = `vagent:${SITE}:greeted`;
+    if (sessionStorage.getItem(key) || this.ui.launcher.hidden || this.busy) return;
+    sessionStorage.setItem(key, "1");
+    this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
+    this.shadowRoot.querySelector(".greeting").hidden = false;
+    this.status.set({ greeting: "nudge" });
   }
 
   hideGreeting() {
@@ -740,10 +1209,9 @@ class AgentWidget extends HTMLElement {
   /** The words of the moment under the orb: the visitor's while they speak, then the
    * agent's (its last two lines). The log keeps every word; this is for the eye only. */
   stageCaption(role, text) {
-    this.ui.stageCaption.className = `stage-caption ${role}`;
-    // A long reply: its tail, from a word start, so the words being spoken stay in view.
+    // No caption under the orb: the words are read in the bubbles only.
+    // The compact bar shows only the state: its caption is hidden too (widget.css).
     const tail = text.length > 110 ? `… ${text.slice(-110).replace(/^\S*\s/, "")}` : text;
-    this.ui.stageCaption.textContent = tail;
     this.ui.pillCaption.textContent = tail;
   }
 
@@ -766,7 +1234,9 @@ class AgentWidget extends HTMLElement {
   addBubble(role, text, save = true) {
     const item = document.createElement("li");
     item.className = `msg ${role}`;
-    item.dir = "auto"; // an English reply on an Arabic page keeps its punctuation in place
+    // Its own direction, fixed: an English reply on an Arabic page keeps its punctuation in
+    // place, and a reply opening with a code or a price does not flip (render.js).
+    item.dir = textDirection(text, this.lang === "ar" ? "rtl" : "ltr");
     item.textContent = text;
     this.ui.log.append(item);
     if (save && text) this.saveLog(role, text);
@@ -1002,6 +1472,7 @@ class AgentWidget extends HTMLElement {
   }
 
   /** Delete this visitor on the server (two clicks), then everything this tab kept. */
+  /** Delete this visitor on the server (confirmed in the privacy popover), then everything this tab kept. */
   async forget() {
     if (!this.forgetArmed) {
       this.forgetArmed = true;
@@ -1013,9 +1484,13 @@ class AgentWidget extends HTMLElement {
     const ok = await this.api.forgetMe().catch(() => false);
     if (!ok) { this.setStatus(this.t.failed, "error"); return; }
     for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
+    // A new visitor from here on: greeted again, as a first-time visitor (not "welcome back").
+    for (const k of ["greeted", "greeted-open"]) sessionStorage.removeItem(`vagent:${SITE}:${k}`);
+    sessionStorage.setItem(`vagent:${SITE}:returning`, "false");
     this.ui.log.replaceChildren();
     this.paintForget(false);
     this.setStatus(this.t.forgotten);
+    this.greetOnOpen();
   }
 
   savedLog() {
@@ -1066,15 +1541,26 @@ function pickAvatar(host) {
   return AVATARS.includes(kept) ? kept : AVATARS.includes(host) ? host : null;
 }
 
-export function start({ api, site, look, avatar }) {
+// A page may install its host after its own data loads (a single-page shop), later than this
+// module runs: wait a moment for it, then start without one (text only, no page commands).
+async function hostReady(waitMs = 5000) {
+  for (const until = performance.now() + waitMs; performance.now() < until; ) {
+    const host = findHost();
+    if (host) return host;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return null;
+}
+
+export async function start({ api, site, look, avatar }) {
   if (customElements.get("agent-widget")) return; // started already (a second loader)
   API = api;
   SITE = site;
   LOOK = look;
   AVATAR = avatar;
   customElements.define("agent-widget", AgentWidget);
+  const host = await hostReady();
   const element = document.createElement("agent-widget");
-  const host = findHost();
   if (host?.mount) host.mount(element);
   else document.body.append(element);
 }

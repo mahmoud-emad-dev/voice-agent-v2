@@ -9,10 +9,20 @@
 // on the storefront itself and sends the cart token the storefront gave this browser (a
 // same-origin read of the Store API cart), so the agent adds to the cart the shopper sees.
 
+import { Failure, fromError, fromResponse } from "./runtime.js";
+import { AppSocket } from "./socket.js";
+
+const CALL_TIMEOUT_MS = 10000; // bootstrap and health: a short answer or none
+const FIRST_EVENT_MS = 30000; // a turn's stream must start within this (tools included)
+const STALL_MS = 45000; // and never go quiet longer than this once started
+
 export class AgentApi {
-  constructor(base, siteId) {
+  constructor(base, siteId, host = null) {
     this.base = base.replace(/\/$/, "");
     this.siteId = siteId;
+    // A storefront that is not served by WordPress (a headless shop) holds the Store API cart
+    // itself: its host hands over the token and the cart's SKUs (docs/HOST-CONTRACT.md).
+    this.host = host;
     this.tokenKey = `vagent:${siteId}:visitor`;
     this.token = null;
     this.pending = null;
@@ -22,6 +32,29 @@ export class AgentApi {
     this.voiceTransport = "socket"; // or "livekit": WebRTC through the deployment's LiveKit
     this.voiceMode = null; // set on a demonstration deployment: the execution mode to ask for
     this.cartToken = null;
+    this.socket = new AppSocket(this, (state) => this.onTransport?.(state));
+  }
+
+  /** Send one turn over the socket when it is open, else over SSE. Never both: a turn has one
+   * transport per attempt, and its client id makes a resend of the same message harmless. */
+  sendTurn(turn, onEvent, options) {
+    if (this.socket.open) {
+      return this.shopCart().then((shopCart) => this.socket.turn({ ...turn, shopCart }, onEvent, options));
+    }
+    return this.turn(turn, onEvent, options);
+  }
+
+  /** What became of a message (server turn_ledger): {state: unknown|running|done, result?}. */
+  async clientTurn(id) {
+    try {
+      const token = await this.visitorToken();
+      const response = await fetch(`${this.base}/api/v1/turns/by-client/${encodeURIComponent(id)}`, {
+        headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+      return response.ok ? await response.json() : { state: "unknown" };
+    } catch {
+      return null; // could not ask: the caller does not resend blindly
+    }
   }
 
   /** The visitor token: asked for once per page load, renewed when the server refuses it. */
@@ -31,29 +64,47 @@ export class AgentApi {
     return this.pending;
   }
 
+  /** A visitor token for this site. Throws a Failure (offline, backend, invalid...) so the
+   * widget can tell "the agent is down" from "this site is not allowed here". */
   async bootstrap() {
     let kept = null;
     try { kept = localStorage.getItem(this.tokenKey); } catch { /* storage blocked */ }
+    let response;
     try {
-      const response = await fetch(`${this.base}/api/v1/widget/bootstrap`, {
+      response = await fetch(`${this.base}/api/v1/widget/bootstrap`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(kept ? { site_id: this.siteId, token: kept } : { site_id: this.siteId }),
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
-      if (!response.ok) return null;
-      const issued = await response.json();
-      this.token = issued.token;
-      this.shop = issued.shop || null;
-      this.voice = issued.voice === true;
-      this.voiceBeta = issued.voice_beta === true;
-      this.voiceLanguage = typeof issued.voice_language === "string" ? issued.voice_language : null;
-      this.voiceTransport = issued.voice_transport === "livekit" ? "livekit" : "socket";
-      this.voiceMode ??= issued.voice_mode || null;
-      try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
-      return this.token;
-    } catch {
-      return null;
+    } catch (error) {
+      throw fromError(error);
     }
+    if (!response.ok) throw fromResponse(response, (await response.json().catch(() => ({}))).detail || {});
+    const issued = await response.json();
+    this.token = issued.token;
+    this.shop = issued.shop || null;
+    this.voice = issued.voice === true;
+    this.voiceBeta = issued.voice_beta === true;
+    this.voiceLanguage = typeof issued.voice_language === "string" ? issued.voice_language : null;
+    this.voiceTransport = issued.voice_transport === "livekit" ? "livekit" : "socket";
+    this.voiceMode ??= issued.voice_mode || null;
+    this.greeting = issued.greeting || null; // the site's opening words (fixed text)
+    this.siteName = typeof issued.site_name === "string" ? issued.site_name : null;
+    this.returning = issued.returning === true;
+    try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }
+    return this.token;
+  }
+
+  /** Is the agent answering? A cheap unauthenticated GET; throws a Failure when not. */
+  async ping(timeoutMs = CALL_TIMEOUT_MS) {
+    let response;
+    try {
+      response = await fetch(`${this.base}/health/live`, { cache: "no-store", signal: AbortSignal.timeout(timeoutMs) });
+    } catch (error) {
+      throw fromError(error);
+    }
+    if (!response.ok) throw fromResponse(response);
   }
 
   /** Delete this visitor and everything kept for it; the next call starts a new visitor. */
@@ -89,9 +140,13 @@ export class AgentApi {
   /** The storefront's cart token in this browser (WooCommerce Store API), read once and
    * again when the server says the cart expired. Same origin: the page is the storefront. */
   async shopCart(fresh = false) {
-    await this.visitorToken(); // bootstrap tells whether there is a shop
+    await this.visitorToken().catch(() => null); // bootstrap tells whether there is a shop
     if (this.shop !== "woocommerce") return null;
     if (this.cartToken && !fresh) return this.cartToken;
+    if (this.host?.cartToken) {
+      this.cartToken = (await this.host.cartToken().catch(() => null)) || null;
+      return this.cartToken;
+    }
     try {
       const response = await fetch("/wp-json/wc/store/v1/cart", { credentials: "same-origin" });
       this.cartToken = response.ok ? response.headers.get("Cart-Token") : null;
@@ -105,6 +160,10 @@ export class AgentApi {
    * true/false, or null when it cannot be read. The agent's read-back proves the line is in
    * the cart its token names; only this read proves it is the cart the shopper sees. */
   async shopCartHas(skus) {
+    if (this.host?.cartSkus) {
+      const held = await this.host.cartSkus().catch(() => null);
+      return Array.isArray(held) ? held.some((sku) => skus.includes(sku)) : null;
+    }
     try {
       const response = await fetch("/wp-json/wc/store/v1/cart", { credentials: "same-origin" });
       if (!response.ok) return null;
@@ -159,39 +218,65 @@ export class AgentApi {
     }
   }
 
-  /** Run one turn; `onEvent({type, ...})` gets every event. Resolves when the stream ends. */
-  async turn({ sessionId, message, page }, onEvent, signal) {
+  /** Run one turn; `onEvent({type, ...})` gets every event. `onAccepted(requestId)` is
+   * called once the server has taken the request (its answer started), so the caller can
+   * tell "never sent" from "broke off". Throws a Failure: before acceptance for anything
+   * that kept the request from the server, after it as kind "stream" (cut or stalled).
+   * Resolves to true when the reply ended with assistant_done. */
+  async turn({ id, sessionId, message, page }, onEvent, { signal, onAccepted } = {}) {
     const body = { message };
+    if (id) body.client_turn_id = id;
     if (sessionId) body.session_id = sessionId;
     if (page) body.page = page;
     const cart = await this.shopCart();
     if (cart) body.shop_cart = cart;
-    const response = await this.post("/api/v1/turns/stream", body, { signal });
-    if (response.status === 429 || response.status === 503) {
-      // A rate limit or a busy moment (wait and retry), or the demo's daily cap (no retry today).
-      const detail = (await response.json().catch(() => ({}))).detail || {};
-      const code = detail.code || (response.status === 429 ? "rate_limited" : "http_error");
-      onEvent({ type: "error", code, retryable: code !== "demo_resting" });
-      return;
+    // The answer must start in time; once it has, only the stall timer below applies (a
+    // timeout signal on the fetch itself would also cut a long reply).
+    const starting = new AbortController();
+    const late = setTimeout(() => starting.abort(new DOMException("no answer in time", "TimeoutError")), FIRST_EVENT_MS);
+    let response;
+    try {
+      response = await this.post("/api/v1/turns/stream", body,
+        { signal: signal ? AbortSignal.any([signal, starting.signal]) : starting.signal });
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason instanceof Failure ? signal.reason : new Failure("cancelled");
+      throw fromError(error);
+    } finally {
+      clearTimeout(late);
     }
-    if (!response.ok || !response.body) {
-      onEvent({ type: "error", code: response.status === 422 ? "invalid_request" : "http_error", retryable: response.status >= 500 });
-      return;
-    }
+    if (!response.ok || !response.body) throw fromResponse(response, (await response.json().catch(() => ({}))).detail || {});
+    onAccepted?.(response.headers.get("X-Request-ID"));
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
+    let done = false;
     for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += value;
+      let stall;
+      const quiet = new Promise((_, reject) => { stall = setTimeout(() => reject(new Failure("stream", { code: "stalled" })), STALL_MS); });
+      let chunk;
+      const aborted = new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
+      try {
+        chunk = await Promise.race([reader.read(), quiet, aborted]);
+      } catch (error) {
+        reader.cancel().catch(() => {});
+        if (signal?.aborted) throw signal.reason instanceof Failure ? signal.reason : new Failure("cancelled");
+        throw error instanceof Failure ? error : new Failure("stream", { code: navigator.onLine ? "cut" : "offline" });
+      } finally {
+        clearTimeout(stall);
+      }
+      if (chunk.done) break;
+      buffer += chunk.value;
       let end;
       while ((end = buffer.indexOf("\n\n")) >= 0) {
         const block = buffer.slice(0, end);
         buffer = buffer.slice(end + 2);
         const data = block.split("\n").find((line) => line.startsWith("data: "));
-        if (data) onEvent(JSON.parse(data.slice(6)));
+        if (!data) continue;
+        const event = JSON.parse(data.slice(6));
+        if (event.type === "assistant_done") done = true;
+        onEvent(event);
       }
     }
+    return done;
   }
 
   /** The visitor confirmed a cart offer. One retry on a network error, with the same key, so a
@@ -236,6 +321,7 @@ export class AgentApi {
   /** Report what happened to a turn's page commands. Best effort: never throws. */
   async ack(turnId, sessionId, acks) {
     if (!acks.length) return;
+    if (this.socket.open) return this.socket.send({ type: "ack", turn_id: turnId, session_id: sessionId, acks: acks.slice(0, 20) });
     try {
       await this.post(
         `/api/v1/turns/${turnId}/ui-acks`,

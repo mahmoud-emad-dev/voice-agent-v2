@@ -5,6 +5,9 @@ POST /api/v1/turns/stream   the same turn as Server-Sent Events while it runs (s
                             domain/turns.py, "streamed turn events"); errors arrive as an
                             `error` event. If the client goes away, the turn is cancelled.
 POST /api/v1/turns/{turn_id}/ui-acks   the widget's report on the turn's page commands.
+GET  /api/v1/turns/by-client/{client_turn_id}   what became of a message the widget sent
+                            (unknown | running | done, with the reply): asked after a reply
+                            broke off, before anything is sent again (turn_ledger.py).
 POST /api/v1/cart/proposals/{proposal_id}/confirm   the visitor's click on a cart offer.
 POST /api/v1/returns/{workflow_id}   the visitor's answer on a return card (confirm|cancel).
 
@@ -13,7 +16,7 @@ from it, so the bodies carry neither.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Literal
 
 import structlog
@@ -22,6 +25,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.limits import TurnSlots, limit_turn
+from vagent.adapters.inbound.http.turn_ledger import CLIENT_TURN_ID, Entry, TurnLedger
 from vagent.adapters.inbound.http.visitor import VisitorScope, unauthorized
 from vagent.application.ports import (
     ModelError,
@@ -36,10 +40,12 @@ from vagent.domain.page import PageState
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
     CartConfirmRequest,
+    TurnDone,
     TurnEvent,
     TurnFailed,
     TurnRequest,
     TurnResult,
+    TurnStarted,
     UIAck,
     UIAckRequest,
 )
@@ -61,6 +67,9 @@ class TurnBody(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
     page: PageState | None = None
     shop_cart: str | None = Field(default=None, max_length=1024, repr=False)
+    # The widget's own id for this message, the same on every retry and on either
+    # transport: a message seen before is not run again (turn_ledger.py).
+    client_turn_id: str | None = Field(default=None, pattern=CLIENT_TURN_ID)
 
     def request(self, scope: VisitorScope) -> TurnRequest:
         return TurnRequest(
@@ -260,26 +269,28 @@ _RETRYABLE = {
 )
 async def stream_turn(body: TurnBody, scope: VisitorScope, request: Request) -> StreamingResponse:
     # Token and limits answer before the stream starts, so the client sees a plain 401, 429
-    # or 503.
-    slots: TurnSlots = request.app.state.turn_slots
-    slots.take()
+    # or 503. A message seen before is answered from the ledger first: no slot, no limit.
+    state = request.app.state
+    held = begin_client_turn(state.turn_ledger, scope, body.client_turn_id)
+    if held is not None:
+        return _sse(replay(held))
+    slots: TurnSlots = state.turn_slots
+    try:
+        slots.take()
+    except HTTPException:
+        forget_client_turn(state.turn_ledger, scope, body.client_turn_id)
+        raise
     try:
         limit_turn(request, scope.site_id)
     except HTTPException:
         slots.free()
+        forget_client_turn(state.turn_ledger, scope, body.client_turn_id)
         raise
-    turn = body.request(scope)
-    service: TurnService = request.app.state.turn_service
     queue: asyncio.Queue[TurnEvent | None] = asyncio.Queue()
 
     async def run() -> None:
         try:
-            await service.handle(turn, emit=queue.put_nowait)
-        except Exception as error:
-            code = _stream_code(error)
-            if code == "internal_error":
-                logger.exception("streamed turn failed")
-            queue.put_nowait(TurnFailed(code=code, retryable=code in _RETRYABLE))
+            await run_turn(state, scope, body.request(scope), body.client_turn_id, queue.put_nowait)
         finally:
             queue.put_nowait(None)
 
@@ -294,9 +305,99 @@ async def stream_turn(body: TurnBody, scope: VisitorScope, request: Request) -> 
             if not task.done():  # the client left: stop the turn (nothing is stored)
                 task.cancel()
 
-    # no-cache and no proxy buffering: each event must reach the browser as it happens.
-    headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-    return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
+    return _sse_stream(events())
+
+
+# no-cache and no proxy buffering: each event must reach the browser as it happens.
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+
+
+def _sse_stream(events: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(events, media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+def _sse(events: list[TurnEvent]) -> StreamingResponse:
+    async def lines() -> AsyncIterator[str]:
+        for event in events:
+            yield f"event: {event.type}\ndata: {event.model_dump_json()}\n\n"
+
+    return _sse_stream(lines())
+
+
+def begin_client_turn(
+    ledger: TurnLedger, scope: VisitorScope, client_turn_id: str | None
+) -> Entry | None:
+    return ledger.begin(scope, client_turn_id) if client_turn_id else None
+
+
+def forget_client_turn(ledger: TurnLedger, scope: VisitorScope, client_turn_id: str | None) -> None:
+    if client_turn_id:
+        ledger.forget(scope, client_turn_id)
+
+
+def replay(entry: Entry) -> list[TurnEvent]:
+    """A message seen before: its stored outcome (no model call), or "still running"."""
+    if entry.state == "done" and entry.result is not None:
+        result = entry.result
+        return [
+            TurnStarted(turn_id=result.turn_id, session_id=result.session_id),
+            TurnDone(result=result),
+        ]
+    return [TurnFailed(code="turn_in_progress", retryable=True)]
+
+
+async def run_turn(
+    state: object,
+    scope: VisitorScope,
+    turn: TurnRequest,
+    client_turn_id: str | None,
+    emit: Callable[[TurnEvent], object],
+) -> None:
+    """One admitted turn on any text transport (SSE or the widget socket): the same
+    TurnService call, the same error codes, the same ledger. Errors become an `error` event."""
+    service: TurnService = state.turn_service  # type: ignore[attr-defined]
+    ledger: TurnLedger = state.turn_ledger  # type: ignore[attr-defined]
+
+    def relay(event: TurnEvent) -> object:
+        if client_turn_id and isinstance(event, TurnStarted):
+            ledger.started(scope, client_turn_id, event.turn_id, event.session_id)
+        if client_turn_id and isinstance(event, TurnDone):
+            ledger.finish(scope, client_turn_id, event.result)
+        return emit(event)
+
+    try:
+        await service.handle(turn, emit=relay)
+    except asyncio.CancelledError:
+        forget_client_turn(ledger, scope, client_turn_id)  # nothing stored: safe to send again
+        raise
+    except Exception as error:
+        forget_client_turn(ledger, scope, client_turn_id)
+        code = _stream_code(error)
+        if code == "internal_error":
+            logger.exception("streamed turn failed")
+        emit(TurnFailed(code=code, retryable=code in _RETRYABLE))
+
+
+class ClientTurnStatus(BaseModel):
+    state: Literal["unknown", "running", "done"]
+    turn_id: str | None = None
+    session_id: str | None = None
+    result: TurnResult | None = None
+
+
+@router.get("/turns/by-client/{client_turn_id}")
+async def client_turn(
+    client_turn_id: Annotated[str, Path(pattern=CLIENT_TURN_ID)],
+    scope: VisitorScope,
+    request: Request,
+) -> ClientTurnStatus:
+    """What became of a message this visitor sent: unknown (never arrived, or failed: send
+    it again), running (wait), done (its reply; do not send it again)."""
+    entry = request.app.state.turn_ledger.get(scope, client_turn_id)
+    if entry is None:
+        return ClientTurnStatus(state="unknown")
+    return ClientTurnStatus(state=entry.state, turn_id=entry.turn_id, session_id=entry.session_id,
+                            result=entry.result)  # fmt: skip
 
 
 def _stream_code(error: Exception) -> str:

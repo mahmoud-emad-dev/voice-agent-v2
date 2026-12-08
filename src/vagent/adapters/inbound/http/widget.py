@@ -28,7 +28,7 @@ from vagent.application.identity import InvalidToken, VisitorTokens
 from vagent.application.ports import VisitorStore
 from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.sessions import Scope
-from vagent.domain.sites import Site
+from vagent.domain.sites import Greeting, Site
 
 router = APIRouter(prefix="/api/v1/widget", tags=["widget"])
 
@@ -78,6 +78,11 @@ class VisitorToken(BaseModel):
     # The execution mode a voice connection gets here, only on a demonstration deployment
     # (execution.demo): the widget then offers the modes and shows which path served.
     voice_mode: VoiceExecutionMode | None = None
+    # The site's opening words (domain/sites.py Greeting) and whether this visitor was seen
+    # before (a kept token), for the returning line.
+    greeting: Greeting | None = None
+    returning: bool = False
+    site_name: str = ""  # shown on the widget's welcome card
 
 
 @router.post(
@@ -99,6 +104,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
     if site.allowed_origins and request.headers.get("origin") not in site.allowed_origins:
         raise HTTPException(status.HTTP_403_FORBIDDEN, {"code": "origin_not_allowed"})
     scope = await _returning(body.token, site, tokens, visitors)
+    returning = scope is not None
     if scope is None:
         scope = await visitors.create(site.tenant_id, site.site_id)
     issued = tokens.issue(scope)
@@ -117,6 +123,9 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         voice_transport=transport,
         voice_language=site.voice.language_code if voice and site.voice else None,
         voice_mode=execution.voice_mode if voice and execution.demo else None,
+        greeting=site.greeting,
+        returning=returning,
+        site_name=site.name,
     )
 
 

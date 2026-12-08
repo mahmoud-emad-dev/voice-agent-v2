@@ -115,6 +115,11 @@ class ModelSettings(_Group):
     # time). The reply never waits for it: usage is collected in the background for at
     # most this long and written to the turn record when it arrives.
     usage_wait_s: float = Field(default=12.0, ge=0)
+    # Live models only: after a turn, keep one session set up with the same system prompt and
+    # tools for this long, so the next message skips connect + setup (about 0.4 s measured).
+    # 0: off. It holds one provider session while idle (no tokens are counted until a
+    # message is sent; the session counts against the key's concurrent-session limit).
+    spare_session_s: float = Field(default=0, ge=0, le=300)
     # The model may call the site's tools (only once its adapter and evals support it).
     tools: bool = False
     # Sent only when set, to providers that support it (e.g. "low", "none").

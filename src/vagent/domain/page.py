@@ -16,6 +16,7 @@ PageView = Literal[
     "home", "listing", "search", "product", "compare", "cart", "policy", "faq", "other"
 ]
 # A SKU, e.g. "NB-PH-001".
+# A SKU, e.g. "NB-PH-001".
 ProductId = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")]
 ShortText = Annotated[str, Field(max_length=80)]
 

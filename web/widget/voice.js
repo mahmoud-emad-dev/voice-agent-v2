@@ -164,6 +164,9 @@ export class VoiceLink {
         }
         if (typeof msg.text === "string" && msg.text.trim()) this.on.caption?.(msg.text.trim());
         break;
+      case "greeting": // the next spoken turn is the site's greeting (shown once, as its card)
+        this.on.greeting?.();
+        break;
       case "said":
         this.on.said?.(msg.text);
         break;

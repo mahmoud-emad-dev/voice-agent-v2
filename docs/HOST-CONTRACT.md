@@ -56,6 +56,8 @@ first message.
 | `openProduct(productId)` | open the product's page; `{ok}` |
 | `openCart()` | show the cart; `{ok}` |
 | `addToCart(productId, {quantity, options})` | optional: add the line to the page's own cart after the visitor confirmed it in the widget; `{ok}` or `{ok: false, error}` |
+| `cartToken()` | optional, headless WooCommerce storefronts: `Promise<string \| null>`, this browser's Store API `Cart-Token`. Without it the widget reads `/wp-json/wc/store/v1/cart` on the page's own origin, which only a WordPress-served page has |
+| `cartSkus()` | optional, with `cartToken`: `Promise<string[] \| null>`, the SKUs in this browser's cart, read before the widget says "added" |
 | `mount(element)` | optional: place the widget's element in a slot of your own |
 | `openPage(path)` | optional (sites with pages to send the visitor to, such as a help site): open this page of the site |
 | `locateSection(anchor)` | optional: the element of this section of the current page, or `null` |

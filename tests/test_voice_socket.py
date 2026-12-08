@@ -314,3 +314,36 @@ def test_a_connection_chooses_its_execution_mode_only_on_a_demonstration(
     assert ready.get("execution") == ({"mode": "hybrid", "reason": "mode:hybrid"} if demo else None)
     delegates = "delegate" in {t.name for t in wait(port).setup.tools}
     assert delegates is demo
+
+
+def test_voice_greets_first_on_a_new_conversation_only(tmp_path: Path) -> None:
+    extra = tmp_path / "sites.toml"
+    extra.write_text(
+        SITES + '\n[shop-x.greeting]\nar = "أهلاً بك في شوب إكس!"\nen = "Welcome to Shop X!"\n',
+        encoding="utf-8",
+    )
+    settings = Settings(
+        _env_file=None,
+        model={"tools": True},
+        observability={"turn_ledger_path": tmp_path / "turns.jsonl"},
+        voice={"enabled": True, "api_key": KEY, "sites": ["shop-x"]},
+        sites={"extra_file": extra},
+    )
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        port = client.app.state.voice_port = FakeVoice()  # type: ignore[attr-defined]
+        shop = client.post(
+            "/api/v1/widget/bootstrap", json={"site_id": "shop-x"}, headers={"Origin": SHOP}
+        )
+        headers = {"Authorization": f"Bearer {shop.json()['token']}"}
+        issued = client.post("/api/v1/voice/tickets", json={}, headers=headers).json()["ticket"]
+        with client.websocket_connect("/api/v1/voice/ws", headers={"Origin": SHOP}) as ws:
+            ws.send_text(json.dumps({"type": "start", "ticket": issued}))
+            assert first(ws)["type"] == "ready"
+            assert first(ws)["type"] == "greeting"  # the widget shows it as its welcome card
+            conn = wait(port)
+            deadline = time.monotonic() + 3
+            while not conn.notes and time.monotonic() < deadline:
+                time.sleep(0.02)
+            ws.send_text(json.dumps({"type": "stop"}))
+    [note] = conn.notes
+    assert "أهلاً بك في شوب إكس!" in note and "switched on the microphone" in note

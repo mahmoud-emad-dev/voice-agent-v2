@@ -29,6 +29,15 @@ async function assetVersion() {
 const version = await assetVersion();
 // Without a version (the API unreachable right now) the unversioned files still work: they
 // are revalidated on every load.
-const app = version ? `v/${encodeURIComponent(version)}/app.js` : "app.js";
-const { start } = await import(new URL(app, HERE).href);
+const folder = version ? `v/${encodeURIComponent(version)}/` : "";
+// Ask for the whole module graph at once instead of level by level (app.js -> stream.js ->
+// socket.js...): one round trip instead of three on a cold visit. Keep this list in step
+// with the imports; a name missing here is still loaded, only later.
+for (const name of ["app", "effects", "host", "woo", "orb", "placement", "render", "runtime", "stream", "socket", "voice"]) {
+  const link = document.createElement("link");
+  link.rel = "modulepreload";
+  link.href = new URL(`${folder}${name}.js`, HERE).href;
+  document.head.append(link);
+}
+const { start } = await import(new URL(`${folder}app.js`, HERE).href);
 start({ api, site, look, avatar });

@@ -73,7 +73,22 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
 .notice { margin: 0; padding: 6px 14px; font-size: 11px; line-height: 1.4; color: var(--va-muted);
   background: color-mix(in srgb, var(--va-surface) 70%, transparent); }
 .notice[hidden] { display: none; }
-.status { margin: 2px 0 0; font-size: 12px; color: var(--va-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* ---- connection: a small mark by the title. Shape as well as colour: a solid dot when
+   ready, a turning ring while (re)connecting, a hollow ring when unreachable or offline.
+   Quiet in normal use; the words appear only when something is wrong. */
+.status-row { display: flex; align-items: center; gap: 6px; margin: 2px 0 0; min-width: 0; }
+.conn { flex: none; width: 8px; height: 8px; border-radius: 50%; box-sizing: border-box;
+  background: var(--va-ok, #16a34a); transition: background var(--va-motion-fast), border-color var(--va-motion-fast); }
+:host([data-conn="initializing"]) .conn, :host([data-conn="connecting"]) .conn, :host([data-conn="reconnecting"]) .conn {
+  background: none; border: 2px solid color-mix(in srgb, var(--va-muted) 35%, transparent); border-top-color: var(--va-accent);
+  animation: spin 0.9s linear infinite; }
+:host([data-conn="offline"]) .conn, :host([data-conn="unavailable"]) .conn { background: none; border: 2px solid var(--va-muted); }
+.launcher-mark { position: absolute; inset-block-start: 2px; inset-inline-end: 2px; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--va-bg); border: 2px solid var(--va-muted); box-sizing: border-box; display: none; pointer-events: none; }
+:host([data-conn="offline"]) .launcher-mark, :host([data-conn="unavailable"]) .launcher-mark { display: block; }
+:host([data-conn="reconnecting"]) .launcher-mark { display: block; border-color: color-mix(in srgb, var(--va-muted) 35%, transparent);
+  border-top-color: var(--va-accent); animation: spin 0.9s linear infinite; }
+.status { margin: 0; font-size: 12px; color: var(--va-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :host([data-state="busy"]) .status { color: var(--va-accent); }
 :host([data-state="error"]) .status { color: var(--va-danger); white-space: normal; }
 /* The language switch: two segments, the current one filled. */
@@ -109,6 +124,12 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
   font-size: 13px; line-height: 1.4; color: var(--va-text);
   background: color-mix(in srgb, var(--va-danger) 10%, transparent); border: 1px solid color-mix(in srgb, var(--va-danger) 30%, transparent); }
 .alert[hidden] { display: none; }
+/* The connection row is calm (neutral, with the turning ring while it retries), not an alarm. */
+.alert[data-kind="connection"] { background: color-mix(in srgb, var(--va-surface) 85%, transparent); border-color: var(--va-line);
+  color: var(--va-text); animation: rise var(--va-motion-fast) ease-out; }
+:host([data-conn="reconnecting"]) .alert[data-kind="connection"]::before { content: ""; flex: none; width: 12px; height: 12px;
+  border-radius: 50%; border: 2px solid color-mix(in srgb, var(--va-muted) 35%, transparent); border-top-color: var(--va-accent);
+  box-sizing: border-box; animation: spin 0.9s linear infinite; }
 .alert-text { flex: 1; min-width: 0; }
 .alert-retry { flex: none; border: 1px solid currentColor; background: none; color: inherit; border-radius: 999px; padding: 5px 12px;
   font: 600 12px var(--va-font); cursor: pointer; min-height: 32px; }
@@ -182,7 +203,8 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
 :host([data-look="orb"]) .stage-label { inset-block-end: 52px; background: none; }
 :host([data-look="orb"]) .log { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px);
   mask-image: linear-gradient(to bottom, transparent 0, #000 14px); scrollbar-width: none; }
-:host([data-look="orb"]) .msg.assistant { background: none; border: 0; padding: 0; max-width: 100%; font-size: 16px; line-height: 1.6; }
+:host([data-look="orb"]) .msg.assistant { background: rgb(255 255 255 / 0.06); border: 1px solid rgb(255 255 255 / 0.08);
+  font-size: 15px; line-height: 1.6; }
 :host([data-look="orb"]) .msg.user { background: rgb(255 255 255 / 0.09); box-shadow: none; color: var(--va-text);
   font-size: 14px; padding: 7px 13px; }
 :host([data-look="orb"]) .msg.user.interim { background: rgb(255 255 255 / 0.05); }
@@ -256,7 +278,36 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
   border-end-end-radius: 6px; box-shadow: 0 6px 16px color-mix(in srgb, var(--va-accent) 25%, transparent); }
 .msg.assistant { align-self: flex-start; background: color-mix(in srgb, var(--va-surface) 85%, transparent);
   border: 1px solid var(--va-line); border-end-start-radius: 6px; }
+/* The thinking dots only once the agent has taken the message (they are its signal); before
+   that the visitor's own bubble shows it is on its way. */
+:host(:not([data-conv="thinking"])) .msg.assistant.streaming:empty { display: none; }
+.msg.user.sending { opacity: 0.7; }
+.msg.user.sending::after { content: ""; display: inline-block; width: 9px; height: 9px; margin-inline-start: 8px; vertical-align: -1px;
+  border-radius: 50%; border: 1.5px solid currentColor; border-top-color: transparent; animation: spin 0.9s linear infinite; }
 .msg.assistant.streaming:empty::after { content: "• • •"; letter-spacing: 2px; color: var(--va-muted); animation: breathe 1.2s ease-in-out infinite; display: inline-block; }
+/* Placement follows the conversation (the panel's language): the assistant on the start
+   side (right in Arabic, left in English), the visitor on the other. The text inside follows its own
+   language (dir on each bubble), so an Arabic reply in a left-hand bubble still starts at
+   that bubble's right edge. While a reply streams its bubble keeps a fixed width, so that
+   edge does not move as words arrive; app.js eases it to its own size when it is done. */
+.msg.assistant.streaming:not(:empty) { width: 85%; }
+/* A failed send: the message stays, marked, with its one action under it. */
+.msg.user.unsent { opacity: 0.6; outline: 1px dashed color-mix(in srgb, var(--va-muted) 70%, transparent); outline-offset: 2px; }
+:host([data-look]) .msg.assistant.interrupted { border: 1px dashed color-mix(in srgb, var(--va-muted) 60%, transparent); }
+.msg.note { align-self: stretch; max-width: 100%; display: flex; align-items: center; justify-content: flex-start; gap: 8px; flex-wrap: wrap;
+  padding: 0 4px; background: none; border: 0; box-shadow: none; font-size: 12px; color: var(--va-muted); }
+:host([dir="rtl"]) .msg.note:has(+ *), .msg.note { animation: rise var(--va-motion-fast) ease-out; }
+.msg.note button { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--va-line); background: none; color: var(--va-text);
+  border-radius: 999px; padding: 4px 11px; min-height: 30px; font: 600 12px var(--va-font); cursor: pointer;
+  transition: background var(--va-motion-fast); }
+.msg.note button:hover { background: color-mix(in srgb, var(--va-text) 8%, transparent); }
+.msg.note button:focus-visible { outline: 2px solid var(--va-ring); outline-offset: 2px; }
+.debug { margin: 0 14px 6px; padding: 8px 10px; max-height: 140px; overflow: auto; border-radius: 10px; font: 11px/1.45 ui-monospace, monospace;
+  color: var(--va-muted); background: color-mix(in srgb, var(--va-surface) 80%, transparent); direction: ltr; text-align: left; }
+.debug[hidden] { display: none; }
+.pill-stop { position: fixed; z-index: var(--va-z); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%;
+  border: 0; background: var(--va-danger); color: #fff; cursor: pointer; box-shadow: 0 4px 12px rgb(0 0 0 / 0.25); }
+.pill-stop[hidden] { display: none; }
 .msg.error { align-self: center; color: var(--va-danger); background: none; font-size: 13px; }
 .msg.error button, .card button {
   border: 1px solid currentColor; background: none; color: inherit; border-radius: 999px; padding: 4px 12px; cursor: pointer; font: inherit;
@@ -433,4 +484,31 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
     text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   :host([data-sheet="half"]) .stage-caption { inset-block: 44px auto; inset-inline: 116px 14px; text-align: start;
     max-height: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* No caption under the orb: words are read in the bubbles. */
+.stage-caption { display: none !important; }
+
+/* The welcome card: the conversation's first item, set apart from replies. */
+.msg.welcome { align-self: stretch; max-width: none; width: auto; margin: 2px 0 10px; padding: 14px 16px 15px;
+  border-radius: 18px; position: relative; overflow: hidden; isolation: isolate;
+  background: linear-gradient(135deg, rgba(124, 92, 255, 0.24), rgba(34, 176, 255, 0.14) 60%, rgba(255, 96, 160, 0.12));
+  border: 1px solid rgba(168, 150, 255, 0.45); box-shadow: 0 10px 28px rgba(50, 30, 150, 0.28); }
+.welcome-head { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: 15px; letter-spacing: 0.2px; }
+.welcome-head strong { font-weight: 700; }
+.welcome-wave { display: inline-block; font-size: 20px; transform-origin: 70% 75%; }
+.welcome-text { margin: 0; line-height: 1.65; }
+.msg.welcome.enter { animation: va-welcome-in 0.55s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
+.msg.welcome.enter .welcome-wave { animation: va-wave 1.4s ease-in-out 0.35s 2; }
+.msg.welcome.enter::after { content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.18) 50%, transparent 70%);
+  transform: translateX(-100%); animation: va-sheen 1.2s ease-out 0.3s 1 both; }
+.msg.welcome.speaking { animation: va-welcome-speak 1.6s ease-in-out infinite; border-color: rgba(190, 170, 255, 0.8); }
+@keyframes va-welcome-in { from { opacity: 0; transform: translateY(10px) scale(0.97); } to { opacity: 1; transform: none; } }
+@keyframes va-wave { 0%, 100% { transform: rotate(0); } 20% { transform: rotate(16deg); } 40% { transform: rotate(-8deg); } 60% { transform: rotate(14deg); } 80% { transform: rotate(-4deg); } }
+@keyframes va-sheen { to { transform: translateX(100%); } }
+@keyframes va-welcome-speak { 0%, 100% { box-shadow: 0 10px 28px rgba(50, 30, 150, 0.28), 0 0 0 0 rgba(160, 140, 255, 0.5); }
+  50% { box-shadow: 0 10px 28px rgba(50, 30, 150, 0.28), 0 0 0 5px rgba(160, 140, 255, 0.18); } }
+@media (prefers-reduced-motion: reduce) {
+  .msg.welcome.enter, .msg.welcome.enter .welcome-wave, .msg.welcome.enter::after, .msg.welcome.speaking { animation: none; }
 }

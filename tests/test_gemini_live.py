@@ -1,6 +1,7 @@
 """The Live adapter against a local WebSocket server that speaks the Live message shapes."""
 
 import asyncio
+import contextlib
 import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -217,3 +218,34 @@ async def test_a_reply_that_never_ends_is_cut_at_the_hard_total() -> None:
         with pytest.raises(ModelError) as cut:
             await model.generate("s", MESSAGES)
         assert cut.value.kind == "timeout" and time.perf_counter() - started < 2
+
+
+@pytest.mark.anyio
+async def test_a_spare_session_saves_the_next_turn_its_setup_and_only_when_it_fits() -> None:
+    opened: list[str] = []
+
+    async def session(connection: ServerConnection) -> None:
+        setup = json.loads(await connection.recv())["setup"]
+        opened.append(setup["systemInstruction"]["parts"][0]["text"])
+        await connection.send(json.dumps({"setupComplete": {}}))
+        with contextlib.suppress(Exception):
+            json.loads(await connection.recv())  # the turn (a spare may never get one)
+            await reply(connection, "ok")
+
+    async with serve(session, "127.0.0.1", 0) as server:
+        port = next(iter(server.sockets)).getsockname()[1]
+        model = GeminiLiveTextModel(
+            route="provider-g", model_id="live-a", url=f"ws://127.0.0.1:{port}",
+            api_key="k", max_output_tokens=300, timeout_s=5, usage_wait_s=0.2,
+            spare_session_s=2,
+        )  # fmt: skip
+        await model.generate("site A", MESSAGES)
+        await asyncio.sleep(0.3)  # the spare is set up in the background
+        assert len(opened) == 2  # the turn's session and the spare
+        await model.generate("site A", MESSAGES)  # same setup: takes the spare
+        assert model.spare_used == 1
+        await asyncio.sleep(0.3)
+        await model.generate("site B", MESSAGES)  # another prompt: the spare does not fit
+        assert model.spare_used == 1
+        await model.aclose()
+    assert opened[:4] == ["site A", "site A", "site A", "site B"]

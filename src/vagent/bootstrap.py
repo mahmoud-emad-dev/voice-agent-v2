@@ -225,6 +225,7 @@ def build_model(model: ModelSettings) -> TextModelPort:
                 max_output_tokens=model.max_output_tokens,
                 timeout_s=model.timeout_s,
                 usage_wait_s=model.usage_wait_s,
+                spare_session_s=model.spare_session_s,
             )
 
 

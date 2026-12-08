@@ -641,6 +641,7 @@ class VoiceSession:
                 **self._demo_fields(),
             )
             self._connected.set()
+            await self._greet(self._conn)
             stopped = asyncio.create_task(self._stopped.wait())
             reader = asyncio.create_task(self._read(self._conn))
             done, _ = await asyncio.wait({stopped, reader}, return_when=asyncio.FIRST_COMPLETED)
@@ -704,6 +705,28 @@ class VoiceSession:
         conn = await self._port.open(self._setup(start, None))
         self.stats["provider_connections"] += 1
         return conn
+
+    async def _greet(self, conn: RealtimeConnection) -> None:
+        """The site's greeting, spoken first, on a conversation that has not started yet.
+        The visitor switched the microphone on themselves, so the voice is expected; it is
+        asked for in the model's own words (a read-out script sounds stiff), and only on the
+        first provider connection (never again on a reconnect)."""
+        start = self._start
+        greeting = start.site.greeting if start else None
+        if start is None or greeting is None or start.session.messages:
+            return  # (history always holds a cue line; the session's own messages tell)
+        if self.stats["provider_connections"] != 1:
+            return
+        line = getattr(greeting, start.lang) or greeting.en or greeting.ar
+        if not line:
+            return
+        # The widget shows the greeting as its welcome card: this turn's words add no bubble.
+        await self._client.message("greeting")
+        await conn.send_note(
+            "The visitor has just switched on the microphone and has not said anything yet. "
+            "Greet them now, warmly and naturally, in at most two short sentences, in the "
+            f"spirit of this greeting: «{line}». Then stop and let them speak."
+        )
 
     def _setup(self, start: VoiceStart, resume: str | None) -> VoiceSetup:
         tools = list(start.tools)
