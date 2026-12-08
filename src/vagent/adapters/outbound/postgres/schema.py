@@ -120,6 +120,8 @@ sessions = Table(
     Column("proposals", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
     # The role of the last routed turn (migration 0008); NULL: not routed yet.
     Column("role", Text),
+    # The agent's last recommendation set, in its order (migration 0010); NULL: none yet.
+    Column("recommendation", JSONB),
     # One turn at a time per session, across processes: the running turn's lease.
     Column("lease_token", Text),
     Column("lease_until", DateTime(timezone=True)),

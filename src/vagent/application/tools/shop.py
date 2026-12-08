@@ -120,6 +120,9 @@ class SearchProductsArgs(_Args):
         description="Storage size the visitor asked for, in GB (1 TB = 1024).",
     )
     in_stock: bool | None = Field(default=None, description="true only if they ask for it.")
+    on_sale: bool | None = Field(
+        default=None, description="true only for deals: discounted, on sale, offers."
+    )
     sort: Sort | None = Field(
         default=None,
         description="Only when the visitor asks for an order (cheapest first, best rated...).",
@@ -168,6 +171,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         min_price=args.min_price,
         max_price=args.max_price,
         in_stock=args.in_stock,
+        on_sale=args.on_sale,
         storage_gb=args.storage_gb,
         tag=args.use,
         sort=args.sort,
@@ -192,6 +196,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
             "storage_gb": q.storage_gb,
             "use": q.tag,
             "in_stock": q.in_stock,
+            "on_sale": q.on_sale,
             "sort": q.sort,
         }.items()
         if v is not None
@@ -214,11 +219,12 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
                 q.storage_gb,
                 q.tag,
                 q.in_stock,
+                q.on_sale,
                 args.sort,
             )
         )
     )
-    found = _search_event(ctx, applied, products, total, browse=browse)
+    found = _search_event(ctx, applied, products, total, browse=browse, by_query=bool(q.query))
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
@@ -267,6 +273,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         ("storage_gb", q.storage_gb),
         ("use", q.tag),
         ("in_stock", q.in_stock),
+        ("on_sale", q.on_sale),
     ):
         if value is not None:
             applied[key] = value
@@ -275,7 +282,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     if result.trace.abstained and not named:
         reason = result.trace.abstain_reason
         note = f"{reason}: say so; do not suggest products that were not returned"
-    found = _search_event(ctx, applied, products, len(products))
+    found = _search_event(ctx, applied, products, len(products), by_query=True)
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
@@ -297,6 +304,7 @@ def _search_event(
     total: int,
     *,
     browse: bool = False,
+    by_query: bool = False,
 ) -> ProductsFound:
     catalog = _catalog(ctx)
     search = SearchFilters.model_validate(applied)
@@ -317,6 +325,7 @@ def _search_event(
         total=total,
         browse=browse,
         products=cues,
+        by_query=by_query,
     )
 
 

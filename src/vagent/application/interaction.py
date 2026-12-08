@@ -12,6 +12,11 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
   visitor is on that page already;
 - a page the visitor asked for (PageRequested) is shown: product, quick view, category,
   cart, checkout or home (`navigate`);
+- a search is shown on the site's own listing when its filters and order can express it
+  (match_policy "filter"), else as exactly its products in its order ("exact_ids"): a search
+  by words, an unsupported filter or order, or a specific recommendation;
+- the turn's recommendation set (`recommended`) is the products the reply named, in reply
+  order, else the search's results in their order: "the second one" means that order;
 - Gemini Live receives recommendation candidates with the search. Only the widget can
   align them to playback. Text turns use reply names, else this turn's search results in
   order (a reply that names none still shows them); never on category browse.
@@ -22,10 +27,12 @@ Nothing here knows selectors, scrolling or timing; the widget owns presentation.
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 from vagent.application.services.catalog import CatalogService, normalize
 from vagent.domain.catalog import Product
 from vagent.domain.events import (
+    MAX_CUE_PRODUCTS,
     CartLineProposed,
     CartViewed,
     DocsSectionShown,
@@ -36,6 +43,7 @@ from vagent.domain.events import (
     ProductsFound,
     ProductViewed,
     ReturnProposed,
+    SearchFilters,
 )
 from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
@@ -54,6 +62,10 @@ from vagent.domain.ui_commands import (
     UICommand,
 )
 
+# What a storefront listing is assumed to filter and sort by when its host declares nothing.
+DEFAULT_FILTERS = frozenset({"category", "brand", "min_price", "max_price", "in_stock", "on_sale"})
+DEFAULT_SORTS = frozenset({"featured", "price_asc", "price_desc", "newest"})
+
 _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 
@@ -66,7 +78,7 @@ class InteractionDispatcher:
     live_cues: bool = False
     commands: list[UICommand] = field(default_factory=list)
     # Why each command was sent, aligned with `commands`: "event" (a verified DomainEvent)
-    # or "reply_names" (the reply named verified or visible products: highlight only).
+    # or "reply_names" (the reply named verified or visible products).
     sources: list[str] = field(default_factory=list)
     _shown: list[str] = field(default_factory=list)  # ids on the listing after this turn
     _found: list[str] = field(default_factory=list)  # ids verified by tools in this turn
@@ -74,6 +86,9 @@ class InteractionDispatcher:
     _results: list[str] = field(default_factory=list)  # this turn's last non-browse search
     _cues: dict[str, ProductCue] = field(default_factory=dict)
     _browse: bool = False
+    _recommended: list[str] = field(default_factory=list)
+    _offpage: list[str] = field(default_factory=list)  # looked up, shown as an exact listing
+    _listing: ShowProducts | None = None
 
     def __post_init__(self) -> None:
         if self.page and self.page.view != "product":
@@ -96,18 +111,35 @@ class InteractionDispatcher:
             return []
         candidates = list(dict.fromkeys([*self._found, *self._shown]))
         named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
+        out: list[UICommand] = []
+        listing = self._listing
+        # A streamed prefix can highlight early, but only the complete answer can replace
+        # the search listing with the complete recommendation in the order it was named.
+        if (
+            final
+            and named
+            and listing
+            and self.page
+            and self.page.capabilities
+            and self.page.capabilities.exact_ids
+            and (listing.match_policy != "exact_ids" or listing.product_ids != named)
+        ):
+            out.append(
+                self._show_products(listing.search, named, len(named), match_policy="exact_ids")
+            )
+            self._shown = named
         if final and not named and not self._highlighted:
             named = self._results[:MAX_HIGHLIGHT]
-        if not named or named == self._highlighted:
+        if not named or (not out and named == self._highlighted):
             return []
-        self._highlighted = named
-        out: list[UICommand] = [
+        self._highlighted = self._recommended = named
+        out.append(
             HighlightProducts(
                 product_ids=named, products=[self._cue(pid) for pid in named], reason="recommended"
             )
-        ]
+        )
         self.commands += out
-        self.sources.append("reply_names")
+        self.sources.extend(["reply_names"] * len(out))
         return out
 
     def _for_event(self, event: DomainEvent) -> list[UICommand]:
@@ -116,27 +148,24 @@ class InteractionDispatcher:
                 self._browse = event.browse
                 self._results = [] if event.browse else list(event.product_ids)
                 if event.total == 0:
+                    self._listing = None
                     return []  # an empty result leaves the page as it is
+                if not event.browse:
+                    self._recommended = event.product_ids[:MAX_HIGHLIGHT]
                 self._found += event.product_ids
                 self._shown = list(event.product_ids)
                 self._cues.update((p.product_id, p) for p in event.products)
-                products = [] if event.browse else [self._cue(pid) for pid in event.product_ids]
-                out: list[UICommand] = [
-                    ShowProducts(
-                        search=event.search,
-                        product_ids=event.product_ids,
-                        total=event.total,
-                        category_name=self._category_name(event.search.category),
-                        brand_name=self._brand_name(event.search.brand),
-                        browse=event.browse,
-                        cards=[]
-                        if event.browse
-                        else [self._card(pid) for pid in event.product_ids[:MAX_CARDS]],
-                        products=products,
-                    )
-                ]
-                if self.live_cues and products:
-                    candidates = products[:MAX_HIGHLIGHT]
+                self._listing = self._show_products(
+                    event.search,
+                    event.product_ids,
+                    event.total,
+                    browse=event.browse,
+                    match_policy=self._match_policy(event),
+                )
+                out: list[UICommand] = [self._listing]
+                if self.live_cues and self._listing.products:
+                    candidates = self._listing.products[:MAX_HIGHLIGHT]
+                    self._recommended = [p.product_id for p in candidates]
                     out.append(
                         HighlightProducts(
                             product_ids=[p.product_id for p in candidates],
@@ -163,6 +192,8 @@ class InteractionDispatcher:
                             reason="referenced",
                         )
                     ]
+                if self.page and self.page.capabilities and self.page.capabilities.exact_ids:
+                    return self._show_offpage(pid)
                 return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
                 return [OpenCart()]
@@ -175,6 +206,7 @@ class InteractionDispatcher:
                     return [HighlightSection(section=section)] if section else []
                 return [GoToPage(path=path, section=section)]
             case PageRequested():
+                self._listing = None
                 if event.page == "category":
                     self._browse = True
                 if event.page == "product" and event.product_id:
@@ -213,6 +245,71 @@ class InteractionDispatcher:
                     )
                 ]
         return []
+
+    def _show_offpage(self, pid: str) -> list[UICommand]:
+        """A product the agent looked up that the page does not show: the visitor must see
+        what is talked about, so the listing shows exactly the products looked up
+        this turn, in that order, and the reply's words point at them in turn."""
+        self._offpage = list(dict.fromkeys([*self._offpage, pid]))[-MAX_HIGHLIGHT:]
+        ids = self._offpage
+        self._shown = list(ids)
+        self._highlighted = self._recommended = list(ids)
+        cues = [self._cue(i) for i in ids]
+        return [
+            self._show_products(SearchFilters(), ids, len(ids), match_policy="exact_ids"),
+            HighlightProducts(product_ids=ids, products=cues, reason="referenced"),
+        ]
+
+    def _show_products(
+        self,
+        search: SearchFilters,
+        ids: list[str],
+        total: int,
+        *,
+        match_policy: Literal["filter", "exact_ids"],
+        browse: bool = False,
+    ) -> ShowProducts:
+        return ShowProducts(
+            search=search,
+            product_ids=ids,
+            total=total,
+            category_name=self._category_name(search.category),
+            brand_name=self._brand_name(search.brand),
+            browse=browse,
+            match_policy=match_policy,
+            cards=[] if browse else [self._card(pid) for pid in ids[:MAX_CARDS]],
+            products=[] if browse else [self._cue(pid) for pid in ids[:MAX_CUE_PRODUCTS]],
+        )
+
+    @property
+    def recommended(self) -> list[str]:
+        """This turn's recommendation, in the agent's order; empty when it recommended none."""
+        return list(self._recommended)
+
+    def _match_policy(self, event: ProductsFound) -> Literal["filter", "exact_ids"]:
+        """Use exact IDs for live candidates on capable hosts or for searches the host
+        cannot express with filters and sort alone."""
+        if event.browse:
+            return "filter"
+        caps = self.page.capabilities if self.page else None
+        filters = set(caps.filters) if caps else DEFAULT_FILTERS
+        sorts = set(caps.sorts) if caps else DEFAULT_SORTS
+        used = {
+            name
+            for name, value in event.search.model_dump(exclude={"query", "sort"}).items()
+            if value is not None and value is not False
+        }
+        sort = event.search.sort
+        exact = (
+            (self.live_cues and caps is not None and caps.exact_ids)
+            or event.by_query
+            or bool(event.search.query)
+            or not used <= filters
+            or (sort not in (None, "featured") and sort not in sorts)
+        )
+        # A site that cannot list given products gets its closest filter; the widget's ack
+        # then names the products it did not list.
+        return "exact_ids" if exact and (caps is None or caps.exact_ids) else "filter"
 
     def _category_name(self, slug: str | None) -> str | None:
         assert self.catalog is not None  # only catalog tools find products

@@ -34,7 +34,14 @@ from vagent.adapters.outbound.postgres.scope import scoped
 from vagent.application.ports import LeaseLost, UnknownSession, UnknownVisitor
 from vagent.domain.cart import Cart, CartProposal
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage, SessionSummary
+from vagent.domain.sessions import (
+    RecommendationSet,
+    Scope,
+    Session,
+    SessionKey,
+    SessionMessage,
+    SessionSummary,
+)
 
 _HISTORY = (
     select(
@@ -176,7 +183,7 @@ class PostgresSessionStore:
             current = await _locked(db, key)
             session = change(current)
             if (session.messages, session.summary) != (current.messages, current.summary):
-                raise ValueError("update changes page, cart, offers and role only")
+                raise ValueError("update changes page, cart, offers, role and recommendation only")
             await db.execute(
                 update(sessions)
                 .where(sessions.c.id == key.session_id)
@@ -185,6 +192,11 @@ class PostgresSessionStore:
                     cart=session.cart.model_dump(mode="json"),
                     proposals=[p.model_dump(mode="json") for p in session.proposals],
                     role=session.role,
+                    recommendation=(
+                        session.recommendation.model_dump(mode="json")
+                        if session.recommendation
+                        else None
+                    ),
                     **self._touch(),
                 )
             )
@@ -289,4 +301,7 @@ def _session(row: Row[Any], history: list[dict[str, Any]] | None = None) -> Sess
         cart=Cart.model_validate(row.cart),
         proposals=tuple(CartProposal.model_validate(p) for p in row.proposals),
         role=row.role,
+        recommendation=(
+            RecommendationSet.model_validate(row.recommendation) if row.recommendation else None
+        ),
     )

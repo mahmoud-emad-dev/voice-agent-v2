@@ -12,7 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
 from vagent.domain.turns import UIAck, Usage
 
@@ -242,6 +242,15 @@ class UIAckRecord(BaseModel):
     session_id: str
     site_id: str
     acks: list[UIAck]
+
+    @field_serializer("acks")
+    def _compact(self, acks: list[UIAck]) -> list[dict[str, Any]]:
+        # The product facts (shown, missing, policy) exist only for product commands.
+        extra = {"shown", "missing", "policy", "cards_visible", "timing", "final"}
+        return [
+            {k: v for k, v in a.model_dump(mode="json").items() if k not in extra or v is not None}
+            for a in acks
+        ]
 
 
 class CartEffectRecord(BaseModel):

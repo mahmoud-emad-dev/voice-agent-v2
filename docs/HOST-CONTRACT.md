@@ -51,8 +51,10 @@ first message.
 | `version` | `1` |
 | `getPage()` | `Promise<PageState>`: what the visitor sees now (shape below) |
 | `onChange(callback)` | call `callback(PageState)` after every page change (navigation, filters, cart) |
-| `showSearch(search)` | show a search: `{query?, category?, brand?, color?, min_price?, max_price?, in_stock?, use?, sort?}`; resolve `{ok, product_ids?}` with the ids now listed, or `{ok: false, error}` |
+| `showSearch(search, extra?)` | show a search: `{query?, category?, brand?, color?, min_price?, max_price?, in_stock?, on_sale?, use?, sort?}`; `extra` is `{product_ids, total, match_policy}`. Resolve `{ok, product_ids?, policy?, missing?}` with the ids now listed, or `{ok: false, error}`. With `match_policy: "filter"` list the site's own results for those filters (brand and category compared without case or punctuation; a filter, value or order it does not have is an error such as `unknown_brand` or `unsupported_sort`, never dropped). With `"exact_ids"` list exactly `product_ids`, in that order, and name those it does not have in `missing` |
+| `capabilities` | optional: `{filters, sorts, exact_ids, page_size}`, what the listing can do in `search_products` terms (filters: `category`, `brand`, `min_price`, `max_price`, `in_stock`, `on_sale`; sorts: `featured`, `price_asc`, `price_desc`, `newest`). Sent with the page state; the agent plans a listing only with these and uses an exact set for anything else |
 | `locate(productId, {reveal})` | `Promise<Element \| null>`: the element that represents the product (its card, or the product area on its own page). With `reveal`, render it first if it is further down the current listing. Never scroll; the widget does |
+| `products()` | optional: `[{id, element}]`, every product card on the page in screen order. The widget keeps a live index from it (rebuilt after any change of the page) to find cards without calling `locate`, and tells the agent which listed products are in view |
 | `openProduct(productId)` | open the product's page; `{ok}` |
 | `openCart()` | show the cart; `{ok}` |
 | `addToCart(productId, {quantity, options})` | optional: add the line to the page's own cart after the visitor confirmed it in the widget; `{ok}` or `{ok: false, error}` |
@@ -86,7 +88,7 @@ The agent's server sends only these semantic commands, derived from verified too
 
 | command | widget action |
 |---|---|
-| `show_products` | `showSearch(search)`, with verified filters, order and results (`category` is the shop's slug; a host that answers `unknown_category` is retried once with the shop's own name). `browse: true` means filter only: no cards or product cues. Other listings may include up to three chat `cards` and up to ten `products` for cue matching. Hosts ignore both arrays. |
+| `show_products` | `showSearch(search, {product_ids, total, match_policy})`, with verified filters, order and results (`category` is the shop's slug; a host that answers `unknown_category` is retried once with the shop's own name). `match_policy` `filter`: the site's listing, which may list more products and in its own order; `exact_ids`: specific recommendations or a search the listing cannot reproduce show exactly these products in this order. A filter listing that lacks some of them is replaced by the exact set when the host has `capabilities.exact_ids`. The ack names the products the page shows (`shown`: cards rendered now), those it lacks (`missing`), the `policy` used, and whether the chat cards were in sight (`cards_visible`); `partial` when some are missing or still on later pages, `failed` when none are listed. `browse: true` means filter only: no cards or product cues. Other listings may include up to three chat `cards` and up to ten `products` for cue matching. Hosts ignore both arrays. |
 | `highlight_products` | Up to ten `product_ids` with matching `products`, in order: a sequence lit one product at a time (see "Highlight" below). |
 | `show_product_preview` | a card in the conversation (photo, name, price and old price when on sale, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart()` |
@@ -109,22 +111,41 @@ not in a batch at the end of the reply.
   (filtered or not; `reveal` renders cards further down), the home page's product grids and
   carousels, and the product page (the product's own area). A product the host cannot
   locate is skipped; category browse (`browse: true`, category navigation) lights nothing.
-- **What:** up to 10 products, one ring at a time, each with its number badge (1, 2, ...).
-  The ring follows the card while the page scrolls and fades 9 s after the last one.
-- **When:** in every widget view (closed, ambient, compact, standard, expanded); the ring
-  is drawn on the page, not in the panel. Native voice lights each product when its name is
-  heard, in mention order; a name counts when said in either script, whole or by a model
-  number or word only that product has among the results. A text reply lights its products
-  in the order it names them, or in result order when it names none, about 2.5 s each. A
-  voice reply that names none of its candidates lights them the same way from the moment
-  half of its audio has played.
-- **Where on screen:** the widget scrolls the card fully into view, below the page's
-  fixed or sticky header and clear of its own chrome (a phone's bottom sheet, the compact
-  bar, the launcher). When a phone's half sheet leaves less room than the card, the card's
-  top sits above the sheet; a side panel on a wide screen moves off the card instead.
+- **What:** one product, or an ordered set of up to 10 (2 to 5 usually). With more than one,
+  every product of the set shows its number at once as a small dark pill inside the card's
+  top inline-start corner (its ordinal in the set, kept when another is missing), and the
+  active one is framed: a thin accent frame a few pixels outside the card (its own radius),
+  a soft shadow and a uniform scale of about 1.025 (none when the card has no room or the
+  visitor prefers reduced motion). Numbers use the first corner clear of store tags. A framed
+  product then keeps only its number. When the set
+  ends, is replaced or cancelled, everything goes. All of it is one settings object in the
+  widget (`LOOK` in effects.js: frame, shadow, scale, badge, 240 ms transitions, dwell 2-4 s,
+  scroll offsets), overridable by a host's `highlightLook`.
+- **When:** in every widget view except expanded (a mode switch keeps the frame on the card,
+  moved clear of the new chrome, or cancels it when it cannot be seen). Targets are located
+  first (a later listing page or a closed home tab revealed) and the listing the agent asked
+  for comes first; a missing or hidden card is never framed. Native voice frames each product
+  when its name is heard on the playback clock, and never after the speech
+  has played out; while the audio is buffering nothing advances. A voice reply that names none
+  of its products frames them in set order from half of its audio, paced over what is left.
+  A reliable playback or visible-text cue can replace the current focus after 900 ms.
+  Fallback pacing has a 2 s minimum. An interruption, a newer turn or the visitor's own
+  navigation stops the sequence at once.
+- **Where on screen:** the widget scrolls once, only when needed, so the card is fully in
+  view below the page's fixed or sticky header and clear of its own chrome. A side panel moves
+  off the card; when the widget still covers it (a phone's half sheet), the widget folds to
+  its compact bar.
+- **Ack:** a highlight's ack adds `timing`: `source` (`playback`, `text` or `paced`), each
+  framed product's ordinal and lag behind its cue (`skew_ms`), and the time it held while the
+  audio was buffering. A typed turn sends an initial ack at turn end; a presentation that
+  settles after text generation sends a second ack with the same `seq` and `final: true`.
 
-After each turn the widget reports what happened to every command (`done`, `failed`,
-`rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.
+After each turn the widget reports what happened to every command (`done`, `partial`,
+`failed`, `rejected`, `stale` when the visitor moved the page, `cancelled` when the
+conversation ended or the turn was interrupted, `skipped`) with its detail and time, and for
+product commands the ids shown and missing, to `POST /api/v1/turns/{turn_id}/ui-acks`.
+A product counts as shown only when its card is rendered on the page; chat cards in a hidden
+panel are reported as not in sight.
 
 ## WooCommerce: page actions without host code
 
@@ -237,10 +258,10 @@ click on the header puts it back in its corner. `agent-widget` carries `data-pha
 
 ## Page state the widget adds
 
-`highlighted` (the ids it is highlighting) and `recent` (a short trail such as
+`in_view` on each visible item that is in the viewport (from the live index), `highlighted` (the ids it is highlighting) and `recent` (a short trail such as
 `category earbuds`, `sort price_asc`, `opened NB-PH-001`), and `rev`, when the widget read
 the page. The state is sent with a message only when it changed since the last one, and
-during voice after every host change (never per scroll). The server keeps the newest page it
+during voice after every host change, and once scrolling stops when the products in view changed. The server keeps the newest page it
 was sent: one with an older `rev` than the page it holds (a late or replayed snapshot) is
 ignored. On a product page only the open product is "this one"; cards beside it are not
 listed to the model.

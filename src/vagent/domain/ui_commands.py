@@ -54,6 +54,10 @@ class ShowProducts(_Command):
     brand_name: str | None = None
     cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_CARDS)
     browse: bool = False
+    # filter: the site's listing with these filters and its own order; it may list more
+    # products than these, and must list these. exact_ids: exactly these products, in this
+    # order (a search by words, or a filter or order the site's listing does not have).
+    match_policy: Literal["filter", "exact_ids"] = "filter"
     products: list[ProductCue] = Field(default_factory=list, max_length=MAX_CUE_PRODUCTS)
 
     @model_validator(mode="after")

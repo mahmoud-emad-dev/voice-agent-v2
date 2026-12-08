@@ -5,10 +5,7 @@
 
 export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
                                "show_cart_proposal", "show_return_proposal", "go_to_page", "highlight_section", "navigate"]);
-const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
-const ORANGE = "#ff5917";
-export const FADE_MS = 400;
-const LIFT_MS = 220;
+const RING_MS = 9000; // a single (non-sequence) highlight fades after this, or earlier when replaced or stale
 const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
 // Commands that act on the page itself: dropped as stale when the visitor moved the page
 // after they arrived. Cards in the panel (preview, offers, returns) do not depend on the page.
@@ -19,24 +16,59 @@ const SEEN_MAX = 200; // (turn, seq) pairs remembered against a second delivery
 // has stood long enough is replaced at once). A highlight of an interrupted turn is dropped.
 export const PACED = new Set(["highlight_products", "highlight_section"]);
 const DWELL_MS = 1200;
-// A sequence (text replies, or a voice reply that names none of its products) lights one
-// product at a time, this long each, in order; at most MAX_SEQUENCE (server MAX_HIGHLIGHT).
-export const STEP_MS = 2500;
-export const MAX_SEQUENCE = 10;
+
+/** Every visual and pacing parameter of the product focus, in one place.
+ * Colours are theme tokens of the widget's look (look-studio.css sets the accent); a
+ * site may override any of it with `configureLook` (host.highlightLook). */
+export const LOOK = {
+  // The frame sits `offset` px outside the card (less when the grid gap is narrower), so the
+  // card's text never touches it; its corners follow the card's own radius.
+  frame: { width: 2, offset: 10, color: "var(--va-highlight, var(--va-accent, #ff5917))", radiusFallback: 16 },
+  shadow: "0 10px 28px rgb(23 23 23 / 9%)",
+  tint: "transparent",
+  // The whole card, by transform only (no reflow); none when its neighbours or the screen edge
+  // are too close, or the card does not fit the free part of the screen.
+  scale: 1.025, // clearly visible yet restrained, 1.02-1.03 (capped at MAX_SCALE)
+  // A small dark pill inside the first corner clear of host tags.
+  badge: { size: 22, quietSize: 20, inset: 10, background: "var(--va-highlight-badge, #171717)", color: "#fff", quietOpacity: 0.75 },
+  transitionMs: 240,
+  // Paced sequences (no playback cue): per-product dwell, bounded; text follows reading speed.
+  dwell: { cueMin: 900, min: 2000, base: 2500, max: 4000, readCps: 16 },
+  scroll: { gap: 12, minRoom: 160 },
+  group: { default: 5, max: 10 }, // the server sends at most MAX_HIGHLIGHT (10)
+};
+export function configureLook(overrides = {}) {
+  for (const [key, value] of Object.entries(overrides || {})) {
+    if (!(key in LOOK)) continue;
+    LOOK[key] = value && typeof value === "object" && typeof LOOK[key] === "object" ? { ...LOOK[key], ...value } : value;
+  }
+}
+// Kept for callers and tests that use the older names.
+export const FADE_MS = LOOK.transitionMs;
+export const STEP_MS = LOOK.dwell.base;
+export const MAX_SEQUENCE = LOOK.group.max;
+const clamp = (ms) => Math.round(Math.min(LOOK.dwell.max, Math.max(LOOK.dwell.min, ms)));
+export const boundedDwell = clamp;
+const MAX_SCALE = 1.03;
 // The widget's own chrome that can cover a lit card: the sheet/panel, the compact bar, the
 // launcher, the ambient dock and the greeting bubble.
 const CHROME = ".panel, .pill, .launcher, .dock, .greeting";
-const GAP = 12; // space kept between a lit card and what covers the page
-const MIN_ROOM = 160; // less than this above a phone's sheet: it is a full sheet, not avoided
 
 export class Effects {
   /** `layer`: a fixed, pointer-transparent element for rings; `showCard(card)`: puts a card in the
    * panel; `avoid(elements)`: lets the panel move off the products about to be highlighted. */
-  constructor(host, layer, showCard, reduceMotion, avoid = () => {}) {
+  /** `collapse()`: the widget folds to its compact bar when scrolling cannot clear a framed card. */
+  constructor(host, layer, showCard, reduceMotion, avoid = () => {}, collapse = () => {}) {
     this.host = host;
     this.layer = layer;
     this.showCard = showCard;
     this.avoid = avoid;
+    this.collapse = collapse;
+    // The products on the page (id -> element, position, in view): rebuilt after any change
+    // of the page (sort, filter, pagination, navigation re-render it), read on demand.
+    this.index = null;
+    new MutationObserver(() => { this.index = null; }).observe(document.body, { childList: true, subtree: true });
+    host?.onChange?.(() => { this.index = null; });
     this.reduceMotion = reduceMotion;
     this.rings = [];
     this.releases = new Map();
@@ -51,6 +83,11 @@ export class Effects {
     this.ringAt = 0; // the non-native lane uses this for its dwell
     this.cut = new Set(); // turns the visitor interrupted: their pending highlights do not run
     this.unlisted = new Set(); // ids of the last agent listing the host did not show
+    this.marks = new Map(); // product id -> quiet set marker (its number, no frame)
+    this.active = null; // the framed product of the running sequence
+    this.presentation = null; // the running sequence: its route, steps, cancel reason
+    this.revealing = 0; // inside the host's locate: a listing it lengthens is the agent's move
+    this.log = []; // the last sequences' outcomes and timing (tests, diagnostics)
   }
 
   /** The visitor interrupted this turn: highlights of it still waiting are dropped. Commands
@@ -91,16 +128,16 @@ export class Effects {
     if (PACED.has(command.type) && !where.timed) {
       const wait = this.ringAt + DWELL_MS - performance.now();
       if (this.rings.length && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
-      if (this.cut.has(where.turn)) return { status: "stale", detail: "interrupted" };
+      if (this.cut.has(where.turn)) return { status: "cancelled", detail: "interrupted" };
     }
     const stale = await this.stale(command, await where.ticket);
     if (stale) {
       // The products still reach the chat; only the page is left as the visitor set it.
       if (command.type === "show_products" && command.cards?.length) this.showCard({ kind: "strip", cards: command.cards });
-      return { status: "stale", detail: stale };
+      return { status: stale === "cancelled" ? "cancelled" : "stale", detail: stale };
     }
     if (where.timed && PACED.has(command.type) && this.cut.has(where.turn)) {
-      return { status: "stale", detail: "interrupted" };
+      return { status: "cancelled", detail: "interrupted" };
     }
     const expired = where.expired?.();
     if (expired) {
@@ -110,7 +147,7 @@ export class Effects {
       return { status: "stale", detail: expired };
     }
     const outcome = await this.execute(command, where);
-    if (ON_PAGE.has(command.type) && outcome.status === "done" && !outcome.confirmation) {
+    if (ON_PAGE.has(command.type) && ["done", "partial"].includes(outcome.status) && !outcome.confirmation) {
       this.moves += 1;
       this.trail = [...this.trail, { n: this.moves, route: await this.route() }].slice(-20);
     }
@@ -135,7 +172,7 @@ export class Effects {
           return await this.showProducts(command);
         case "highlight_products":
           if (where.timed) return where.stage(command);
-          return await this.highlight(command.product_ids, command.reason);
+          return await this.highlight(command.product_ids, command.reason, where.pacing?.(command));
         case "show_product_preview":
           this.showCard({ kind: "preview", ...command });
           return { status: "done" };
@@ -165,12 +202,20 @@ export class Effects {
     return { status: "rejected" };
   }
 
+  /** The agent's search on the page. `match_policy` filter: the site's listing with these filters
+   * (it may list more, in its own order); exact_ids: exactly these products in this order. A
+   * filter listing that lacks some of the agent's products gives way to the exact set when the
+   * host can show one, never to a wider listing. The ack says which products the page shows
+   * (rendered cards), which it lacks, and whether the chat cards were in sight. */
   async showProducts(command) {
     this.clear(); // the list is about to change: old rings would point at nothing
-    // The first products also go to the chat as cards, whether or not the host can list them.
-    if (command.cards?.length) this.showCard({ kind: "strip", cards: command.cards });
+    // The first products also go to the chat as cards, whether or not the host can list them;
+    // seen only when the panel is open (showCard says so).
+    const cardsVisible = command.cards?.length ? !!this.showCard({ kind: "strip", cards: command.cards }) : null;
+    const wanted = command.product_ids || [];
+    const policy = command.browse ? "filter" : command.match_policy || "filter";
     // The ids let a host show exactly the agent's products when its own filters cannot.
-    const extra = command.browse ? undefined : { product_ids: command.product_ids, total: command.total };
+    const extra = command.browse ? undefined : { product_ids: wanted, total: command.total, match_policy: policy };
     let search = command.search;
     let result = await this.host.showSearch(search, extra);
     // The category is the shop's slug; a host that keys categories by name gets the shop's name.
@@ -184,12 +229,26 @@ export class Effects {
     if (empty && command.product_ids.length && command.brand_name && command.brand_name !== search.brand) {
       result = await this.host.showSearch({ ...search, brand: command.brand_name }, extra);
     }
+    const lacks = (r) => wanted.filter((id) => !r?.ok || !(r.product_ids || []).includes(id));
+    let note = "";
+    if (!command.browse && policy === "filter" && wanted.length && lacks(result).length && this.host.capabilities?.exact_ids) {
+      note = `; filters listed ${wanted.length - lacks(result).length}/${wanted.length}${result?.ok ? "" : ` (${result?.error})`}, exact set shown`;
+      result = await this.host.showSearch(search, { ...extra, match_policy: "exact_ids" });
+    }
+    const missing = lacks(result);
     // What the host could not list cannot be highlighted afterwards either (see highlight).
-    this.unlisted = new Set(command.product_ids.filter((id) => !result?.ok || !(result.product_ids || []).includes(id)));
-    if (!result?.ok) return { status: "failed", detail: result?.error || "host refused" };
-    const shown = new Set(result.product_ids || []);
-    const matched = command.product_ids.filter((id) => shown.has(id)).length;
-    return { status: "done", detail: `${matched}/${command.product_ids.length} shown` };
+    this.unlisted = new Set(missing);
+    const facts = { policy: result?.policy || policy, missing: missing.slice(0, 20), cards_visible: cardsVisible };
+    if (!result?.ok) return { status: "failed", detail: (result?.error || "host refused") + note, shown: [], ...facts };
+    // Shown: a card for it is on the page now; listed further down (a later page of the
+    // listing) is not shown yet.
+    const page = await this.host.getPage?.().catch(() => null);
+    const onPage = new Set((page?.visible || []).map((item) => item.id));
+    const shown = wanted.filter((id) => onPage.has(id) && !this.unlisted.has(id));
+    const later = wanted.length - missing.length - shown.length;
+    const status = command.browse || shown.length === wanted.length ? "done" : missing.length < wanted.length ? "partial" : "failed";
+    const detail = `${shown.length}/${wanted.length} shown${later > 0 ? `, ${later} further down the listing` : ""}${note}`;
+    return { status, detail: detail.slice(0, 120), shown: shown.slice(0, 20), ...facts };
   }
 
   /** A page of the shop, by kind. A host with its own `navigate` maps it to the shop's
@@ -216,8 +275,8 @@ export class Effects {
       const shown = page?.view === "product" && (!page.product || page.product.id === command.product_id);
       if (page && !shown) return { status: "failed", detail: "product page not shown" };
       if (!timed) {
-        const element = await this.host.locate(command.product_id, { reveal: true });
-        if (element) this.drawRings([{ id: command.product_id, element }], "referenced", 1, false, 1);
+        const element = await this.locate(command.product_id);
+        if (element && this.visible(element)) this.drawRings([{ id: command.product_id, element }], "referenced", 1, false, null, false, true);
       }
     }
     return { status: "done" };
@@ -269,20 +328,324 @@ export class Effects {
     return this.drawRings([{ id: section, element }], "referenced", 1);
   }
 
-  async highlight(ids, reason) {
-    const targets = [];
-    for (const id of ids.slice(0, MAX_SEQUENCE)) {
-      const element = await this.host.locate(id, { reveal: true });
-      if (element) targets.push({ id, element });
-    }
-    // Missing because the host did not list them: already reported by that listing's ack.
-    const unlisted = ids.filter((id) => this.unlisted.has(id) && !targets.some((t) => t.id === id));
-    if (unlisted.length === ids.length) return { status: "stale", detail: "not listed by the host" };
-    return this.drawRings(targets, reason, ids.length - unlisted.length, true, 1);
+  /** A product highlight: one product, or an ordered set lit one at a time. With more than
+   * one, every product of the set gets a quiet number at once (its ordinal in the set, kept
+   * even when another is missing) and the active one is framed; a framed one fades back to its
+   * quiet number. `pacing` (optional, from the reply that speaks about them): {source,
+   * cueAt(target, i) -> cue time, dwell(i, target) -> ms, settle(i) -> Promise, paused(),
+   * stale()}; without it a bounded fixed dwell. Resolves at the first focus (or when nothing
+   * can be shown); `settled` resolves when the sequence ends, with every step's timing. */
+  async highlight(ids, reason, pacing) {
+    let first;
+    const started = new Promise((resolve) => { first = resolve; });
+    const settled = this.sequence(ids, reason, pacing, first);
+    return { ...(await Promise.race([started, settled])), settled };
   }
 
-  /** Draw only one ring. Numbered targets are products; sections are not zoomed. */
-  drawRings(targets, reason, asked, scroll = true, number = null, timed = false) {
+  /** Locate (and reveal: a later page of the listing, a closed tab) each product before any
+   * is shown. Hidden or absent ones are never highlighted; ordinals follow `ids`. */
+  async prepare(ids) {
+    const targets = [], missing = [], hidden = [];
+    for (const [i, id] of ids.entries()) {
+      const element = await this.locate(id);
+      if (!element) missing.push(id);
+      else if (!this.visible(element)) hidden.push(id);
+      else targets.push({ id, element, n: i + 1 });
+    }
+    // Revealing a later page re-renders the listing: cards located before it are replaced.
+    for (const t of targets) if (!t.element.isConnected) t.element = (await this.locate(t.id)) || t.element;
+    return { targets, missing, hidden };
+  }
+
+  /** The host's locate; a listing it lengthens to reveal the card is the agent's own move. */
+  async locate(id) {
+    // On the page already: the index has it (no host call, no page change).
+    const known = this.products().get(id)?.element;
+    if (known?.isConnected && this.visible(known)) return known;
+    this.revealing += 1;
+    try { return (await this.host?.locate(id, { reveal: true })) || null; } catch { return null; } finally { this.revealing -= 1; }
+  }
+
+  /** On the page and rendered: not display:none/visibility:hidden/transparent, not zero-sized,
+   * and not behind one of the site's own open dialogs or drawers. */
+  visible(element) {
+    if (!element?.isConnected) return false;
+    if (element.checkVisibility && !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const r = element.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const overlay = [...document.querySelectorAll("dialog[open], [aria-modal='true']")]
+      .find((d) => d.checkVisibility?.() !== false && d.getBoundingClientRect().width > 0);
+    return !overlay || overlay.contains(element);
+  }
+
+  async sequence(ids, reason, pacing = {}, started = () => {}) {
+    this.cancelPresentation("superseded");
+    const p = (this.presentation = { reason: null, route: null, steps: [], pausedMs: 0 });
+    const asked = ids.slice(0, LOOK.group.max);
+    const { targets, missing, hidden } = await this.prepare(asked);
+    // Missing because the host did not list them: already reported by that listing's ack.
+    const unlisted = missing.filter((id) => this.unlisted.has(id));
+    const facts = () => ({ shown: p.steps.map((step) => step.id), missing: [...missing, ...hidden],
+                           timing: { source: pacing.source || "paced", steps: [...p.steps], paused_ms: Math.round(p.pausedMs) } });
+    const end = (status, detail) => {
+      const outcome = { status, detail, ...facts() };
+      this.log = [...this.log, { at: Math.round(performance.now()), ids: asked, ...outcome }].slice(-20);
+      started(outcome);
+      return outcome;
+    };
+    if (p.reason) return end("cancelled", p.reason);
+    if (!targets.length) {
+      this.presentation = this.presentation === p ? null : this.presentation;
+      if (missing.length && unlisted.length === asked.length) return end("stale", "not listed by the host");
+      return end("failed", hidden.length ? "not visible on the page" : "not on the page");
+    }
+    p.route = await this.route();
+    const expected = asked.length;
+    const located = `${targets.length}/${expected} located`;
+    if (targets.length > 1) this.mark(targets);
+    let why = null;
+    for (const [i, target] of targets.entries()) {
+      const cue = pacing.cueAt ? await pacing.cueAt(target, i, p) : performance.now();
+      why = p.reason || pacing.stale?.() || null;
+      if (why) break;
+      if (!target.element.isConnected) target.element = (await this.locate(target.id)) || target.element;
+      if (p.reason || pacing.stale?.()) break;
+      if (!this.visible(target.element) || this.focus(target, reason, targets.length > 1).status !== "done") {
+        hidden.push(target.id);
+        continue;
+      }
+      p.steps.push({ id: target.id, n: target.n, skew_ms: Math.round(performance.now() - cue) });
+      // The first focus is the command's outcome for the turn; the rest follows (settled).
+      if (p.steps.length === 1) started({ status: targets.length === expected ? "done" : "partial", detail: located, ...facts() });
+      if (pacing.settle && !(await pacing.settle(i, () => p.reason || this.presentation !== p, targets.length))) break;
+      const dwell = pacing.dwell ? pacing.dwell(i, target) : LOOK.dwell.base;
+      const next = targets[i + 1];
+      const ready = next && pacing.ready ? () => pacing.ready(next) : null;
+      if (!(await this.hold(dwell, p, pacing, ready))) {
+        why = p.reason || pacing.stale?.() || "cancelled";
+        break;
+      }
+    }
+    // Done (or the speech it followed ended): the last focus fades, then the set's numbers go.
+    // Cancelled: cancelPresentation already cleared everything.
+    if (this.presentation === p) {
+      this.presentation = null;
+      const last = this.active, fading = this.fade();
+      setTimeout(() => { if (!this.presentation && this.active === last) this.clear(); }, fading);
+    }
+    if (p.reason) return end(p.reason === "the visitor moved the page" ? "stale" : "cancelled", p.reason);
+    const all = p.steps.length === expected;
+    if (why) return end(p.steps.length ? "partial" : "stale", `${why}: ${p.steps.length}/${expected} shown`);
+    return end(all ? "done" : p.steps.length ? "partial" : "failed", located);
+  }
+
+  /** Wait `ms` of unpaused time (buffering audio pauses it). False when the presentation was
+   * cancelled or replaced, or the speech it follows has ended. */
+  async hold(ms, p, pacing = {}, ready = null) {
+    let left = ms, last = performance.now();
+    while (left > 0) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(left, 50)));
+      const now = performance.now(), dt = now - last;
+      last = now;
+      if (p.reason || this.presentation !== p || pacing.stale?.()) return false;
+      if (pacing.paused?.()) p.pausedMs += dt;
+      else {
+        left -= dt;
+        if (ready && ms - left >= LOOK.dwell.cueMin && ready()) return true;
+      }
+    }
+    return true;
+  }
+
+  /** Stop the running presentation (interrupted, a newer turn, a mode without the page). */
+  cancelPresentation(reason) {
+    if (this.presentation) this.presentation.reason ||= reason;
+    this.presentation = null;
+    if (this.rings.length || this.marks.size) this.clear();
+  }
+
+  /** The page's route changed: a presentation planned for another page stops (the agent's
+   * own reveal of a later listing page is not a move). */
+  pageMoved(route) {
+    const p = this.presentation;
+    if (p?.route && route !== p.route && !this.revealing) this.cancelPresentation("the visitor moved the page");
+  }
+
+  /** The widget changed mode. Expanded: the workspace is the surface, host cards are not
+   * framed behind it (stop). Otherwise the panel moves off the framed card and the card is
+   * scrolled clear of the new chrome; stop when it still cannot be seen. True when kept. */
+  async reroute(view) {
+    const active = this.rings.find((r) => r.product);
+    if (!active && !this.marks.size && !this.presentation) return true;
+    if (view === "expanded") {
+      this.cancelPresentation(`mode ${view}`);
+      return false;
+    }
+    if (!active) return true;
+    this.avoid([active.element]);
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    this.reveal(active.element, "instant");
+    if (this.inSight(active.element) >= 0.5) return true;
+    this.cancelPresentation(`mode ${view}: no room on screen`);
+    return false;
+  }
+
+  /** The share of the element not covered by the widget's chrome nor outside the viewport. */
+  inSight(element) {
+    const r = element.getBoundingClientRect();
+    const area = r.width * r.height;
+    if (!area) return 0;
+    const cut = (a) => Math.max(0, Math.min(r.right, a.right) - Math.max(r.left, a.left)) *
+                       Math.max(0, Math.min(r.bottom, a.bottom) - Math.max(r.top, a.top));
+    let covered = area - cut({ left: 0, top: 0, right: innerWidth, bottom: innerHeight });
+    for (const el of this.layer.getRootNode().querySelectorAll?.(CHROME) ?? []) {
+      if (el.hidden || getComputedStyle(el).display === "none" || getComputedStyle(el).visibility === "hidden") continue;
+      covered += cut(el.getBoundingClientRect());
+    }
+    return Math.max(0, 1 - covered / area);
+  }
+
+  /** Quiet set markers: every product of the set gets its number at once. */
+  mark(targets) {
+    for (const t of targets) this.markAs(t, "upcoming");
+    this.follow();
+  }
+
+  markAs(target, state) {
+    let m = this.marks.get(target.id);
+    if (!m) {
+      const mark = document.createElement("div");
+      mark.className = "mark";
+      mark.dataset.productId = target.id;
+      mark.append(this.badge(target.n, true));
+      this.layer.append(mark);
+      m = { mark, element: target.element, n: target.n };
+      this.marks.set(target.id, m);
+    }
+    m.element = target.element;
+    m.mark.dataset.state = state;
+    m.mark.hidden = state === "active";
+  }
+
+  badge(n, quiet = false) {
+    const { size, quietSize, background, color, quietOpacity } = LOOK.badge;
+    const px = quiet ? quietSize : size;
+    const badge = document.createElement("span");
+    badge.className = quiet ? "badge quiet" : "badge";
+    badge.textContent = String(n);
+    Object.assign(badge.style, { minWidth: `${px}px`, height: `${px}px`, borderRadius: `${px / 2}px`, background, color,
+                                  opacity: quiet ? String(quietOpacity) : "", fontSize: `${Math.round(px / 2)}px` });
+    return badge;
+  }
+
+  /** Reserve the first free logical corner. A host tag takes priority if all three are full. */
+  placeBadge(box, element, rect, pad) {
+    const badge = box.firstElementChild;
+    if (!badge) return;
+    const rtl = getComputedStyle(element).direction === "rtl";
+    box.style.direction = rtl ? "rtl" : "ltr";
+    // Measure the actual pill (two digits and host fonts can make it wider).
+    badge.hidden = false;
+    const { width, height } = badge.getBoundingClientRect();
+    const { inset } = LOOK.badge;
+    const overlaps = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    const tags = [];
+    for (const child of element.querySelectorAll("*")) {
+      const named = child.matches("[class*=tag i], [class*=badge i], [class*=pill i]");
+      if (!named && getComputedStyle(child).position !== "absolute") continue;
+      const r = child.getBoundingClientRect();
+      if (!r.width || !r.height || !overlaps(r, rect) ||
+          (!named && (r.width > rect.width * 0.8 || r.height > 48)) ||
+          child.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) continue;
+      tags.push(r);
+    }
+    const corner = [[false, false], [true, false], [false, true]].find(([bottom, end]) => {
+      const left = rtl !== end ? rect.right - inset - width : rect.left + inset;
+      const top = bottom ? rect.bottom - inset - height : rect.top + inset;
+      // Include the pill's outline in the collision margin.
+      const area = { left: left - 2, right: left + width + 2, top: top - 2, bottom: top + height + 2 };
+      return !tags.some((tag) => overlaps(area, tag));
+    });
+    badge.hidden = !corner;
+    if (!corner) return;
+    const [bottom, end] = corner, offset = `${pad + inset}px`;
+    Object.assign(badge.style, { insetBlockStart: bottom ? "auto" : offset, insetBlockEnd: bottom ? offset : "auto",
+                                insetInlineStart: end ? "auto" : offset, insetInlineEnd: end ? offset : "auto" });
+  }
+
+  /** How far outside the card the frame goes: LOOK.frame.offset, less where the grid's gap
+   * (minus the card's own growth when lifted) is narrower, never under 3 px. */
+  framePad(element) {
+    const parent = element.parentElement && getComputedStyle(element.parentElement);
+    const gaps = [parent?.columnGap, parent?.rowGap].map(parseFloat).filter((g) => g > 0);
+    const rect = element.getBoundingClientRect();
+    const grow = Math.max(0, (rect.width * (this.scaleOf(element) - 1)) / 2);
+    const room = gaps.length ? Math.min(...gaps) - grow - 2 : LOOK.frame.offset;
+    return Math.round(Math.max(3, Math.min(LOOK.frame.offset, room)));
+  }
+
+  scaleOf(element) {
+    const t = getComputedStyle(element).transform;
+    return t && t !== "none" ? new DOMMatrixReadOnly(t).a : 1;
+  }
+
+  /** Prefer scrolling; when the card is still under the widget once the scroll has settled
+   * (a phone's half sheet, a panel with no room beside it), fold the widget to compact. */
+  unblock(element) {
+    clearTimeout(this.unblockTimer);
+    this.unblockTimer = setTimeout(() => {
+      if (!this.rings.some((r) => r.element === element) || this.chromeOver(element) < 0.02) return;
+      this.collapse();
+      setTimeout(() => { if (this.rings.some((r) => r.element === element)) this.reveal(element, "instant"); }, 60);
+    }, this.reduceMotion ? 50 : 500);
+  }
+
+  /** The share of the element covered by the widget's chrome. */
+  chromeOver(element) {
+    const r = element.getBoundingClientRect();
+    const area = r.width * r.height;
+    if (!area) return 0;
+    let covered = 0;
+    for (const el of this.layer.getRootNode().querySelectorAll?.(CHROME) ?? []) {
+      if (el.hidden || getComputedStyle(el).display === "none" || getComputedStyle(el).visibility === "hidden") continue;
+      const a = el.getBoundingClientRect();
+      covered += Math.max(0, Math.min(r.right, a.right) - Math.max(r.left, a.left)) *
+                 Math.max(0, Math.min(r.bottom, a.bottom) - Math.max(r.top, a.top));
+    }
+    return covered / area;
+  }
+
+  /** The live index of the products on the page (host.products(): id + element), with their
+   * screen position and whether each is in the viewport now. Rebuilt after the page changed. */
+  products() {
+    if (!this.index) {
+      let items = [];
+      try { items = this.host?.products?.() || []; } catch { items = []; }
+      this.index = new Map(items.filter((p) => p?.id && p.element).map((p, i) => [p.id, { element: p.element, position: i + 1 }]));
+    }
+    for (const entry of this.index.values()) {
+      const r = entry.element.getBoundingClientRect();
+      entry.inView = entry.element.isConnected && r.width > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
+    }
+    return this.index;
+  }
+
+  /** Frame one product of a sequence (`numbered`: part of a set, shown with its number); the
+   * previously framed one keeps a quiet number, no frame. */
+  focus(target, reason = "recommended", numbered = true) {
+    const before = this.active;
+    const outcome = this.drawRings([target], reason, 1, true, numbered ? target.n : null, true, true);
+    if (outcome.status !== "done") return outcome;
+    if (before && before.id !== target.id && numbered && before.n != null && before.element.isConnected) {
+      this.markAs(before, "previous");
+    }
+    if (numbered) this.markAs(target, "active");
+    this.active = target;
+    return outcome;
+  }
+
+  /** Draw only one ring. Products are framed and lifted; sections are framed only. */
+  drawRings(targets, reason, asked, scroll = true, number = null, timed = false, product = number != null) {
     this.clear(timed);
     if (!targets.length) return { status: "failed", detail: "not on the page" };
     const { id, element } = targets[0];
@@ -290,39 +653,39 @@ export class Effects {
     this.avoid([element]);
     // Following a smoothly scrolling card can lag by one frame, crossing its neighbours.
     if (scroll) this.reveal(element, timed || this.reduceMotion ? "instant" : "smooth");
+    if (timed && product) {
+      const intersectsViewport = () => {
+        const { top, bottom, left, right } = element.getBoundingClientRect();
+        return bottom > 0 && top < innerHeight && right > 0 && left < innerWidth;
+      };
+      // The window scroll did not reach it (for example, in a nested scroller).
+      if (!intersectsViewport()) element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+      if (!intersectsViewport()) return { status: "failed", detail: "could not scroll to the product" };
+    }
     const ring = document.createElement("div");
     const style = getComputedStyle(element);
+    const saved = product ? this.lift(element, element.getBoundingClientRect()) : null;
+    const pad = product ? this.framePad(element) : 0;
     // Some themes round the card's media, but leave the located outer tile unstyled.
-    const radius = style.borderRadius;
-    const rounded = radius && radius.split(/[\s/]+/).some((part) => parseFloat(part) !== 0);
+    const radius = parseFloat(style.borderTopLeftRadius) || LOOK.frame.radiusFallback;
     ring.className = `ring ${reason}`;
     ring.dataset.productId = id;
     Object.assign(ring.style, {
       direction: style.direction,
-      borderRadius: rounded ? radius : "16px",
-      boxShadow: `inset 0 0 0 2px ${ORANGE}, 0 8px 24px rgba(0,0,0,.08)`,
-      backgroundColor: "rgb(255 89 23 / 4%)",
+      borderRadius: `${radius + pad}px`,
+      boxShadow: `inset 0 0 0 ${LOOK.frame.width}px ${LOOK.frame.color}, ${LOOK.shadow}`,
+      backgroundColor: LOOK.tint,
     });
-    if (number != null) {
-      const badge = document.createElement("span");
-      badge.className = "badge";
-      badge.textContent = String(number);
-      ring.append(badge);
-    }
+    if (number != null) ring.append(this.badge(number));
     this.layer.append(ring);
-    const saved = number == null ? null : this.lift(element, element.getBoundingClientRect());
-    this.rings.push({ ring, element, saved });
+    if (!this.reduceMotion) ring.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: LOOK.transitionMs, easing: "ease-out" });
+    this.rings.push({ ring, element, saved, product, pad });
+    if (product) this.unblock(element);
     this.highlighted = [id];
     this.ringAt = performance.now();
     this.follow();
-    if (!timed) {
-      const rest = targets.slice(1).filter((t) => t.element.isConnected);
-      const fade = this.reduceMotion ? 0 : FADE_MS;
-      this.timer = rest.length ? setTimeout(() => {
-        this.fade();
-        this.timer = setTimeout(() => this.drawRings(rest, reason, rest.length, scroll, number + 1), fade);
-      }, STEP_MS - fade) : setTimeout(() => this.clear(), RING_MS);
-    }
+    // A single framed element (a section, a product page opened) fades on its own.
+    if (!timed) this.timer = setTimeout(() => this.clear(), RING_MS);
     return { status: targets.length === asked ? "done" : "failed", detail: `${targets.length}/${asked} located` };
   }
 
@@ -330,6 +693,7 @@ export class Effects {
    * horizontally: below the page's own sticky header and clear of the widget's chrome that
    * overlaps those columns (a phone's bottom sheet, the compact bar, the launcher). */
   freeBand(rect) {
+    const { gap, minRoom } = LOOK.scroll;
     let top = 0, bottom = innerHeight;
     const x = Math.min(Math.max(rect.left + rect.width / 2, 1), innerWidth - 1);
     // A fixed or sticky bar at the top of the page (the shop's header).
@@ -353,13 +717,13 @@ export class Effects {
       // the card goes above it even when only its top part fits there (not a full sheet).
       const [t, b] = r.top - top >= bottom - r.bottom ? [top, Math.min(bottom, r.top)] : [Math.max(top, r.bottom), bottom];
       const spans = r.width >= innerWidth * 0.8;
-      if (b - t >= rect.height + 2 * GAP || (spans && b - t >= MIN_ROOM)) [top, bottom] = [t, b];
+      if (b - t >= rect.height + 2 * gap || (spans && b - t >= minRoom)) [top, bottom] = [t, b];
     }
-    return { top: top + GAP, bottom: bottom - GAP };
+    return { top: top + gap, bottom: bottom - gap };
   }
 
-  /** Scroll so the card is fully visible inside the free band (centred in it when it fits).
-   * A card in a sideways carousel is brought into its row first. */
+  /** Scroll so the card is fully visible inside the free band (centred in it when it fits);
+   * no scroll at all when it already is. A card in a sideways carousel is brought into its row first. */
   reveal(element, behavior) {
     let rect = element.getBoundingClientRect();
     if (rect.left < 0 || rect.right > innerWidth) {
@@ -373,48 +737,64 @@ export class Effects {
     scrollBy({ top: rect.top - target, behavior });
   }
 
-  /** Keep rings on their elements while the page scrolls or re-renders. */
+  /** Keep rings and markers on their elements while the page scrolls or re-renders. */
   follow() {
+    const measured = new WeakMap();
+    const at = (box, element, pad = 0) => {
+      const r = element.getBoundingClientRect();
+      Object.assign(box.style, { transform: `translate(${r.left - pad}px, ${r.top - pad}px)`,
+                                 width: `${r.width + 2 * pad}px`, height: `${r.height + 2 * pad}px` });
+      const key = `${Math.round(r.width)}:${Math.round(r.height)}:${innerWidth}:${innerHeight}`;
+      const last = measured.get(box);
+      if (box.firstElementChild && (last?.element !== element || last.key !== key)) {
+        this.placeBadge(box, element, r, pad);
+        measured.set(box, { element, key });
+      }
+    };
     const place = () => {
-      this.rings = this.rings.filter(({ ring, element, saved }) => {
+      this.rings = this.rings.filter(({ ring, element, saved, pad }) => {
         if (!element.isConnected) {
           ring.remove();
           if (saved) Object.assign(element.style, saved);
           return false;
         }
-        const r = element.getBoundingClientRect();
-        Object.assign(ring.style, {
-           transform: `translate(${r.left}px, ${r.top}px)`,
-           width: `${r.width}px`,
-           height: `${r.height}px`,
-        });
+        at(ring, element, pad);
         return true;
       });
+      for (const [id, m] of this.marks) {
+        if (!m.element.isConnected) {
+          m.mark.remove();
+          this.marks.delete(id);
+        } else if (!m.mark.hidden) at(m.mark, m.element);
+      }
       if (!this.rings.length) this.highlighted = [];
-      this.frame = this.rings.length ? requestAnimationFrame(place) : null;
+      this.frame = this.rings.length || this.marks.size ? requestAnimationFrame(place) : null;
     };
     cancelAnimationFrame(this.frame);
     place();
   }
 
-  /** Scale the card up a little (transform only: no layout shift); returns its inline style to restore. */
+  /** Scale the whole card up a little (transform only: no layout shift, no clipping of its
+   * text); none when cramped. Returns its inline style to restore. */
   lift(element, rect) {
     const s = element.style;
-    if (this.reduceMotion) return null;
-    const x = rect.width * 0.02, y = rect.height * 0.02;
+    const scale = Math.min(LOOK.scale, MAX_SCALE);
+    if (this.reduceMotion || scale <= 1) return null;
+    const x = rect.width * (scale - 1) / 2 + 2, y = rect.height * (scale - 1) / 2 + 2;
     const overlaps = (r) => r.width && r.height && r.left < rect.right + x && r.right > rect.left - x
                                                 && r.top < rect.bottom + y && r.bottom > rect.top - y;
-    if (rect.left - x < 0 || rect.right + x > innerWidth ||
+    const { top, bottom } = this.freeBand(rect);
+    if (rect.left - x < 0 || rect.right + x > innerWidth || rect.height + 2 * y > bottom - top ||
         [...element.parentElement.children].some((el) => el !== element && overlaps(el.getBoundingClientRect()))) return null;
     const saved = { transform: s.transform, transformOrigin: s.transformOrigin, transition: s.transition, zIndex: s.zIndex, position: s.position };
     const transform = getComputedStyle(element).transform;
     if (getComputedStyle(element).position === "static") s.position = "relative";
-    Object.assign(s, { transition: `transform ${LIFT_MS}ms ease-out`, transformOrigin: "center", zIndex: "5",
-                       transform: `${transform === "none" ? "" : `${transform} `}scale(1.04)` });
+    Object.assign(s, { transition: `transform ${LOOK.transitionMs}ms ease-out`, transformOrigin: "center", zIndex: "5",
+                       transform: `${transform === "none" ? "" : `${transform} `}scale(${scale})` });
     return saved;
   }
 
-  fade(duration = FADE_MS) {
+  fade(duration = LOOK.transitionMs) {
     if (this.reduceMotion || !this.rings.length || duration <= 0) return 0;
     for (const { ring, element, saved } of this.rings) {
       ring.style.transition = `opacity ${duration}ms ease`;
@@ -427,12 +807,19 @@ export class Effects {
     return duration;
   }
 
+  /** Remove the rings. `handover`: the next ring of the same sequence follows (the set's
+   * markers stay and the outgoing card settles on its own); otherwise everything goes. */
   clear(handover = false) {
     clearTimeout(this.timer);
     cancelAnimationFrame(this.frame);
     if (!handover) {
       for (const animation of this.releases.values()) animation.cancel();
       this.releases.clear();
+      for (const m of this.marks.values()) m.mark.remove();
+      this.marks.clear();
+      this.active = null;
+      if (this.presentation) this.presentation.reason ||= "replaced";
+      this.presentation = null;
     }
     for (const { ring, element, saved } of this.rings) {
       ring.remove();
@@ -446,7 +833,7 @@ export class Effects {
       element.style.transition = "none";
       element.style.transform = saved.transform;
       const to = getComputedStyle(element).transform;
-      const animation = element.animate([{ transform: from }, { transform: to }], { duration: FADE_MS, easing: "ease-out" });
+      const animation = element.animate([{ transform: from }, { transform: to }], { duration: LOOK.transitionMs, easing: "ease-out" });
       Object.assign(element.style, saved);
       this.releases.set(element, animation);
       const forget = () => {
@@ -456,5 +843,6 @@ export class Effects {
     }
     this.rings = [];
     this.highlighted = [];
+    if (handover && this.marks.size) this.follow();
   }
 }

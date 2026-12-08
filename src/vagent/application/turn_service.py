@@ -42,7 +42,9 @@ from vagent.application.memory import MemoryPolicy, VisitorMemory, render, selec
 from vagent.application.model_profiles import ModelProfile
 from vagent.application.page_context import (
     DEFAULT_PAGE_POLICY,
+    SALIENT_TURNS,
     PagePolicy,
+    RecentSet,
     RenderedPage,
     render_page,
 )
@@ -74,7 +76,13 @@ from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, P
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState, is_stale
 from vagent.domain.roles import ROLES, ModelTier, RoleProfile
-from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
+from vagent.domain.sessions import (
+    RecommendationSet,
+    Scope,
+    Session,
+    SessionKey,
+    SessionMessage,
+)
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
@@ -578,6 +586,7 @@ class TurnService:
             policy.format,
             policy.max_items,
             prices=site_id not in self._commerce,
+            recommended=_recent_set(session),
         ).text
 
     def _voice_rules(self, site: Site, rules: str) -> str:
@@ -658,6 +667,32 @@ class TurnService:
         finally:
             await self._release(key, lease)
         return True
+
+    async def remember_recommendation(
+        self, key: SessionKey, turn_id: str, product_ids: list[str], page: PageState | None
+    ) -> None:
+        """Keep a turn's recommendation set (its products in the agent's order) as the
+        session's latest, so a later "the second one" resolves against it. A turn that
+        recommended nothing leaves the earlier set in place. Best effort: a store failure
+        costs only that memory, never the turn."""
+        if not product_ids:
+            return
+        rev = page.rev if page else None
+
+        def put(session: Session) -> Session:
+            made = RecommendationSet(
+                set_id=f"R-{turn_id}",
+                product_ids=tuple(product_ids),
+                turn_id=turn_id,
+                page_rev=rev,
+                at_message=message_count(session),
+            )
+            return session.model_copy(update={"recommendation": made})
+
+        try:
+            await self._sessions.update(key, put)
+        except (StateUnavailable, UnknownSession) as error:
+            logger.warning("recommendation not kept", error=type(error).__name__)
 
     async def _claim(self, key: SessionKey, wait_s: float) -> str | None:
         """The session's turn lease, waiting up to `wait_s` for a holder to finish."""
@@ -924,6 +959,10 @@ class TurnService:
         if dispatcher:
             _send_ui(emit, dispatcher, dispatcher.on_reply(response.text, final=True))
             result.ui = list(dispatcher.commands)
+            if work is None:
+                await self.remember_recommendation(
+                    session.key, turn_id, dispatcher.recommended, dispatcher.page
+                )
         completed = _completed(record, response, result, _ms_since(started)).model_copy(
             update=_tool_fields(tools, model_started, text_at)
             | _ui_fields(tools, dispatcher, result)
@@ -1056,6 +1095,7 @@ class TurnService:
             policy.format,
             policy.max_items,
             prices=site.site_id not in self._commerce,  # a synced copy: live terms via tools
+            recommended=_recent_set(session),
         )
         text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
         return text, rendered, source
@@ -1269,6 +1309,20 @@ def _send_ui(
     if commands:
         seq = len(dispatcher.commands) - len(commands)
         emit(UICommands(seq=seq, commands=commands))
+
+
+def _recent_set(session: Session | None) -> RecentSet | None:
+    """The session's recommendation set while it is still the salient one."""
+    made = session.recommendation if session else None
+    if session is None or made is None:
+        return None
+    turns_ago = max(0, message_count(session) - made.at_message) // 2
+    return RecentSet(made.product_ids, turns_ago) if turns_ago <= SALIENT_TURNS else None
+
+
+def message_count(session: Session) -> int:
+    """Messages of the conversation so far, those folded into its summary included."""
+    return (session.summary.covers_messages if session.summary else 0) + len(session.messages)
 
 
 def _ui_fields(

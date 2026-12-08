@@ -109,16 +109,33 @@ export class AgentApi {
     if (!response.ok) throw fromResponse(response);
   }
 
-  /** Delete this visitor and everything kept for it; the next call starts a new visitor. */
+  /** Forget this visitor: the browser lets go at once (the next call is a new visitor with a
+   * new conversation), and the server copy is deleted now or, if that fails, retried later
+   * with the old key kept for that one purpose. Resolves true when the server confirmed. */
   async forgetMe() {
-    const token = await this.visitorToken();
-    const response = await fetch(`${this.base}/api/v1/widget/visitor`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    let old = this.token;
+    try { old ??= localStorage.getItem(this.tokenKey); } catch { /* storage blocked */ }
     this.token = null;
     try { localStorage.removeItem(this.tokenKey); } catch { /* storage blocked */ }
-    return response.ok;
+    if (!old) return true; // nothing was ever kept for this browser
+    try { localStorage.setItem(`${this.tokenKey}:forget`, old); } catch { /* storage blocked */ }
+    return this.retryForget();
+  }
+
+  /** Delete a visitor the browser already let go of. 401/404: the server has nothing left. */
+  async retryForget() {
+    let old = null;
+    try { old = localStorage.getItem(`${this.tokenKey}:forget`); } catch { return true; }
+    if (!old) return true;
+    let response;
+    try {
+      response = await fetch(`${this.base}/api/v1/widget/visitor`, {
+        method: "DELETE", headers: { Authorization: `Bearer ${old}` }, signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+    } catch { return false; }
+    const done = response.ok || response.status === 401 || response.status === 404;
+    if (done) try { localStorage.removeItem(`${this.tokenKey}:forget`); } catch { /* storage blocked */ }
+    return done;
   }
 
   /** A POST with the visitor token. On 401 (expired token, or the visitor was deleted) the

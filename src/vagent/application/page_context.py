@@ -24,6 +24,9 @@ from vagent.application.context import estimate_tokens
 from vagent.application.services.catalog import CatalogService
 from vagent.domain.page import PageState, VisibleItem, WidgetMode
 
+# A recommendation stays what an unqualified "the second one" means for this many turns.
+SALIENT_TURNS = 3
+
 # One line per widget mode: what the visitor can see inside the widget itself.
 _NO_PRODUCTS = "the widget shows no products; refer to what is on the website or act on it"
 WIDGET_LINES: dict[WidgetMode, str] = {
@@ -48,6 +51,14 @@ DEFAULT_PAGE_POLICY = PagePolicy(format="lines_v1", max_items=8)
 
 
 @dataclass(frozen=True)
+class RecentSet:
+    """The agent's latest recommendation set, in its order, and how many turns ago."""
+
+    product_ids: tuple[str, ...]
+    turns_ago: int
+
+
+@dataclass(frozen=True)
 class RenderedPage:
     text: str
     format: PageFormat
@@ -63,6 +74,7 @@ def render_page(
     max_items: int,
     *,
     prices: bool = True,
+    recommended: RecentSet | None = None,
 ) -> RenderedPage:
     """`prices=False` (a commerce site, whose catalog is a synchronized copy): visible items
     are listed without price or stock, which only the shop's live terms may state."""
@@ -73,7 +85,8 @@ def render_page(
     if fmt == "json_v1":
         text = page.model_copy(update={"visible": visible}).model_dump_json(exclude_defaults=True)
     else:
-        text = "\n".join(_lines(page, visible, catalog, rich=fmt == "lines_v1", prices=prices))
+        lines = _lines(page, visible, catalog, rich=fmt == "lines_v1", prices=prices)
+        text = "\n".join(lines + _recommended_lines(recommended, catalog))
     return RenderedPage(
         text=text,
         format=fmt,
@@ -111,6 +124,9 @@ def _lines(
         suffix = f" (+{more} more below)" if more > 0 else ""
         lines.append(f"visible products, screen order{suffix}:")
         lines += [_item_line(item, catalog, rich, prices) for item in visible]
+        in_view = [str(item.position) for item in visible if item.in_view]
+        if in_view and len(in_view) < len(visible):
+            lines.append("on screen now: " + ", ".join(in_view))
         if rich and not prices:
             lines.append("prices and stock: not shown here; ask get_product or search_products")
     if page.product:
@@ -123,6 +139,21 @@ def _lines(
         lines.append("recent: " + " → ".join(page.recent))
     if page.widget:
         lines.append(f"Widget mode: {page.widget} — {WIDGET_LINES[page.widget]}.")
+    return lines
+
+
+def _recommended_lines(recent: RecentSet | None, catalog: CatalogService | None) -> list[str]:
+    """The agent's own order, apart from the page's: an unqualified ordinal points here."""
+    if recent is None:
+        return []
+    when = "your last reply" if recent.turns_ago == 0 else f"{recent.turns_ago} turns ago"
+    lines = [
+        f'your recommendation ({when}), in your order; an ordinal like "the second one" '
+        "means this order unless the visitor points at the page or screen:"
+    ]
+    for n, pid in enumerate(recent.product_ids, 1):
+        product = catalog.find(pid) if catalog else None
+        lines.append(f"{n}. {pid} {product.name.en[:NAME_CHARS]}" if product else f"{n}. {pid}")
     return lines
 
 
@@ -147,7 +178,13 @@ def _item_line(item: VisibleItem, catalog: CatalogService | None, rich: bool, pr
     if product is None or catalog is None:
         shown = (item.name or "?")[:NAME_CHARS]
         return f"{item.position}. {item.id} {shown} (not in catalog)"
-    line = f"{item.position}. {item.id} {product.name.en[:NAME_CHARS]}"
+    name = product.name.en[:NAME_CHARS]
+    # The brand too when the name lacks it ("WH-1000XM6" is a Sony): the agent then knows
+    # which brands the page shows, not only model names.
+    brand = catalog.brand_name(product.brand)
+    if brand.casefold() not in name.casefold():
+        name = f"{brand} {name}"
+    line = f"{item.position}. {item.id} {name}"
     if not rich:
         return line
     parts = []

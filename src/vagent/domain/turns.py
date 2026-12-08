@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.domain.page import PageState
+from vagent.domain.page import PageState, ProductId
 from vagent.domain.ui_commands import UICommand
 
 Role = Literal["user", "assistant"]
@@ -163,6 +163,29 @@ TurnEvent = (
 )
 
 
+class CueTiming(BaseModel):
+    """One product framed by a highlight sequence: its ordinal and how late the focus came."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: ProductId
+    n: int = Field(ge=1, le=10)
+    # Focus applied minus its cue (the name heard on the playback clock, the words shown in
+    # the chat, or the paced slot's start); negative would mean early.
+    skew_ms: float = Field(ge=-60_000, le=60_000)
+
+
+class HighlightTiming(BaseModel):
+    """Where a highlight's pace came from: `playback` (names on the audio clock), `text`
+    (the reply's visible words) or `paced` (bounded dwell, approximate)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: Literal["playback", "text", "paced"]
+    steps: list[CueTiming] = Field(default_factory=list, max_length=10)
+    paused_ms: float | None = Field(default=None, ge=0)  # held while the audio was buffering
+
+
 class UIAck(BaseModel):
     """What the widget did with one page command (by its `seq` in the turn)."""
 
@@ -170,12 +193,25 @@ class UIAck(BaseModel):
 
     seq: int = Field(ge=0, le=100)
     type: str = Field(max_length=40)
-    # done: executed; failed: the host could not (e.g. product not on the page);
-    # rejected: unknown type or invalid; stale: no longer applies (a newer turn started, the
-    # visitor moved the page, or the products were never listed by the host).
-    status: Literal["done", "failed", "rejected", "stale"]
+    # done: executed in full; partial: some of its products shown, others missing; failed:
+    # the host could not (e.g. product not on the page); rejected: unknown type or invalid;
+    # stale: no longer applies (the visitor moved the page, or the products were never
+    # listed by the host); cancelled: the conversation was ended or the turn interrupted;
+    # skipped: nothing to do on this surface.
+    status: Literal["done", "partial", "failed", "rejected", "stale", "cancelled", "skipped"]
     detail: str | None = Field(default=None, max_length=120)
     ms: float | None = Field(default=None, ge=0)  # from receipt to done, in the browser
+    # Products: those the page actually shows (rendered cards, not a hidden panel) and those
+    # asked for but not shown; how the listing was made (show_products' match_policy).
+    shown: list[ProductId] | None = Field(default=None, max_length=20)
+    missing: list[ProductId] | None = Field(default=None, max_length=20)
+    policy: Literal["filter", "exact_ids"] | None = None
+    # The product cards for the chat: false when the widget's panel was hidden (not seen).
+    cards_visible: bool | None = None
+    # Highlights: the timing source and each framed product's lag behind its cue.
+    timing: HighlightTiming | None = None
+    # A late presentation outcome supersedes the earlier ack for this sequence.
+    final: bool | None = None
 
 
 class UIAckRequest(BaseModel):

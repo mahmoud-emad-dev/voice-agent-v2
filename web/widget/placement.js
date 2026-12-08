@@ -10,6 +10,35 @@ const PHONE = matchMedia("(max-width: 640px)");
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
+// What the widget must not sit on. A store that marks its regions is taken at its word;
+// otherwise the usual shapes of a shop's controls (filters, the buy box).
+const MARKED = "[data-kitra-region]";
+const GUESSED = ["aside", "[role=complementary]", "form:has(input[type=checkbox])", "fieldset:has(input[type=checkbox])",
+                 "[class*=filter]", "[data-product-id]:not(article, :has(img))"].join(",");
+const BLOCKED = 0.06; // share of a footprint over important regions that counts as covering them
+
+/** The rectangles of the page's important regions in view, plus any extra elements (the
+ * products being discussed). A guessed region wider than half the screen is a page wrapper,
+ * not a control: counting it would block both sides everywhere. */
+export function importantRegions(extra = []) {
+  const marked = document.querySelectorAll(MARKED);
+  const guessed = !marked.length;
+  return [...(guessed ? document.querySelectorAll(GUESSED) : marked), ...extra]
+    .filter((e) => e.isConnected)
+    .map((e) => e.getBoundingClientRect())
+    .filter((r) => r.width && r.height && r.bottom > 0 && r.top < innerHeight && (!guessed || r.width < innerWidth / 2));
+}
+
+/** The share of a box that the regions cover (overlaps are counted once per region). */
+export function covered(regions, box) {
+  let area = 0;
+  for (const r of regions) {
+    area += Math.max(0, Math.min(r.right, box.right) - Math.max(r.left, box.left))
+      * Math.max(0, Math.min(r.bottom, box.bottom) - Math.max(r.top, box.top));
+  }
+  return area / ((box.right - box.left) * (box.bottom - box.top) || 1);
+}
+
 export class Placement {
   constructor(widget, storeKey) {
     this.w = widget;
@@ -38,7 +67,27 @@ export class Placement {
       for (const type of ["resize", "scroll"]) visualViewport.addEventListener(type, () => this.keyboard());
       this.keyboard();
     }
+    // An invisible box sized like a view (widget.css .probe): where it would sit, open or not.
+    this.probe = Object.assign(document.createElement("div"), { className: "probe" });
+    widget.shadowRoot.append(this.probe);
     this.apply();
+  }
+
+  /** The rectangle a view takes on one side of the screen, the launcher below it included. */
+  footprint(view, side) {
+    this.probe.dataset.view = view;
+    const { left, right, top, bottom } = this.probe.getBoundingClientRect(); // laid out on the right
+    const vw = document.documentElement.clientWidth;
+    return side === "right" ? { left, right, top, bottom } : { left: vw - right, right: vw - left, top, bottom };
+  }
+
+  /** Where a view fits: the current side unless it covers the page's important regions and the
+   * other side does not (hysteresis: a kept choice needs no improvement to stay). Null: neither. */
+  fit(view, side, regions, limit = BLOCKED) {
+    const other = side === "left" ? "right" : "left";
+    if (covered(regions, this.footprint(view, side)) <= limit) return side;
+    if (covered(regions, this.footprint(view, other)) <= limit) return other;
+    return null;
   }
 
   get movable() {
@@ -54,6 +103,9 @@ export class Placement {
     this.w.toggleAttribute("data-moved", this.moved);
     if (this.moved) this.w.style.setProperty("--va-x", `${this.x}px`);
     else this.w.style.removeProperty("--va-x");
+    // Which half the dragged launcher is in: the greeting bubble opens toward the page's middle.
+    if (this.moved) this.w.setAttribute("data-half", this.x < innerWidth / 2 ? "left" : "right");
+    else this.w.removeAttribute("data-half");
   }
 
   /** Save a position in physical layout coordinates. The CSS clamp is non-destructive

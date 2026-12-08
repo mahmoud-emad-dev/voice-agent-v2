@@ -62,6 +62,20 @@ class SessionKey(BaseModel):
     session_id: str
 
 
+class RecommendationSet(BaseModel):
+    """The products the agent last recommended, in its own order: what an unqualified "the
+    second one" means. It comes from verified results (the turn's page commands), never from
+    the browser, and it is kept apart from the page's order (PageState.visible)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    set_id: str = Field(min_length=1, max_length=40)
+    product_ids: tuple[str, ...] = Field(min_length=1, max_length=10)
+    turn_id: str = Field(min_length=1, max_length=40)
+    page_rev: int | None = None  # the page (context revision) it was planned against
+    at_message: int = Field(ge=0)  # session messages before it: how long ago it was made
+
+
 class Session(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -81,6 +95,7 @@ class Session(BaseModel):
     proposals: tuple[CartProposal, ...] = ()
     # The role that answered the last routed turn: a short follow-up continues it.
     role: RoleName | None = None
+    recommendation: RecommendationSet | None = None
 
     @property
     def key(self) -> SessionKey:

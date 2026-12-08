@@ -30,7 +30,7 @@ from vagent.application.ports import (
 from vagent.bootstrap import build_turn_service, load_catalogs, load_sites
 from vagent.config import DatabaseSettings, Settings
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Scope, SessionMessage, SessionSummary
+from vagent.domain.sessions import RecommendationSet, Scope, SessionMessage, SessionSummary
 from vagent.domain.turns import Message, TurnRequest
 from vagent.main import create_app
 from vagent.observability.measurement import TurnRecord
@@ -134,10 +134,27 @@ async def test_the_routed_role_is_kept_with_the_session(store_factory: StoreFact
     assert loaded is not None and loaded.role == "support"
 
 
+async def test_the_recommendation_set_is_kept_with_the_session(store_factory: StoreFactory) -> None:
+    made = RecommendationSet(
+        set_id="R-t1",
+        product_ids=("NB-PH-005", "NB-PH-001"),
+        turn_id="t1",
+        page_rev=7,
+        at_message=2,
+    )
+    async with store_factory() as store:
+        session = await store.create(SHOP)
+        assert session.recommendation is None
+        await store.update(session.key, lambda s: s.model_copy(update={"recommendation": made}))
+        loaded = await store.get(SHOP, session.session_id)
+
+    assert loaded is not None and loaded.recommendation == made
+
+
 async def test_update_cannot_rewrite_the_conversation(store_factory: StoreFactory) -> None:
     async with store_factory() as store:
         session = await store.create(SHOP)
-        with pytest.raises(ValueError, match="page, cart, offers and role only"):
+        with pytest.raises(ValueError, match="page, cart, offers, role and recommendation only"):
             await store.update(
                 session.key, lambda s: s.model_copy(update={"messages": (message("user", "x"),)})
             )

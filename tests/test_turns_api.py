@@ -251,6 +251,24 @@ def test_ui_acks_are_recorded_for_a_known_session_only(tmp_path: Path) -> None:
     ]
 
 
+def test_typed_highlight_final_ack_keeps_turn_and_sequence(tmp_path: Path) -> None:
+    with make_client(tmp_path) as client:
+        visitor = Visitor(client, "demo-electronics")
+        turn = visitor.post("/api/v1/turns", json={"message": "hi"}).json()
+        url = f"/api/v1/turns/{turn['turn_id']}/ui-acks"
+        ack = {"seq": 2, "type": "highlight_products", "status": "done", "shown": ["NB-PH-001"]}
+        for update in (ack, {**ack, "final": True, "shown": ["NB-PH-001", "NB-PH-002"]}):
+            res = visitor.post(url, json={"session_id": turn["session_id"], "acks": [update]})
+            assert res.status_code == 204
+
+    initial, final = ledger(tmp_path)[-2:]
+    assert initial["turn_id"] == final["turn_id"] == turn["turn_id"]
+    assert initial["acks"][0]["seq"] == final["acks"][0]["seq"] == 2
+    assert "final" not in initial["acks"][0]
+    assert final["acks"][0]["final"] is True
+    assert final["acks"][0]["shown"] == ["NB-PH-001", "NB-PH-002"]
+
+
 def test_only_the_visitors_confirm_adds_to_the_cart_and_only_once(tmp_path: Path) -> None:
     propose = ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "256"})
     look = ToolCall("c2", "get_cart", {})

@@ -57,6 +57,7 @@ class ProductQuery:
     min_price: float | None = None
     max_price: float | None = None
     in_stock: bool | None = None
+    on_sale: bool | None = None
     storage_gb: int | None = None  # a variant option: price and stock are checked on it
     tag: str | None = None
     sort: Sort | None = None
@@ -370,6 +371,8 @@ class CatalogService:
             if q.max_price is not None and p.price > q.max_price:
                 return False
         if q.in_stock and not p.in_stock:
+            return False
+        if q.on_sale and not p.on_sale:
             return False
         return not (q.tag and q.tag not in p.fixture_tags and q.tag not in p.compat)
 

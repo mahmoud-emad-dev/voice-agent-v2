@@ -27,6 +27,7 @@ class SearchFilters(BaseModel):
     max_price: float | None = None
     storage_gb: int | None = None  # a variant option (the storefront's storage facet)
     in_stock: bool | None = None
+    on_sale: bool | None = None  # only products whose price is reduced (deals)
     use: str | None = None  # a fixture tag
     sort: str | None = None
 
@@ -58,6 +59,9 @@ class ProductsFound(_Event):
     total: int
     browse: bool = False
     products: list[ProductCue] = Field(default_factory=list, max_length=MAX_CUE_PRODUCTS)
+    # The products were chosen by words (a query, ranked by relevance), not by the filters
+    # alone: a storefront's own filters cannot be trusted to list this set.
+    by_query: bool = False
 
 
 class ProductViewed(_Event):

@@ -4,11 +4,11 @@
 // through host.js, and to the agent only through stream.js. All text is set with
 // textContent; nothing from the server or the page is ever parsed as HTML.
 
-import { Effects, PACED } from "./effects.js";
-import { HighlightCues } from "./highlight-cues.js";
+import { Effects, PACED, configureLook } from "./effects.js";
+import { HighlightCues, textPacing } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
-import { Placement } from "./placement.js";
+import { Placement, importantRegions } from "./placement.js";
 import { Reveal, textDirection } from "./render.js";
 import { Failure, Outbox, Status, fromError, fromStreamError, recover } from "./runtime.js";
 import { AgentApi } from "./stream.js";
@@ -70,6 +70,7 @@ const TEXT = {
     privacy: { title: "Your privacy", body: "We keep the conversation so you can pick up where you left off.",
                keep: "Keep conversation", del: "Delete conversation" },
     forgotten: "Deleted: this conversation and your saved preferences are gone.",
+    forgetPending: "Cleared here. The shop's copy will be deleted as soon as it can be reached.",
     add: "Add to cart", notNow: "Not now", adding: "Adding…",
     offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
              expired: "This offer expired: ask again", error: "Could not add it: try again", dismissed: "Not added",
@@ -129,6 +130,7 @@ const TEXT = {
     privacy: { title: "خصوصيتك", body: "نحتفظ بالمحادثة لتكمل من حيث توقفت.",
                keep: "احتفظ بالمحادثة", del: "احذف المحادثة" },
     forgotten: "تم الحذف: لم تعد المحادثة ولا تفضيلاتك المحفوظة موجودة.",
+    forgetPending: "مُسحت هنا، وسيُحذف ما لدى المتجر فور الوصول إليه.",
     add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
     offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
              expired: "انتهت صلاحية العرض: اطلب مرة أخرى", error: "تعذرت الإضافة: حاول مرة أخرى", dismissed: "لم تتم الإضافة",
@@ -176,6 +178,7 @@ class AgentWidget extends HTMLElement {
     if (this.shadowRoot) return;
     this.host = findHost();
     this.api = new AgentApi(API, SITE, this.host);
+    this.api.retryForget().catch(() => {}); // a delete left pending on an earlier visit
     this.sessionKey = `vagent:${SITE}:session`;
     this.logKey = `vagent:${SITE}:log`;
     this.langKey = `vagent:${SITE}:lang`;
@@ -207,6 +210,18 @@ class AgentWidget extends HTMLElement {
     this.api.onTransport = (state) => this.status.set(state);
     this.connect(); // at load: a token now, so the first message does not wait for it
     this.host?.onChange((page) => this.pageChanged(page));
+    // During voice the server hears what is on screen after the visitor scrolls (coalesced:
+    // once scrolling stops, and only when the products in view changed).
+    addEventListener("scroll", () => {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = setTimeout(() => {
+        if (!this.voice?.active || !this.page || this.effects.rings.length) return;
+        const inView = [...this.effects.products()].filter(([, p]) => p.inView).map(([id]) => id).join();
+        if (inView === this.lastInView) return;
+        this.lastInView = inView;
+        this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
+      }, 1000);
+    }, { passive: true });
     this.host?.getPage().then((page) => (this.page = page), () => {});
     // Arrived through go_to_page: show the section asked for, with the conversation open.
     if (this.effects.resume()) this.toggle(true);
@@ -281,9 +296,13 @@ class AgentWidget extends HTMLElement {
     this.visual = new Visualizer($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                                  matchMedia("(prefers-reduced-motion: reduce)").matches, pickViz(null),
                                  () => ({ x: this.ui.stage.clientWidth / 2, y: this.dataset.view === "expanded" ? 64 : 74 }));
-    this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
+    // showCard answers whether the card is in sight: the panel is hidden in closed, ambient and compact.
+    configureLook(this.host?.highlightLook); // a site's own focus look (effects.js LOOK)
+    this.effects = new Effects(this.host, $(".fx"), (card) => (this.addCard(card), ["standard", "expanded"].includes(this.view())),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
-                               (elements) => this.dockAway(elements));
+                               (elements) => this.dockAway(elements),
+                               // A framed card still under the panel or sheet: fold to the compact bar.
+                               () => { if (["standard", "expanded"].includes(this.view())) this.minimise(true); });
     this.ui.launcher.addEventListener("click", () => {
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
@@ -326,6 +345,12 @@ class AgentWidget extends HTMLElement {
     try { cached = JSON.parse(localStorage.getItem(`vagent:${SITE}:theme`)); } catch { /* none yet */ }
     this.dataset.side = this.placement.side(cached?.side);
     if (cached) this.applyTheme(cached);
+    // The widget keeps off the page's important controls: measured on load, after each page
+    // change (the store's kitra:listing fires once a listing is drawn) and on resize.
+    const replan = () => { clearTimeout(this.autoTimer); this.autoTimer = setTimeout(() => this.autoPlace(), 250); };
+    for (const type of ["load", "kitra:listing", "popstate", "hashchange", "resize"]) addEventListener(type, replan);
+    this.ui.input.addEventListener("input", () => { this.typedAt = Date.now(); });
+    replan();
     this.ui.mic.addEventListener("click", () => this.toggleVoice());
     this.ui.form.addEventListener("submit", (e) => { e.preventDefault(); this.submit(); });
     // Typed text takes its own direction; the empty field (its placeholder) the widget's.
@@ -459,7 +484,6 @@ class AgentWidget extends HTMLElement {
     delete this.dataset.minimised;
     this.ui.pill.hidden = true;
     this.ui.panel.hidden = !open;
-    if (!open) this.highlightCues?.cancel();
     // The launcher stays where it is (the panel opens above it) and closes it again; a phone's
     // sheet covers it instead (widget.css).
     this.ui.launcher.setAttribute("aria-expanded", String(open));
@@ -472,8 +496,7 @@ class AgentWidget extends HTMLElement {
     else this.ui.launcher.focus();
   }
 
-  /** Out of the way without ending anything: voice goes on, the pill (a peek bar on a
-   * phone) shows its state and words; a tap or Enter on it brings the panel back. */
+  /** Out of the way without ending anything: the pill shows the state and reopens the panel. */
   minimise(on) {
     if (this.ui.panel.hidden && !this.minimised) return;
     this.minimised = on;
@@ -501,7 +524,12 @@ class AgentWidget extends HTMLElement {
   pageChanged(page) {
     const before = this.page;
     this.page = page;
-    if (before && before.route !== page.route && !this.voicePageMoves) this.highlightCues?.cancel();
+    // The visitor's own move (not the agent's listing, nor its reveal of a later page): what
+    // was being pointed at no longer applies.
+    if (before && before.route !== page.route && !this.voicePageMoves && !this.effects.revealing) {
+      this.highlightCues?.cancel("the visitor moved the page");
+    }
+    this.effects.pageMoved(page.route);
     const step = before && describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
     // During voice, the conversation follows the page: later spoken turns plan against it.
@@ -524,8 +552,12 @@ class AgentWidget extends HTMLElement {
 
   /** The page as the server reads it. The language field carries the visitor's choice. */
   pageState() {
-    return { ...this.page, lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent,
-             widget: this.view() }; // what the widget itself shows: the agent points only at that
+    // Which of the listed products are in the viewport now (the widget's live index).
+    const index = this.effects.products();
+    const visible = this.page?.visible?.map((item) => (index.get(item.id)?.inView ? { ...item, in_view: true } : item));
+    return { ...this.page, ...(visible && { visible }), lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent,
+             widget: this.view(), // what the widget itself shows: the agent points only at that
+             ...(this.host?.capabilities && { capabilities: this.host.capabilities }) }; // what its listing can do
   }
 
   async pageToSend() {
@@ -576,6 +608,7 @@ class AgentWidget extends HTMLElement {
     const reveal = new Reveal(reply, { lang: this.lang, onPaint: () => this.scrollLog() });
     let chain = Promise.resolve(); // page commands run one after another, in order
     const acks = [];
+    const presentations = [];
     let streamFailure = null; // the server's own error event
 
     const onEvent = (event) => {
@@ -601,12 +634,24 @@ class AgentWidget extends HTMLElement {
             chain = chain.then(async () => {
               // Text first: wait for the reply's first words, but never long.
               await Promise.race([reveal.started, new Promise((r) => setTimeout(r, 1500))]);
+              // A highlight follows the reply's visible words (textPacing).
+              const pacing = (c) => textPacing(reveal, c.products);
               const outcome = turn === this.turnId
-                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket })
+                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket, pacing })
                 : { status: "stale" };
               this.feedback(command, outcome);
-              acks.push({ seq: event.seq + i, type: String(command.type).slice(0, 40), ...outcome,
-                          ms: Math.round(performance.now() - received) });
+              const { settled, ...facts } = outcome;
+              const ack = { seq: event.seq + i, type: String(command.type).slice(0, 40), ...facts,
+                            ms: Math.round(performance.now() - received) };
+              acks.push(ack);
+              if (settled && acks.length <= 20) {
+                presentations.push(settled.catch(() => ({ status: "failed", detail: "presentation failed" })).then((result) => {
+                  const update = { ...ack, ...result, ms: Math.round(performance.now() - received) };
+                  if (reveal.completedAt !== null || reveal.stopped) return { ...update, final: true };
+                  Object.assign(ack, update); // finished during generation: one ack suffices
+                  return null;
+                }));
+              }
             });
           });
           break;
@@ -730,7 +775,16 @@ class AgentWidget extends HTMLElement {
       this.lastPage = null; // the server may not have the page: send it again next time
       this.turnFailed({ failure, text, user, reply, outboxId, accepted, partial: !!replyText });
     }
-    if (turn) this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
+    if (turn) {
+      const session = sessionStorage.getItem(this.sessionKey);
+      const initial = this.api.ack(turn, session, acks.map(cleanAck));
+      for (const presentation of presentations) {
+        // Keep the original turn/session even if a newer turn interrupts this presentation.
+        Promise.all([initial, presentation]).then(([, ack]) => {
+          if (ack) return this.api.ack(turn, session, [cleanAck(ack)]);
+        }).catch(() => {}); // best-effort measurement, never blocks the reply
+      }
+    }
     this.busy = false;
     this.ui.send.disabled = false;
     this.refresh();
@@ -1020,7 +1074,7 @@ class AgentWidget extends HTMLElement {
           let outcome;
           try {
             outcome = await this.effects.run(command, where);
-            if (spa && outcome.status === "done" && current()) this.highlightCues.stage(turn, command, category);
+            if (spa && ["done", "partial"].includes(outcome.status) && current()) this.highlightCues.stage(turn, command, category);
           } finally {
             if (spa) this.voicePageMoves -= 1;
           }
@@ -1118,6 +1172,7 @@ class AgentWidget extends HTMLElement {
       replyStart: (turn) => {
         this.turnId = turn;
         this.highlightCues ??= new HighlightCues(this.effects);
+        this.highlightCues.buffering = () => !!this.voice?.buffering; // visual advance pauses
         this.highlightCues.begin(turn);
       },
       anchored: (turn, text, anchor) => this.highlightCues.transcript(turn, text, anchor),
@@ -1185,6 +1240,14 @@ class AgentWidget extends HTMLElement {
         this.refresh();
       },
       error: (code) => {
+        // The saved conversation is gone on the server (expired or forgotten): start a fresh
+        // one and open the voice again, once, like a typed message does.
+        if (code === "unknown_session" && sessionStorage.getItem(this.sessionKey)) {
+          sessionStorage.removeItem(this.sessionKey);
+          this.lastPage = null;
+          setTimeout(() => { if (!this.voice) this.toggleVoice(); }, 400); // after this link has closed
+          return;
+        }
         if (code !== "transport_failed") this.setStatus(this.t.voice.error[code] || this.t.failed, "error");
       },
       closed: (reason) => {
@@ -1267,6 +1330,10 @@ class AgentWidget extends HTMLElement {
     this.ui.talk.querySelector(".talk-cta-text").textContent = v.talk;
     const view = this.view();
     if (view !== this.dataset.view && this.voice?.active) this.viewMoved();
+    // A highlight in progress moves to what is still visible in the new mode, or stops.
+    if (view !== this.dataset.view && this.dataset.view) {
+      this.effects.reroute(view).then((kept) => { if (!kept) this.highlightCues?.cancel(`mode ${view}`); });
+    }
     this.dataset.view = view;
     if (view === "standard" || view === "expanded") this.dropOfferChip(); // its card is in sight
     this.ui.dock.hidden = this.dataset.view !== "ambient";
@@ -1349,7 +1416,7 @@ class AgentWidget extends HTMLElement {
     for (const [key, name] of Object.entries(tokens)) if (theme[key]) this.style.setProperty(name, theme[key]);
     if (Number.isFinite(theme.radius_px)) this.style.setProperty("--va-radius", `${theme.radius_px}px`);
     if (theme.accent) this.style.setProperty("--va-ring", theme.accent);
-    this.dataset.side = this.placement.side(theme.side);
+    this.dataset.side = this.autoSide ?? this.placement.side(theme.side);
   }
 
   /** A note outside the panel for what a page command did, from its verified outcome only
@@ -1584,6 +1651,7 @@ class AgentWidget extends HTMLElement {
   /** Move the panel to the other side of the screen when it would cover highlighted products.
    * Only horizontal overlap counts: it does not change while the page scrolls. */
   dockAway(elements) {
+    this.discussed = elements; // also kept clear when the page changes (autoPlace)
     const panel = this.ui.panel.getBoundingClientRect();
     if (this.ui.panel.hidden || panel.width >= innerWidth * 0.9) return; // closed, or a mobile sheet
     if (this.placement.moved) return; // the visitor put it where they want it
@@ -1593,6 +1661,64 @@ class AgentWidget extends HTMLElement {
     if (covered(flipped, flipped + panel.width) < covered(panel.left, panel.right)) {
       this.dataset.dock = this.dataset.dock === "flip" ? "" : "flip";
     }
+  }
+
+  /** The widget picks its side, and if both sides would cover the page's
+   * important controls a smaller view, by itself. Never while the visitor types, talks or drags,
+   * and never after they moved it themselves (their spot wins until they reset it). */
+  autoPlace() {
+    const p = this.placement;
+    if (!p.movable || p.moved) return; // a phone's sheet keeps its own logic
+    if (p.tracking || this.ui.input.value.trim() || Date.now() - (this.typedAt || 0) < 2000
+        || ["hearing", "speaking"].includes(this.dataset.phase)) {
+      clearTimeout(this.autoTimer);
+      this.autoTimer = setTimeout(() => this.autoPlace(), 1500);
+      return;
+    }
+    const now = this.view();
+    if (this.autoView && this.autoView.to !== now) this.autoView = null; // the visitor changed the view
+    const chosen = this.autoView?.from ?? now;
+    const regions = importantRegions(this.discussed ?? []);
+    const side = this.dataset.side;
+    // Closed (or ambient), the panel it would open decides the side; open, a covered view steps
+    // down: standard or expanded, then compact, then (voice on) ambient.
+    const ladder = { standard: ["standard", "compact"], expanded: ["expanded", "compact"], compact: ["compact"] }[chosen];
+    if (!ladder) return this.moveSide(p.fit(this.expanded ? "expanded" : "standard", side, regions) ?? side);
+    if (this.voice?.active) ladder.push("ambient");
+    for (const [i, view] of ladder.entries()) {
+      // Back up to a larger view only with a clear margin, so a borderline page does not flap.
+      const fits = p.fit(view, side, regions, this.autoView && i < ladder.indexOf(now) ? 0.03 : undefined);
+      if (fits || view === ladder.at(-1)) {
+        this.moveSide(fits ?? side);
+        return this.stepView(view, chosen);
+      }
+    }
+  }
+
+  /** The 240 ms move to a side: each visible part slides from where it was (FLIP). */
+  moveSide(side) {
+    if (side === this.dataset.side) return;
+    const parts = [this.ui.launcher, this.ui.panel, this.ui.pill, this.ui.dock,
+                   ...this.shadowRoot.querySelectorAll(".greeting, .cart-chip")].filter((e) => e.getClientRects().length);
+    const before = parts.map((e) => e.getBoundingClientRect().left);
+    this.autoSide = side;
+    this.dataset.side = side;
+    this.dataset.dock = ""; // a highlight's flip was relative to the old side
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    parts.forEach((e, i) => {
+      const dx = before[i] - e.getBoundingClientRect().left;
+      if (dx) e.animate([{ translate: `${dx}px 0` }, { translate: "0 0" }], { duration: 240, easing: "ease" });
+    });
+  }
+
+  /** Steps the view down (remembering what the visitor had) or back up to it. */
+  stepView(view, chosen) {
+    const now = this.view();
+    if (view === now) return;
+    this.autoView = view === chosen ? null : { from: chosen, to: view };
+    if (view === "ambient") return this.toggle(false); // voice goes on, the launcher stays lit
+    if (now === "ambient") this.toggle(true);
+    this.minimise(view === "compact");
   }
 
   // ---- transcript ------------------------------------------------------------------------
@@ -1916,15 +2042,17 @@ class AgentWidget extends HTMLElement {
 
   /** Delete this visitor on the server (confirmed in the privacy popover), then everything this tab kept. */
   async forget() {
+    // The visitor's wish is applied here at once; the server copy follows (now or on a later
+    // visit) and the message says which, so a failed request never leaves the chat in place.
+    this.voice?.stop?.();
     const ok = await this.api.forgetMe().catch(() => false);
-    if (!ok) { this.setStatus(this.t.failed, "error"); return; }
     for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
     // A new visitor from here on: greeted again, as a first-time visitor (not "welcome back").
     for (const k of ["greeted", "greeted-open"]) sessionStorage.removeItem(`vagent:${SITE}:${k}`);
     sessionStorage.setItem(`vagent:${SITE}:returning`, "false");
     this.ui.log.replaceChildren();
     this.paintForget(false);
-    this.setStatus(this.t.forgotten);
+    this.setStatus(ok ? this.t.forgotten : this.t.forgetPending);
     this.greetOnOpen();
   }
 
@@ -1939,8 +2067,13 @@ class AgentWidget extends HTMLElement {
 }
 
 function cleanAck(ack) {
-  const { seq, type, status, detail, ms } = ack;
-  return { seq, type, status, ms, detail: detail ? String(detail).slice(0, 120) : null };
+  const { seq, type, status, detail, ms, shown, missing, policy, cards_visible, timing, final } = ack;
+  const ids = (list) => (Array.isArray(list) ? list.slice(0, 20).map(String) : undefined);
+  // A highlight's timing: where its pace came from and each focus's lag behind its cue.
+  const steps = (timing?.steps || []).slice(0, 10).map((s) => ({ id: String(s.id), n: s.n, skew_ms: s.skew_ms }));
+  return { seq, type, status, ms, detail: detail ? String(detail).slice(0, 120) : null,
+           shown: ids(shown), missing: ids(missing), policy, cards_visible, final,
+           timing: timing ? { source: timing.source, steps, paused_ms: timing.paused_ms } : undefined };
 }
 
 // One short line for what the visitor did, e.g. "category earbuds", "sort price_asc".

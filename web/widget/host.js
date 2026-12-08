@@ -9,7 +9,12 @@
 //   version: 1
 //   getPage(): Promise<PageState>            what the visitor sees (shape: server PageState)
 //   onChange(callback): void                 called after every page change
-//   showSearch(search): Promise<{ok, product_ids?: string[], error?}>
+//   showSearch(search, extra?): Promise<{ok, product_ids?: string[], policy?, missing?, error?}>
+//                                            extra: {product_ids, total, match_policy}; with
+//                                            match_policy "exact_ids" it lists exactly those
+//                                            products in that order (if capabilities.exact_ids)
+//   capabilities?: {filters, sorts, exact_ids, page_size}   what its listing can do, in
+//                                            search_products' terms (server HostCapabilities)
 //   locate(productId, {reveal}): Promise<Element|null>   the element to frame; never scrolls
 //   openProduct(productId): Promise<{ok}>
 //   openCart(): Promise<{ok}>

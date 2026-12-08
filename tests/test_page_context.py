@@ -7,7 +7,7 @@ from vagent.adapters.outbound.commerce.fixture import FixtureCommerce
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.page_context import render_page
 from vagent.application.services.catalog import CatalogService
-from vagent.domain.page import PageState
+from vagent.domain.page import PageState, VisibleItem
 from vagent.domain.turns import TurnRequest
 from vagent.observability.measurement import TurnRecord
 
@@ -171,3 +171,16 @@ async def test_the_widgets_language_decides_every_replys_language() -> None:
     assert "chose English" in systems[0] and "If they write or speak Arabic" in systems[0]
     assert "ع / EN" in systems[0]
     assert "chose Arabic" in systems[1] and "If they write or speak English" in systems[1]
+
+
+def test_the_products_in_view_are_named_apart_from_the_listing() -> None:
+    page = PageState(
+        view="listing",
+        route="#shop",
+        visible=[VisibleItem(position=i, id=f"X-{i}", in_view=i in (3, 4)) for i in range(1, 6)],
+    )
+    text = render_page(page, None, "lines_v1", max_items=8).text
+    assert "on screen now: 3, 4" in text
+    all_in_view = [v.model_copy(update={"in_view": True}) for v in page.visible]
+    everything = page.model_copy(update={"visible": all_in_view})
+    assert "on screen now" not in render_page(everything, None, "lines_v1", max_items=8).text

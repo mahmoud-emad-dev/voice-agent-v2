@@ -30,6 +30,7 @@ class VisibleItem(BaseModel):
     position: int = Field(ge=1, le=200)  # screen order: "the second one" is position 2
     id: ProductId
     name: str | None = Field(default=None, max_length=120)  # as shown; used only for unknown ids
+    in_view: bool = False  # in the visitor's viewport when the page was read (not just listed)
 
 
 class PageFilters(BaseModel):
@@ -49,6 +50,20 @@ class OpenProduct(BaseModel):
     id: ProductId
     # Chosen options, e.g. {"storage": "256"}.
     selected: dict[ShortText, ShortText] = Field(default={}, max_length=4)
+
+
+class HostCapabilities(BaseModel):
+    """What the site's own listing can do, as its host adapter declares it: the search
+    fields its filters apply (SearchFilters names), the orders it sorts by (search_products
+    names), and whether it can list exactly the given products in the given order. The agent
+    plans a listing only with these; anything else is shown as an exact set."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    filters: list[ShortText] = Field(default=[], max_length=12)
+    sorts: list[ShortText] = Field(default=[], max_length=10)
+    exact_ids: bool = False
+    page_size: int | None = Field(default=None, ge=1, le=200)
 
 
 class PageState(BaseModel):
@@ -71,6 +86,7 @@ class PageState(BaseModel):
     # ("category smartphones", "sort price_asc", "opened NB-PH-001").
     recent: list[ShortText] = Field(default=[], max_length=6)
     widget: WidgetMode | None = None
+    capabilities: HostCapabilities | None = None
     # When the widget read the page (its clock, ms). Only orders this browser's own snapshots:
     # a late or replayed one (a voice reconnect resending the page it started on) is stale.
     rev: int | None = Field(default=None, ge=0)

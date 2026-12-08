@@ -1245,6 +1245,10 @@ class VoiceSession:
             except Exception as error:  # the next turns are still served and stored
                 logger.warning("voice turn not stored", error=type(error).__name__)
         self.stats["stored"] += int(stored)
+        if turn.dispatcher is not None:
+            await self._service.remember_recommendation(
+                start.session.key, turn.turn_id, turn.dispatcher.recommended, turn.dispatcher.page
+            )
         self._record_turn(turn, stored)
 
     # --- records ----------------------------------------------------------------------

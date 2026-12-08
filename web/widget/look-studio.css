@@ -70,10 +70,9 @@
 :host([data-look="studio"]) .stage { order: 1; height: 168px; border: 0; background: var(--va-ink); color: #fff; overflow: hidden; }
 :host([data-look="studio"]) .stage::before { content: ""; position: absolute; inset-inline: 0; top: 74px; height: 56px; translate: 0 -50%;
   background: var(--va-wave) 0 50% / 240px 100% repeat-x; pointer-events: none;
-  transform: scaleY(calc(0.35 + var(--va-level, 0) * 1.7)); transition: transform 90ms linear; animation: va-flow 3.2s linear infinite; }
-:host([data-look="studio"][data-phase="speaking"]) .stage::before { animation-duration: 1.6s; }
+  transform: scaleY(calc(0.12 + var(--va-level, 0) * 1.7)); transition: transform 90ms linear; }
 :host([data-look="studio"][data-phase="thinking"]) .stage::before { opacity: .5; }
-:host([data-look="studio"][data-muted]) .stage::before { opacity: .25; transform: scaleY(.2); }
+:host([data-look="studio"][data-muted]:not([data-phase="speaking"])) .stage::before { opacity: .25; }
 :host([data-look="studio"]) .stage .face { display: none; }
 :host([data-look="studio"]) .stage canvas { position: absolute; inset: 0; pointer-events: none; }
 :host([data-look="studio"]) .stage-orb { position: absolute; inset: 0; border-radius: 0; }
@@ -172,7 +171,7 @@
 :host([data-look="studio"][data-view="expanded"]) form { padding-top: 14px; }
 
 /* ---- compact: a dark capsule — expand, controls, live bars, state, orange disc ------------ */
-:host([data-look="studio"]) .pill { height: 64px; padding: 0 8px; gap: 7px; border: 0; border-radius: 44px; background: var(--va-ink); color: #fff;
+:host([data-look="studio"]) .pill { padding: 0 8px; gap: 7px; border: 0; border-radius: 44px; background: var(--va-ink); color: #fff;
   -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 12px 34px #0003; }
 :host([data-look="studio"]) .pill-open { order: 2; gap: 10px; }
 :host([data-look="studio"]) .pill-open:focus-visible { outline-offset: -2px; border-radius: 40px; }
@@ -194,7 +193,6 @@
 :host([data-look="studio"]) .greeting { background: #fff; color: var(--va-ink); border: 1px solid #e8e8e5; border-radius: 22px; box-shadow: 0 12px 40px #19191012; }
 
 @keyframes va-breathe { 50% { scale: 1.06; } }
-@keyframes va-flow { to { background-position-x: 240px; } }
 @media (prefers-reduced-motion: reduce) {
   :host([data-look="studio"]) .stage::before, :host([data-look="studio"]) .stage-orb::after, :host([data-look="studio"]) .pill-dot { animation: none; transition: none; }
   :host([data-look="studio"]) .pill-open::before { transition: none; }
@@ -386,8 +384,7 @@
     5px calc(14% + var(--l) * 86%), 5px calc(14% + var(--l) * 48%), 5px calc(14% + var(--l) * 70%), 5px calc(14% + var(--l) * 35%);
   transition: background-size 90ms linear; }
 :host([data-look="studio"][data-speaker="visitor"]:not([data-phase="speaking"])) .pill-open::before { filter: grayscale(1) brightness(2.2); }
-:host([data-look="studio"][data-muted="true"]) .pill-open::before { opacity: .35; }
-:host([data-look="studio"]) .pill-label { min-width: 72px; }
+:host([data-look="studio"][data-muted]:not([data-phase="speaking"])) .pill-open::before { opacity: .35; }
 @media (prefers-reduced-motion: reduce) { :host([data-look="studio"]) .pill-open::before { transition: none; } }
 
 /* ---- header: controls, then the identity chip (disc + name block) in the row, no overlap -- */
@@ -435,8 +432,12 @@
 :host([data-look="studio"]) .status { color: #e4e4e0; }
 @media (min-width: 641px) {
   :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: max(40px, calc((100% - 860px) / 2)); }
+  :host([data-look="studio"]) { --va-compact-h: 64px; }
 }
-/* A phone: the compact bar spans the bottom edge and is the way back; the launcher waits. */
 @media (max-width: 640px) {
-  :host([data-look="studio"][data-view="compact"]) .launcher { display: none; }
+  :host([data-look="studio"]) .pill-open { gap: 6px; }
+  :host([data-look="studio"]) .pill :is(.vc-mute, .vc-end) { width: 44px; height: 44px; }
+  :host([data-look="studio"]) .pill-dot { width: 36px; height: 36px; }
+  :host([data-look="studio"]) .pill-open::before { width: 47px; height: 24px;
+    background-position: 1px 50%, 8px 50%, 15px 50%, 22px 50%, 29px 50%, 36px 50%, 43px 50%; }
 }

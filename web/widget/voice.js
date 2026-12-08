@@ -353,11 +353,10 @@ export class VoiceLink {
     this.watchMic();
     document.addEventListener("visibilitychange", this.onVisible);
     this.player = new AudioWorkletNode(this.ctx, "vagent-player", { numberOfInputs: 0, outputChannelCount: [1] });
-    this.player.connect(this.ctx.destination);
-    // The agent's voice as played, for the widget's orb (WebRTC sets agentRms instead).
+    // Measure the actual player output on its audible path (WebRTC sets agentRms instead).
     this.outMeter = this.ctx.createAnalyser();
     this.outMeter.fftSize = 512;
-    this.player.connect(this.outMeter);
+    this.player.connect(this.outMeter).connect(this.ctx.destination);
     this.micRms = 0;
     this.mic.port.onmessage = ({ data }) => this.micFrame(data);
     this.player.port.onmessage = ({ data }) => this.playerEvent(data);
@@ -438,7 +437,7 @@ export class VoiceLink {
       for (const v of buf) sum += v * v;
       agent = Math.sqrt(sum / buf.length);
     }
-    return { mic: this.micRms || 0, agent: agent || 0 };
+    return { mic: this.muted ? 0 : this.micRms || 0, agent: agent || 0 };
   }
 
   play(buffer) {
@@ -538,6 +537,7 @@ export class VoiceLink {
     if (timed) this.schedulePosition(data, this.heardAt(data.at));
     if (data.type === "started" || data.type === "resumed") {
       this.playing = true;
+      this.buffering = false;
       if (!timed && data.type === "started") this.markTurn(this.audioTurn, "heard");
       const heard = this.heardAt(data.at);
       if (this.timing.speechEnd && this.timing.firstSound === undefined) {
@@ -546,6 +546,7 @@ export class VoiceLink {
       this.setState("speaking");
     } else if (data.type === "drained") {
       this.playing = false;
+      this.buffering = false;
       // The server holds the microphone back while the agent may still be heard: this tells
       // it when the agent's audio really ended (the room plays behind what was sent).
       this.send({ type: "drained" });
@@ -553,11 +554,13 @@ export class VoiceLink {
     } else if (data.type === "underrun") {
       // The agent's audio came late and the player paused to refill: counted per turn.
       this.timing.underruns = (this.timing.underruns || 0) + 1;
+      this.buffering = true; // until it resumes: the highlight's visual advance waits too
       this.leadMs = Math.round(data.lead * 1000);
     } else if (data.type === "flushed") {
       // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.
       if (this.timing.silentAt === undefined) this.timing.silentAt = this.heardAt(data.at);
       this.playing = false;
+      this.buffering = false;
       // A reconnect also flushes the old audio; its confirmation must not stop ticket retries.
       if (this.state !== "reconnecting") this.setState("listening");
       if (this.pendingReport) this.flushReport();

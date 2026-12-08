@@ -45,8 +45,7 @@ export class Visualizer {
   }
 
   /** The active speaker and its level: the assistant while it speaks, else the visitor. */
-  speaker() {
-    const phase = this.state();
+  speaker(phase) {
     const { mic = 0, agent = 0 } = this.levels() || {};
     return phase === "speaking" ? { who: "agent", rms: agent } : { who: "visitor", rms: mic };
   }
@@ -65,9 +64,9 @@ export class Visualizer {
     const { x, y } = this.centre?.() ?? { x: w / 2, y: h / 2 };
     const phase = this.state();
     const host = c.getRootNode().host;
-    const still = !!host?.hasAttribute("data-muted") || phase === "error";
+    const still = phase === "error" || (phase !== "speaking" && host?.hasAttribute("data-muted"));
 
-    const { who, rms } = this.speaker();
+    const { who, rms } = this.speaker(phase);
     const target = still || phase === "thinking" ? 0 : Math.min(1, rms * 8);
     // Fast attack, slow release: the ring jumps with a word and settles after it.
     this.level += (target - this.level) * (target > this.level ? 0.5 : 0.08);
@@ -92,7 +91,7 @@ export class Visualizer {
       g.beginPath(); g.arc(x, y, r0, a, a + Math.PI * 0.6); g.stroke();
       return;
     }
-    if (this.kind === "radial") return this.radial(g, x, y, r0, lv, t, rgb, col);
+    if (this.kind === "radial") return this.radial(g, x, y, r0, lv, rgb, col);
     this.ring(g, x, y, r0, lv, col);
   }
 
@@ -110,13 +109,12 @@ export class Visualizer {
     }
   }
 
-  radial(g, x, y, r0, lv, t, rgb, col) {
-    const drift = this.reduce ? 0 : t * 0.6;
+  radial(g, x, y, r0, lv, rgb, col) {
     g.lineCap = "round";
     g.lineWidth = 2;
     for (let i = 0; i < TICKS; i++) {
       const [s, p] = this.seeds[i];
-      const n = 0.5 + 0.5 * Math.sin(drift + s * 9 + p * 6.283) * Math.cos(drift * 0.7 + i * 0.35);
+      const n = 0.5 + 0.5 * Math.sin(s * 9 + p * 6.283) * Math.cos(i * 0.35);
       const len = 3 + lv * (6 + 26 * n);
       const ang = (i / TICKS) * Math.PI * 2;
       const cos = Math.cos(ang), sin = Math.sin(ang);

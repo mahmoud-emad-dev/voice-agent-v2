@@ -20,7 +20,7 @@ from vagent.domain.events import (
     ProductViewed,
     SearchFilters,
 )
-from vagent.domain.page import OpenProduct, PageState, VisibleItem
+from vagent.domain.page import HostCapabilities, OpenProduct, PageState, VisibleItem
 from vagent.domain.sessions import Session
 from vagent.domain.ui_commands import (
     MAX_HIGHLIGHT,
@@ -339,3 +339,30 @@ def test_cue_facts_carry_the_vocabularys_spellings(kitra: CatalogService) -> Non
     assert "جالكسي S26 Ultra" in galaxy.aliases and "سامسونج" in galaxy.brand_aliases
     fuji = kitra.product_cue(kitra.get("KT-158"))
     assert fuji.aliases == () and fuji.brand_aliases == ("فوجي فيلم", "فوجي")
+
+
+def test_a_looked_up_product_the_page_lacks_is_listed_and_pointed_at() -> None:
+    """The agent never talks about products the visitor cannot see. On a host
+    that lists exact sets, a product looked up off the page is listed (with the turn's
+    other looked-up ones, in order) and highlighted in every widget mode."""
+    page = PageState(
+        view="listing",
+        route="#shop?brand=Apple",
+        visible=[VisibleItem(position=1, id="NB-PH-001")],
+        widget="compact",
+        capabilities=HostCapabilities(exact_ids=True),
+    )
+    d = dispatcher(page)
+
+    first = d.on_events([ProductViewed(product_id="NB-LP-002")])
+    second = d.on_events([ProductViewed(product_id="NB-SW-002")])
+
+    show, point = second
+    assert isinstance(first[0], ShowProducts) and first[0].product_ids == ["NB-LP-002"]
+    assert isinstance(show, ShowProducts) and show.match_policy == "exact_ids"
+    assert show.product_ids == ["NB-LP-002", "NB-SW-002"] and show.total == 2
+    assert isinstance(point, HighlightProducts) and point.product_ids == show.product_ids
+    assert d.recommended == ["NB-LP-002", "NB-SW-002"]
+    # A product already on the page is only pointed at.
+    (only,) = dispatcher(page).on_events([ProductViewed(product_id="NB-PH-001")])
+    assert isinstance(only, HighlightProducts)

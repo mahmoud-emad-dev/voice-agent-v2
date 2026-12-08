@@ -209,7 +209,10 @@ def test_a_name_keyed_host_gets_the_category_name_and_unlisted_highlights_are_no
         page.evaluate("window.AgentHost.showSearch = async () => ({ ok: false, error: 'busy' })")
         ask(page, "and Samsung phones?")
         assert rings(page) == []
-    assert [(a["type"], a["status"], a["detail"]) for a in acks(tmp_path)] == [
+    # Check each command's immediate outcome; a late presentation ack reports separately.
+    assert [
+        (a["type"], a["status"], a["detail"]) for a in acks(tmp_path) if not a.get("final")
+    ] == [
         ("show_products", "done", "2/2 shown"),
         ("highlight_products", "done", "1/1 located"),
         ("show_products", "failed", "busy"),
@@ -852,7 +855,9 @@ def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> N
         playwright.expect(widget).to_have_attribute("data-sheet", "half")
         drag(page, ".handle", (195, 830))  # below the half sheet: the peek bar
         playwright.expect(page.locator("agent-widget .pill")).to_be_visible()
-        assert box(page, ".pill")["height"] == 64  # the default (studio) look's peek bar
+        pill = box(page, ".pill")
+        assert pill["height"] == 52 and pill["width"] <= 290
+        playwright.expect(page.locator("agent-widget .launcher")).to_be_hidden()
         shot(page, "phone-peek")
         drag(page, ".pill", (195, 500))
         playwright.expect(page.locator("agent-widget .panel")).to_be_visible()

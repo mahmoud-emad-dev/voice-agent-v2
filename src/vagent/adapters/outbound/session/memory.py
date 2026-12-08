@@ -87,7 +87,7 @@ class InMemorySessionStore:
         current = self._live(key)
         session = change(current)
         if (session.messages, session.summary) != (current.messages, current.summary):
-            raise ValueError("update changes page, cart, offers and role only")
+            raise ValueError("update changes page, cart, offers, role and recommendation only")
         self._put(session)
         return session
 

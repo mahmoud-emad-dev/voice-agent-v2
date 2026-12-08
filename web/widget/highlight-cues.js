@@ -1,12 +1,13 @@
-// Native Live only. Names come from verified commands, never from host text or model selectors.
-// A product lights when the voice says its name (or a token only it has). When the whole reply
-// is known, half of it has played and it names none of its products, they light anyway, one at
-// a time in result order (a highlight is always visible, docs/HOST-CONTRACT.md).
-import { FADE_MS, MAX_SEQUENCE } from "./effects.js";
+// Native Live: names come from verified commands, never from host text or model selectors.
+// A product lights when the voice says its name (or a token only it has), on the playback
+// clock (timing source "playback"). When the whole reply is known, half of it has played and it
+// names none of its products, they light anyway, one at a time in set order, paced over the
+// audio still to play ("paced"); never after the speech ended. Typed replies: textPacing.
+import { LOOK, boundedDwell } from "./effects.js";
 
 const TAIL_MS = 1500;
-const HOLD_MS = 2500;
 const ONSET_MS = 150;
+const MAX_SEQUENCE = LOOK.group.max;
 const fold = (text) => String(text ?? "").normalize("NFKD").toLowerCase()
   .replace(/[\p{M}\u0640]/gu, "").replace(/ى/g, "ي").replace(/ة/g, "ه")
   .replace(/[٠-٩]/g, (d) => d.charCodeAt(0) - 0x660).replace(/[۰-۹]/g, (d) => d.charCodeAt(0) - 0x6f0);
@@ -24,6 +25,7 @@ const SPOKEN = new Map(Object.entries({
   7: "seven vii سفن سبعه سابع سابعه", 8: "eight viii ايت ثمانيه تمانيه ثامن ثامنه", 9: "nine ناين تسعه",
   10: "ten تن عشره", pro: "برو", max: "ماكس", ultra: "الترا", mini: "ميني", plus: "بلس", air: "اير",
   lite: "لايت", fold: "فولد", flip: "فليب", note: "نوت", alpha: "α الفا", "": "mark مارك",
+  redmi: "ريدمي", buds: "بادز بدز", active: "اكتيف اكتف",
 }).flatMap(([key, words]) => words.split(" ").map((word) => [word, key])));
 // Model words that may name a product alone ("plus", "air", "note" are too common in speech).
 const MODEL_WORDS = new Set(["pro", "max", "ultra", "mini", "lite", "fold", "flip"]);
@@ -142,16 +144,25 @@ export class HighlightCues {
 
   begin(turn) {
     this.cancel();
-    this.reply = { turn, spans: [], ids: [], facts: new Map(), plan: [], numbers: new Map(),
-                   played: -1, cursor: -1, holdUntil: 0 };
+    this.reply = { turn, spans: [], ids: [], facts: new Map(), plan: [], named: [],
+                   played: -1, cursor: -1, holdUntil: 0, steps: [], source: "playback" };
   }
 
+  /** What the highlight did in this reply, for its ack: the products framed, in order, with
+   *  the timing source and each focus's lag behind its cue (ms). */
+  facts(r) {
+    return { shown: r.steps.map((s) => s.id), timing: { source: r.source, steps: r.steps.slice(0, MAX_SEQUENCE) } };
+  }
+
+  /** Stop this reply's highlights: an interruption, a newer turn, a page or mode change. */
   cancel(detail = "reply no longer active") {
     const r = this.reply;
     if (!r) return;
     r.cancelled = true;
     clearTimeout(r.timer);
-    this.confirm(r, { status: "stale", detail });
+    const cut = detail === "interrupted" || detail.startsWith("mode");
+    this.confirm(r, { status: cut ? "cancelled" : "stale", detail, ...this.facts(r) });
+    this.effects.cancelPresentation(detail);
     this.effects.clear();
   }
 
@@ -184,6 +195,8 @@ export class HighlightCues {
       r.browse = command.browse === true || command.page === "category";
       r.category = command.browse === undefined && category; // old senders have no intent flag
       r.highlight = false;
+      r.listing = command.type === "show_products" && command.match_policy === "exact_ids" ? command : null;
+      r.listingTicket = r.listing ? this.effects.ticket() : null;
       r.ids = [];
       r.facts.clear();
     }
@@ -193,8 +206,10 @@ export class HighlightCues {
     }
     // The short recommendation batch must not drop verified listing candidates beyond its cap.
     const ids = highlight && command.reason === "recommended" ? r.ids : [];
-    r.ids = [...new Set([...ids, ...(command.product_ids || [])])]
-      .filter((id) => !this.effects.unlisted.has(id));
+    r.ids = [...new Set([...ids, ...(command.product_ids || [])])];
+    // Prepared before they are spoken: a later page of the listing is revealed now, not at
+    // the mention (the host's locate is idempotent).
+    if (highlight && r.ids.length) r.prepared = this.effects.prepare(r.ids.slice(0, MAX_SEQUENCE)).catch(() => null);
     if (r.browse || (r.category && !r.highlight)) {
       this.effects.clear();
       clearTimeout(r.timer);
@@ -213,39 +228,44 @@ export class HighlightCues {
     const confirmation = new Promise((resolve) => { r.confirm = resolve; });
     this.stage(turn, command);
     if (r.browse) this.confirm(r, { status: "stale", detail: "category browse" });
-    else if (this.effects.highlighted.some((id) => r.ids.includes(id))) {
-      this.confirm(r, { status: "done", detail: "matching cue already shown" });
-    }
     return { status: "done", deferred: true, confirmation };
   }
 
   plan(r) {
     r.plan = r.browse || (r.category && !r.highlight) ? [] : mentions(r.spans, r.ids, r.facts);
+    r.named = [...new Set(r.plan.map((cue) => cue.id))].slice(0, MAX_SEQUENCE);
     this.advance(r);
   }
 
   /** Half the reply has played and it names none of its products (nothing lit, no mention
    *  ahead): waiting for its end would light them too late. */
   unnamedAtHalf(r) {
-    return r.highlight && r.ids.length > 0 && !r.numbers.size && !r.plan.length && !r.busy &&
+    return r.highlight && r.ids.length > 0 && !r.steps.length && !r.plan.length && !r.busy &&
       r.end !== undefined && r.played >= r.end / 2;
   }
 
-  /** The reply named none of its products: light them in result order, paced by Effects. */
+  /** The reply named none of its products: light them in set order, paced over the audio
+   *  still to play (bounded dwell each), paused while the audio is buffering, and stopped when
+   *  the speech ends. */
   async sequence(r) {
     if (r.sequenced) return;
     r.sequenced = true;
+    r.source = "paced";
     clearTimeout(r.timer);
-    const targets = [];
-    for (const id of r.ids.slice(0, MAX_SEQUENCE)) {
-      try {
-        const element = await this.effects.host?.locate(id, { reveal: true });
-        if (element) targets.push({ id, element });
-      } catch { /* a missing card is skipped */ }
-    }
+    const ids = r.ids.slice(0, MAX_SEQUENCE);
+    const pacing = {
+      source: "paced",
+      dwell: (i) => {
+        const left = r.end === undefined ? 0 : Math.max(0, (r.end - r.played) / (r.rate || 24000) * 1000);
+        return boundedDwell(left / Math.max(1, ids.length - i));
+      },
+      paused: () => !!this.buffering?.(),
+      stale: () => (r.cancelled ? "cancelled" : r.drained ? "speech ended" : null),
+    };
+    const outcome = await this.effects.sequence(ids, "recommended", pacing);
     if (r.cancelled) return;
-    const outcome = this.effects.drawRings(targets, "recommended", Math.min(r.ids.length, MAX_SEQUENCE), true, 1);
-    this.confirm(r, targets.length ? { status: "done", detail: "shown in result order" } : outcome);
+    r.steps = outcome.timing?.steps || [];
+    this.confirm(r, { ...outcome, detail: outcome.status === "done" ? "shown in set order" : outcome.detail });
   }
 
   playback(turn, played, drained, final, rate) {
@@ -255,29 +275,61 @@ export class HighlightCues {
     if (drained) {
       // A result-order sequence runs its course; the next reply or a page change clears it.
       if (r.sequenced) return;
-      this.confirm(r, { status: "stale", detail: "no playable mention" });
+      if (r.finishing) return;
+      r.finishing = true;
       clearTimeout(r.timer);
-      if (r.lit && this.effects.highlighted.includes(r.lit)) {
-        r.timer = setTimeout(() => {
-          const duration = this.effects.fade(FADE_MS);
-          if (duration) r.timer = setTimeout(() => this.cancel(), duration);
-          else this.cancel();
-        }, TAIL_MS);
-      } else this.cancel();
+      void this.finishNamed(r);
     } else this.advance(r);
+  }
+
+  async finishNamed(r) {
+    const ids = r.named;
+    const facts = this.facts(r);
+    const missing = ids.filter((id) => !facts.shown.includes(id));
+    const listing = r.listing;
+    let listingIncomplete = false;
+    // Keep the candidate cards stable while the reply plays. Once the spoken set is known,
+    // leave the shop showing exactly those verified IDs in speech order.
+    if (listing && r.highlight && ids.length && ids.join() !== listing.product_ids.join()) {
+      this.effects.revealing += 1;
+      try {
+        const command = { ...listing, product_ids: ids, total: ids.length, cards: [],
+                          products: ids.map((id) => r.facts.get(id)) };
+        const outcome = await this.effects.run(command, {
+          ticket: r.listingTicket, expired: () => r.cancelled ? "reply no longer active" : null,
+        });
+        listingIncomplete = outcome.status !== "done";
+      } finally {
+        this.effects.revealing -= 1;
+      }
+    }
+    if (r.cancelled) return;
+    const status = facts.shown.length ? (missing.length || listingIncomplete ? "partial" : "done") :
+      ids.length ? "failed" : "stale";
+    const detail = listingIncomplete ? "recommendation listing incomplete" : missing.length ?
+      `${facts.shown.length}/${ids.length} cues shown` : ids.length ? "matching cues shown" : "no playable mention";
+    this.confirm(r, { status, detail, missing, ...facts });
+    if (r.lit && this.effects.highlighted.includes(r.lit)) {
+      r.timer = setTimeout(() => {
+        const duration = this.effects.fade(LOOK.transitionMs);
+        if (duration) r.timer = setTimeout(() => this.cancel(), duration);
+        else this.cancel();
+      }, TAIL_MS);
+    } else this.cancel();
   }
 
   async advance(r) {
     if (r.cancelled || r.drained || r.sequenced) return;
     if (this.unnamedAtHalf(r)) return this.sequence(r);
-    if (r.final || r.busy || r.played < 0) return;
+    if (r.final || r.busy || r.played < 0 || this.buffering?.()) return;
     for (const next of r.plan) {
       if (next.offset <= r.cursor) continue;
       const { text, anchor } = r.spans[next.span];
       const end = r.spans[next.span + 1]?.anchor ?? r.end;
-      if (end === undefined || r.played < anchor + (end - anchor) * next.c / text.length + r.rate * ONSET_MS / 1000) return;
-      const known = r.numbers.has(next.id);
-      if (!known && r.numbers.size >= MAX_SEQUENCE) {
+      const said = end === undefined ? Infinity : anchor + (end - anchor) * next.c / text.length;
+      if (r.played < said + r.rate * ONSET_MS / 1000) return;
+      const number = r.named.indexOf(next.id) + 1;
+      if (!number) {
         r.cursor = next.offset;
         continue;
       }
@@ -285,7 +337,6 @@ export class HighlightCues {
       const lit = r.lit && this.effects.highlighted.includes(r.lit);
       if (lit && r.lit === next.id) {
         r.cursor = next.offset;
-        r.holdUntil = now + HOLD_MS;
         continue;
       }
       if (lit && now < r.holdUntil) {
@@ -295,20 +346,24 @@ export class HighlightCues {
         }, r.holdUntil - now);
         return;
       }
-      r.cursor = next.offset;
       r.busy = true;
+      // When the name was heard: position updates arrive as their samples are heard.
+      const heardAt = performance.now() - Math.max(0, r.played - said) / r.rate * 1000;
       try {
-        const element = await this.effects.host?.locate(next.id, { reveal: true });
-        if (element?.isConnected && !r.cancelled && !r.drained && !r.final && r.ids.includes(next.id) &&
+        await r.prepared;
+        const element = await this.effects.locate(next.id);
+        if (this.buffering?.()) return;
+        r.cursor = next.offset;
+        if (this.effects.visible(element) && !r.cancelled && !r.drained && !r.final && r.ids.includes(next.id) &&
             !r.browse && (!r.category || r.highlight)) {
-          const number = r.numbers.get(next.id) ?? r.numbers.size + 1;
-          this.effects.drawRings([{ id: next.id, element }], "referenced", 1, true, number, true);
-          r.numbers.set(next.id, number);
+          if (this.effects.focus({ id: next.id, element, n: number }, "referenced", r.ids.length > 1).status !== "done") return;
           r.lit = next.id;
-          r.holdUntil = performance.now() + HOLD_MS;
-          this.confirm(r, { status: "done", detail: "matching cue shown" });
+          r.holdUntil = performance.now() + LOOK.dwell.cueMin;
+          if (!r.steps.some((s) => s.id === next.id)) {
+            r.steps.push({ id: next.id, n: number, skew_ms: Math.round(performance.now() - heardAt) });
+          }
         }
-      } catch { /* A missing/unavailable card is not a cue. */ }
+      } catch { r.cursor = next.offset; /* An unavailable card is not a cue. */ }
       finally {
         r.busy = false;
         this.advance(r);
@@ -316,4 +371,56 @@ export class HighlightCues {
       return;
     }
   }
+}
+
+/** Typed replies: the highlight follows the reply's visible text. Product i is framed once the
+ * words naming it are on screen (or at once when the reply does not name it), and held for the
+ * time it takes to read its part of the reply, bounded (LOOK.dwell); the last one is held until
+ * the reply is fully shown. Timing source "text" (named) or "paced" (not named). */
+export function textPacing(reveal, products) {
+  const facts = new Map((products || []).map((p) => [p.product_id, p]));
+  const ids = [...facts.keys()];
+  let scanned, found;
+  const offsets = () => {
+    if (scanned === reveal.text) return found;
+    scanned = reveal.text;
+    found = new Map();
+    for (const m of mentions([{ text: reveal.text }], ids, facts)) if (!found.has(m.id)) found.set(m.id, m.offset);
+    return found;
+  };
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const pacing = {
+    source: "paced",
+    ready: (target) => reveal.shown > (offsets().get(target.id) ?? Infinity),
+    async cueAt(target, i, p) {
+      for (;;) {
+        const at = offsets().get(target.id);
+        if (at === undefined) {
+          if (reveal.complete || reveal.stopped) return performance.now(); // not named: paced
+        } else {
+          pacing.source = "text";
+          if (reveal.shown > at || reveal.stopped) return performance.now();
+        }
+        if (p?.reason) return performance.now();
+        await sleep(40);
+      }
+    },
+    dwell(i, target) {
+      const found = offsets();
+      const at = found.get(target.id);
+      const text = reveal.text || "";
+      if (at === undefined) return boundedDwell(text.length / Math.max(1, ids.length) / LOOK.dwell.readCps * 1000);
+      const next = Math.min(text.length, ...[...found.values()].filter((o) => o > at));
+      return boundedDwell((next - at) / LOOK.dwell.readCps * 1000);
+    },
+    async settle(i, cancelled, count = ids.length) {
+      if (i < count - 1) return true;
+      while (!(reveal.stopped || (reveal.complete && reveal.shown >= reveal.text.length))) {
+        if (cancelled()) return false;
+        await sleep(50);
+      }
+      return true;
+    },
+  };
+  return pacing;
 }
