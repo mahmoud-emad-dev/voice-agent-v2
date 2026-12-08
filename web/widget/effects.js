@@ -19,6 +19,10 @@ const BADGE_LOOK = {
   color: "#fff", font: "700 11px/1 system-ui, sans-serif", boxShadow: "0 0 0 1.5px #fff",
 };
 const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
+// Commands that act on the page itself: dropped as stale when the visitor moved the page
+// after they arrived. Cards in the panel (preview, offers, returns) do not depend on the page.
+const ON_PAGE = new Set(["show_products", "highlight_products", "open_cart", "go_to_page", "highlight_section", "navigate"]);
+const SEEN_MAX = 200; // (turn, seq) pairs remembered against a second delivery
 
 export class Effects {
   /** `layer`: a fixed, pointer-transparent element for rings; `showCard(card)`: puts a card in the
@@ -34,11 +38,64 @@ export class Effects {
     this.timer = null;
     this.frame = null;
     this.leaving = null; // a page go_to_page will open when the turn ends
+    this.seen = new Set(); // "turn:seq" of commands already run: a command runs once
+    this.epoch = 0; // bumped by cancel(): commands that arrived before it do not run
+    this.moves = 0; // page commands done so far, and the last routes they left (trail)
+    this.trail = [];
   }
 
-  /** Run one command (`where`: its turn and seq); resolves to an ack {status, detail}. Never throws. */
+  /** Taken when a command arrives, before it waits its turn: run() then knows whether the
+   * conversation was cancelled or the visitor moved the page in between. */
+  async ticket() {
+    return { epoch: this.epoch, route: await this.route(), moves: this.moves };
+  }
+
+  /** Commands that arrived before this do not run (the visitor ended the conversation). */
+  cancel() {
+    this.epoch += 1;
+    this.leaving = null;
+  }
+
+  async route() {
+    try { return (await this.host?.getPage?.())?.route ?? null; } catch { return null; }
+  }
+
+  /** Run one command (`where`: its turn, seq and ticket); resolves to an ack {status, detail}.
+   * Never throws. */
   async run(command, where = {}) {
     if (!command || !KNOWN.has(command.type)) return { status: "rejected", detail: `unknown ${command?.type}` };
+    const key = where.turn != null && where.seq != null ? `${where.turn}:${where.seq}` : null;
+    if (key) {
+      if (this.seen.has(key)) return { status: "rejected", detail: "duplicate" };
+      this.seen.add(key);
+      if (this.seen.size > SEEN_MAX) this.seen.delete(this.seen.values().next().value);
+    }
+    const stale = await this.stale(command, await where.ticket);
+    if (stale) {
+      // The products still reach the chat; only the page is left as the visitor set it.
+      if (command.type === "show_products" && command.cards?.length) this.showCard({ kind: "strip", cards: command.cards });
+      return { status: "stale", detail: stale };
+    }
+    const outcome = await this.execute(command, where);
+    if (ON_PAGE.has(command.type) && outcome.status === "done") {
+      this.moves += 1;
+      this.trail = [...this.trail, { n: this.moves, route: await this.route() }].slice(-20);
+    }
+    return outcome;
+  }
+
+  /** Why a command may no longer run, or null. The page counts as moved when its route is
+   * neither the one at arrival nor one an agent command opened since. */
+  async stale(command, ticket) {
+    if (!ticket) return null;
+    if (ticket.epoch !== this.epoch) return "cancelled";
+    if (!ON_PAGE.has(command.type) || ticket.route == null) return null;
+    const now = await this.route();
+    const ours = [ticket.route, ...this.trail.filter((t) => t.n > ticket.moves).map((t) => t.route)];
+    return now == null || ours.includes(now) ? null : "the visitor moved the page";
+  }
+
+  async execute(command, where) {
     try {
       switch (command.type) {
         case "show_products":
@@ -103,6 +160,10 @@ export class Effects {
       if (element) this.drawRings([{ id: result.section, element }], "referenced", 1);
     }
     if (command.page === "product" && !result?.reload) {
+      // Verify, not trust: a router may "open" any address (an unknown product included).
+      const page = await this.host.getPage?.().catch(() => null);
+      const shown = page?.view === "product" && (!page.product || page.product.id === command.product_id);
+      if (page && !shown) return { status: "failed", detail: "product page not shown" };
       const element = await this.host.locate(command.product_id, { reveal: true });
       if (element) this.drawRings([{ id: command.product_id, element }], "referenced", 1, false);
     }
@@ -127,7 +188,8 @@ export class Effects {
     if (section) sessionStorage.setItem(PENDING, JSON.stringify({ path, section }));
     else sessionStorage.removeItem(PENDING);
     this.leaving = path;
-    return { status: "done" };
+    // Opened after the reply, so not confirmed yet: no "opened" note for it.
+    return { status: "done", detail: "opens after the reply", deferred: true };
   }
 
   /** After the turn: open the page go_to_page asked for, if any. */

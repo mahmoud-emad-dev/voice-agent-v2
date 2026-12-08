@@ -214,6 +214,13 @@ export class VoiceLink {
     }
   }
 
+  /** The visitor's page moved: the server hears it now, and a reconnect starts from it
+   * (not from the page voice began on). */
+  pageMoved(page) {
+    if (this.start_) this.start_.page = page;
+    this.send({ type: "page", page });
+  }
+
   send(msg) {
     if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify(msg));
   }

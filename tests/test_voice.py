@@ -522,6 +522,24 @@ async def test_the_page_the_visitor_is_on_reaches_the_voice_context() -> None:
     await w.stop()
 
 
+async def test_a_page_moved_during_voice_is_kept_and_a_late_or_replayed_one_is_not() -> None:
+    from tests.test_page_references import BY_PRICE, listing
+
+    w = World()
+    started = listing(BY_PRICE, rev=100)
+    session, _ = await w.start(page=started)
+    await session.page_changed(listing(BY_PRICE[::-1], rev=300))
+    await session.page_changed(listing(BY_PRICE[:2], rev=200))  # arrived after a newer one
+    scope = Scope(tenant_id=SITES[w.site].tenant_id, site_id=w.site)
+    stored = await w.store.get(scope, session.session_id or "")
+    assert stored is not None and stored.page is not None and stored.page.rev == 300
+    await w.stop()
+    # A reconnect that still carries the page voice began on starts from the newer one.
+    _, again = await w.start(session_id=session.session_id, page=started)
+    assert "1. NB-PH-008" in again.setup.history[-1].content
+    await w.stop()
+
+
 # --- app-owned barge-in (P9 lane B) ------------------------------------------------------
 
 APP = VoiceProfile(interruption="app", barge_in_ms=400, barge_in_dbfs=-40)

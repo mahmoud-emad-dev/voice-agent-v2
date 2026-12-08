@@ -346,6 +346,34 @@ def test_on_a_shop_added_is_said_only_when_this_browsers_cart_shows_the_line(
     assert [m["status"] for m in mirror] == (["done"] if in_browser_cart else ["failed"])
 
 
+def test_a_shopper_who_signs_in_mid_chat_has_the_add_go_to_their_own_cart(
+    tmp_path: Path,
+) -> None:
+    # A storefront signs in without a reload, and its cart token then names the account's cart.
+    # The widget must ask the host at the click, not reuse the guest token it saw earlier.
+    offer = [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "512"})]
+    with shop([[offer, "Confirm on the card to add it."]], tmp_path) as (page, _):
+
+        def bootstrap(route: Any) -> None:
+            answer = route.fetch()
+            route.fulfill(response=answer, json=answer.json() | {"shop": "woocommerce"})
+
+        page.route("**/api/v1/widget/bootstrap", bootstrap)
+        page.evaluate("sessionStorage.clear(); localStorage.clear()")
+        page.reload()
+        page.wait_for_function("() => window.AgentHost")
+        page.evaluate(
+            "window.__cart = 'guest'; window.AgentHost.cartToken = async () => window.__cart"
+        )
+        page.locator("agent-widget .launcher").click()
+        ask(page, "add the S23 Ultra 512 to my cart")
+        page.evaluate("window.__cart = 'account'")  # signed in on the page
+        with page.expect_request("**/confirm") as confirmed:
+            page.locator("agent-widget .card.offer button.primary").click()
+        sent = confirmed.value.post_data_json
+    assert sent["shop_cart"] == "account"
+
+
 def _records(tmp_path: Path) -> list[dict[str, Any]]:
     time.sleep(0.3)
     lines = (tmp_path / "turns.jsonl").read_text(encoding="utf-8").splitlines()

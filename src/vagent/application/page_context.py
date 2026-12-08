@@ -56,7 +56,10 @@ def render_page(
 ) -> RenderedPage:
     """`prices=False` (a commerce site, whose catalog is a synchronized copy): visible items
     are listed without price or stock, which only the shop's live terms may state."""
-    visible = sorted(page.visible, key=lambda item: item.position)[:max_items]
+    # On a product page the cards around it (related, recently viewed) are not "the list"
+    # that "the second one" points into: only the open product is.
+    shown = [] if page.view == "product" else page.visible
+    visible = sorted(shown, key=lambda item: item.position)[:max_items]
     if fmt == "json_v1":
         text = page.model_copy(update={"visible": visible}).model_dump_json(exclude_defaults=True)
     else:

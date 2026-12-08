@@ -72,7 +72,7 @@ from vagent.domain.catalog import PolicyBook
 from vagent.domain.delegation import DelegationRequest, Fact, VoiceExecutionMode
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
-from vagent.domain.page import PageState
+from vagent.domain.page import PageState, is_stale
 from vagent.domain.roles import ROLES, ModelTier, RoleProfile
 from vagent.domain.sessions import Scope, Session, SessionKey, SessionMessage
 from vagent.domain.sites import Site
@@ -499,6 +499,7 @@ class TurnService:
             if loaded is None:
                 raise UnknownSession(request.session_id)
             session = loaded
+        request = _without_stale_page(request, session)
         lease = await self._claim(session.key, wait_s)
         if lease is None:
             raise SessionBusy(session.session_id)
@@ -560,7 +561,12 @@ class TurnService:
         )
 
     async def voice_page(self, start: VoiceStart, page: PageState) -> None:
-        """A page the visitor moved to during voice: kept as the session's page."""
+        """A page the visitor moved to during voice: kept as the session's page, unless it
+        is older than the one held (it arrived late)."""
+        session = await self._sessions.get(start.session.key.scope, start.session.session_id)
+        if session is not None and is_stale(page, session.page):
+            logger.info("stale page ignored", rev=page.rev)
+            return
         await self._sessions.set_page(start.session.key, page)
 
     def _voice_rules(self, site: Site, rules: str) -> str:
@@ -747,6 +753,7 @@ class TurnService:
         answered."""
         started = time.perf_counter()
         stored_messages = len(session.messages)
+        request = _without_stale_page(request, session)
         rendered, page_source = None, "none"
         if page is None:
             page, rendered, page_source = await self._page(site, session, request)
@@ -1270,6 +1277,15 @@ def command_ids(command: UICommand) -> list[str]:
 
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+
+def _without_stale_page(request: TurnRequest, session: Session) -> TurnRequest:
+    """A page read before the one the session holds (a late or replayed snapshot) is
+    dropped: the turn sees the session's newer page instead."""
+    if request.page is None or not is_stale(request.page, session.page):
+        return request
+    logger.info("stale page ignored", rev=request.page.rev)
+    return request.model_copy(update={"page": None})
 
 
 def chosen_language(site: Site, session: Session, request: TurnRequest) -> Literal["ar", "en"]:

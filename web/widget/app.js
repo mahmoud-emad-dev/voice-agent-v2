@@ -256,7 +256,7 @@ class AgentWidget extends HTMLElement {
     root.addEventListener("click", (e) => {
       const act = e.target.closest?.("[data-act]")?.dataset.act;
       if (!act || !this.voice?.active) return;
-      if (act === "end") this.voice.stop();
+      if (act === "end") this.endVoice();
       else this.voice.mute(!this.voice.muted);
     });
     this.ui.expand.addEventListener("click", () => this.expand(!this.expanded));
@@ -495,22 +495,29 @@ class AgentWidget extends HTMLElement {
   pageChanged(page) {
     const before = this.page;
     this.page = page;
-    // During voice, the conversation follows the page: later spoken turns plan against it.
-    if (this.voice?.active) this.voice.send({ type: "page", page: { ...page, lang: this.lang } });
-    if (!before) return;
-    const step = describeChange(before, page);
+    const step = before && describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
+    // During voice, the conversation follows the page: later spoken turns plan against it.
+    if (this.voice?.active) {
+      this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
+      this.lastPage = null; // the server now holds this one: the next typed turn sends its own
+    }
+  }
+
+  /** The page as the server reads it. The language field carries the visitor's choice. */
+  pageState() {
+    return { ...this.page, lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent };
   }
 
   async pageToSend() {
     if (!this.host) return null;
     try { this.page = await this.host.getPage(); } catch { return null; }
-    // The page's language field carries the visitor's choice: the server answers in it.
-    const page = { ...this.page, lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent };
+    const page = this.pageState();
     const json = JSON.stringify(page);
     if (json === this.lastPage) return null; // unchanged: the server still has it
     this.lastPage = json;
-    return page;
+    // When it was read: the server keeps the newest page it was sent, whatever arrives late.
+    return { ...page, rev: Date.now() };
   }
 
   // ---- a turn ----------------------------------------------------------------------------
@@ -571,11 +578,12 @@ class AgentWidget extends HTMLElement {
         case "ui_commands":
           event.commands.forEach((command, i) => {
             const received = performance.now();
+            const ticket = this.effects.ticket(); // the page as it is now, before the wait
             chain = chain.then(async () => {
               // Text first: wait for the reply's first words, but never long.
               await Promise.race([reveal.started, new Promise((r) => setTimeout(r, 1500))]);
               const outcome = turn === this.turnId
-                ? await this.effects.run(command, { turn, seq: event.seq + i })
+                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket })
                 : { status: "stale" };
               this.feedback(command, outcome);
               acks.push({ seq: event.seq + i, type: String(command.type).slice(0, 40), ...outcome,
@@ -904,13 +912,19 @@ class AgentWidget extends HTMLElement {
         this.voiceLoading = false;
       }
     }
-    if (this.voice.active) return this.voice.stop();
+    if (this.voice.active) return this.endVoice();
     if (this.busy) return;
     this.voiceProblem = null;
     this.effects.clear();
     const page = await this.pageToSend();
     const shopCart = await this.api.shopCart();
     await this.voice.start({ sessionId: sessionStorage.getItem(this.sessionKey), page, shopCart });
+  }
+
+  /** The visitor ends voice: page commands still queued from it do not run any more. */
+  endVoice() {
+    this.effects.cancel();
+    this.voice.stop();
   }
 
   /** What the voice connection tells the widget. Transcript bubbles fill as words arrive;
@@ -1029,10 +1043,21 @@ class AgentWidget extends HTMLElement {
       tool: (msg) => { if (msg.status === "started") this.setStatus(this.t.tools[msg.name] || this.t.thinking, "busy"); },
       ui: (msg) => {
         this.turnId = msg.turn_id;
+        const acks = [];
         msg.commands.forEach((command, i) => {
-          chain = chain.then(() => this.effects.run(command, { turn: msg.turn_id, seq: msg.seq + i })
-            .then((outcome) => { this.feedback(command, outcome); return outcome; }));
+          const received = performance.now();
+          const ticket = this.effects.ticket();
+          chain = chain.then(async () => {
+            const where = { turn: msg.turn_id, seq: msg.seq + i, ticket };
+            // A newer turn (spoken or typed) owns the page now.
+            const outcome = msg.turn_id === this.turnId ? await this.effects.run(command, where) : { status: "stale" };
+            this.feedback(command, outcome);
+            acks.push({ seq: where.seq, type: String(command.type).slice(0, 40), ...outcome,
+                        ms: Math.round(performance.now() - received) });
+          });
         });
+        // Delivery is not execution: the server learns what the page actually did.
+        chain = chain.then(() => this.api.ack(msg.turn_id, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck))).catch(() => {});
       },
       interrupted: () => {
         if (said) said.textContent += " …";
@@ -1214,7 +1239,7 @@ class AgentWidget extends HTMLElement {
   feedback(command, outcome) {
     const d = this.t.done;
     if (outcome?.status === "failed") return this.toasts.show("error", d.failed);
-    if (outcome?.status !== "done") return;
+    if (outcome?.status !== "done" || outcome.deferred) return; // confirmed outcomes only
     let text = null;
     if (command.type === "show_products") {
       const n = command.total ?? command.product_ids?.length ?? 0;

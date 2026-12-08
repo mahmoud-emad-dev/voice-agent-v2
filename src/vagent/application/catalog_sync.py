@@ -260,8 +260,9 @@ def build_catalog(
     words = words or Vocabulary()
     colors: dict[str, Color] = {}
     products = []
+    parent = {c.slug: c.parent for c in snapshot.categories}
     for rank, record in enumerate(sorted(snapshot.products, key=lambda p: p.name)):
-        product = _product(record, rank)
+        product = _product(record, rank, _deepest(record.categories, parent))
         for value in record.options.get("Color", ()) + record.options.get("color", ()):
             slug = option_slug(value)
             colors.setdefault(slug, Color(slug=slug, name=bilingual(value)))
@@ -300,7 +301,20 @@ def _words(words: BrandWords | None) -> dict[str, list[str]]:
     return words.model_dump() if words else {}
 
 
-def _product(p: SyncedProduct, rank: int) -> Product:
+def _deepest(categories: tuple[str, ...], parent: dict[str, str | None]) -> str:
+    """The product's most specific category: WooCommerce lists a product's categories in its
+    own order ("audio" before "audio-headphones"), and a filter on the subcategory must find
+    it (a filter on the parent still does: CatalogService.in_category walks down)."""
+    ancestors = set()
+    for slug in categories:
+        up = parent.get(slug)
+        while up and up not in ancestors:
+            ancestors.add(up)
+            up = parent.get(up)
+    return next((c for c in categories if c not in ancestors), categories[0] if categories else "")
+
+
+def _product(p: SyncedProduct, rank: int, category: str) -> Product:
     pid = (p.sku or f"WC-{p.external_id}").upper()
     variants = [
         Variant(
@@ -333,7 +347,7 @@ def _product(p: SyncedProduct, rank: int) -> Product:
         slug=p.slug,
         name=name,
         brand=p.brands[0] if p.brands else "",
-        category=p.categories[0] if p.categories else "",
+        category=category,
         price=price,
         price_max=price_max,
         regular_price=max(regular, price),

@@ -67,3 +67,16 @@ class PageState(BaseModel):
     # The last few things the visitor did on the page, already compressed by the widget
     # ("category smartphones", "sort price_asc", "opened NB-PH-001").
     recent: list[ShortText] = Field(default=[], max_length=6)
+    # When the widget read the page (its clock, ms). Only orders this browser's own snapshots:
+    # a late or replayed one (a voice reconnect resending the page it started on) is stale.
+    rev: int | None = Field(default=None, ge=0)
+
+
+def is_stale(page: PageState, stored: PageState | None) -> bool:
+    """Whether `page` was read before the page the session already holds."""
+    return (
+        stored is not None
+        and page.rev is not None
+        and stored.rev is not None
+        and page.rev < stored.rev
+    )

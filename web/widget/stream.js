@@ -138,16 +138,15 @@ export class AgentApi {
     return response;
   }
 
-  /** The storefront's cart token in this browser (WooCommerce Store API), read once and
-   * again when the server says the cart expired. Same origin: the page is the storefront. */
+  /** The storefront's cart token in this browser (WooCommerce Store API). A host page is asked
+   * every time: signing in or out there changes whose cart it is without a reload, and a kept
+   * token would put the line in the cart the shopper just left. Without a host it is read once
+   * and again when the server says the cart expired. Same origin: the page is the storefront. */
   async shopCart(fresh = false) {
     await this.visitorToken().catch(() => null); // bootstrap tells whether there is a shop
     if (this.shop !== "woocommerce") return null;
+    if (this.host?.cartToken) return (await this.host.cartToken().catch(() => null)) || null;
     if (this.cartToken && !fresh) return this.cartToken;
-    if (this.host?.cartToken) {
-      this.cartToken = (await this.host.cartToken().catch(() => null)) || null;
-      return this.cartToken;
-    }
     try {
       const response = await fetch("/wp-json/wc/store/v1/cart", { credentials: "same-origin" });
       this.cartToken = response.ok ? response.headers.get("Cart-Token") : null;

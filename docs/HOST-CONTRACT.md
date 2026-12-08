@@ -212,8 +212,12 @@ click on the header puts it back in its corner. `agent-widget` carries `data-pha
 ## Page state the widget adds
 
 `highlighted` (the ids it is highlighting) and `recent` (a short trail such as
-`category earbuds`, `sort price_asc`, `opened NB-PH-001`). The state is sent with a message
-only when it changed since the last one.
+`category earbuds`, `sort price_asc`, `opened NB-PH-001`), and `rev`, when the widget read
+the page. The state is sent with a message only when it changed since the last one, and
+during voice after every host change (never per scroll). The server keeps the newest page it
+was sent: one with an older `rev` than the page it holds (a late or replayed snapshot) is
+ignored. On a product page only the open product is "this one"; cards beside it are not
+listed to the model.
 
 ## Test host
 

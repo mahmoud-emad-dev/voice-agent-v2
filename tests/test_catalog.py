@@ -6,6 +6,7 @@ import pytest
 from scripts.build_fixture import build
 from vagent.application.catalog_sync import build_catalog
 from vagent.application.ports import CatalogSnapshot
+from vagent.application.retrieval.query import extract_filters
 from vagent.application.services.catalog import (
     CatalogError,
     CatalogService,
@@ -195,6 +196,61 @@ def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
     assert worded.catalog.categories[0].aliases == ["جوال"]
     assert worded.catalog.brands[0].aliases == ["سامسونج"]
     assert worded.catalog.other_brands == ["Huawei", "هواوي"]
+
+
+def test_a_synchronized_product_sits_in_its_subcategory_and_still_under_the_parent() -> None:
+    """WooCommerce may list the parent first ("audio", "audio-headphones"): the product takes
+    the most specific one, so both a subcategory and a parent filter find it."""
+    record = SyncedProduct(
+        external_id="1", sku="H-1", slug="h-1", name="WH-1000XM6", kind="simple", active=True,
+        categories=("audio", "audio-headphones"), brands=("sony",), price=1500,
+        regular_price=1500, stock_quantity=3, modified="2026-11-01T10:00:00",
+    )  # fmt: skip
+    snapshot = CatalogSnapshot(
+        version=1,
+        products=[record],
+        categories=[
+            SyncedCategory(external_id="1", slug="audio", name="Audio", parent=None),
+            SyncedCategory(
+                external_id="2", slug="audio-headphones", name="Headphones", parent="audio"
+            ),
+        ],
+    )
+    catalog = CatalogService(build_catalog(snapshot, load_sites()["demo-electronics"]))
+
+    assert catalog.get("H-1").category == "audio-headphones"
+    assert catalog.search(ProductQuery(category="audio-headphones")).total == 1
+    assert catalog.search(ProductQuery(category="audio")).total == 1
+
+
+def test_an_arabic_query_is_read_through_the_sites_vocabulary() -> None:
+    """An English-only shop: the Arabic words for its brands and subcategories come from the
+    vocabulary, and the visitor's Arabic then names a brand and a category filter."""
+    record = SyncedProduct(
+        external_id="1", sku="W-1", slug="w-1", name="Forerunner 970", kind="simple",
+        active=True, categories=("wearables-watch",), brands=("garmin",), price=2500,
+        regular_price=2500, stock_quantity=3, modified="2026-11-01T10:00:00",
+    )  # fmt: skip
+    snapshot = CatalogSnapshot(
+        version=1,
+        products=[record],
+        categories=[
+            SyncedCategory(external_id="1", slug="wearables", name="Wearables", parent=None),
+            SyncedCategory(
+                external_id="2", slug="wearables-watch", name="Watch", parent="wearables"
+            ),
+        ],
+    )
+    words = Vocabulary(
+        brands={"garmin": BrandWords(aliases=["جارمن"])},
+        categories={"wearables-watch": CategoryWords(ar="ساعة", aliases=["ساعات"])},
+    )
+    catalog = CatalogService(build_catalog(snapshot, load_sites()["demo-electronics"], words))
+
+    found = extract_filters("ساعة جارمن للجري", catalog)
+
+    assert found.brands == ("garmin",)
+    assert found.categories == ("wearables-watch",)
 
 
 @pytest.mark.parametrize("name", ["laptops", "Laptops", "laptop", "لابتوب", "LAPTOP"])

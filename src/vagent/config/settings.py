@@ -130,7 +130,7 @@ class ModelSettings(_Group):
 
 
 class TurnSettings(_Group):
-    prompt_version: str = Field(default="base_v3", pattern=r"^[a-z0-9_]+$")
+    prompt_version: str = Field(default="base_v4", pattern=r"^[a-z0-9_]+$")
     site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
 
 
