@@ -8,7 +8,11 @@
 // on the header puts it back in its corner. Until the visitor moves it, the widget may still
 // dock it away from highlighted products.
 //
-// Only the handle, the header and the peek bar take pointer drags (touch-action: none on
+// The launcher is dragged sideways to the other edge of the screen: launcher, bar and panel
+// all sit on that side (data-side, physical: switching Arabic/English never moves them).
+// The side and the panel's spot are kept per site, not per language.
+//
+// Only the launcher, the handle, the header and the peek bar take pointer drags (touch-action: none on
 // them), so the page's own scrolling and the conversation's never compete with a drag.
 
 const STEP = 24; // px per Alt + arrow
@@ -26,6 +30,7 @@ export class Placement {
     widget.dataset.sheet = "half";
     for (const part of [header, handle]) part.addEventListener("pointerdown", (e) => this.grab(e));
     pill.addEventListener("pointerdown", (e) => this.grabPill(e));
+    widget.ui.launcher.addEventListener("pointerdown", (e) => this.grabLauncher(e));
     header.addEventListener("dblclick", (e) => {
       if (this.movable && !e.target.closest("button")) this.reset();
     });
@@ -85,6 +90,7 @@ export class Placement {
 
   reset() {
     localStorage.removeItem(this.storeKey);
+    localStorage.removeItem(`${this.storeKey}:side`);
     this.apply();
   }
 
@@ -156,14 +162,62 @@ export class Placement {
     pill.addEventListener("pointercancel", up);
   }
 
-  /** The pill sits at the panel's lower inline-end corner (a phone: the CSS peek bar). */
+  /** The pill sits at the panel's lower corner on the widget's side (a phone: the CSS peek bar). */
   pinPill(pill) {
     if (PHONE.matches) return void (pill.style.inset = "");
     const r = this.panel.getBoundingClientRect();
     const bottom = `${Math.round(innerHeight - r.bottom)}px`;
-    pill.style.inset = this.w.getAttribute("dir") === "rtl"
+    pill.style.inset = this.w.dataset.side === "left"
       ? `auto auto ${bottom} ${Math.round(r.left)}px`
       : `auto ${Math.round(innerWidth - r.right)}px ${bottom} auto`;
+  }
+
+  /** The side the widget sits on: the visitor's choice, else the site's, else the page's
+   * reading side (a right-to-left page: left). */
+  side(siteSide) {
+    const kept = localStorage.getItem(`${this.storeKey}:side`);
+    if (kept === "left" || kept === "right") return kept;
+    if (siteSide === "left" || siteSide === "right") return siteSide;
+    return document.documentElement.dir === "rtl" ? "left" : "right";
+  }
+
+  /** True once after a drag, so the click that ends it does not open the panel. */
+  dragged() {
+    const was = this.wasDragged;
+    this.wasDragged = false;
+    return was;
+  }
+
+  /** The launcher follows a sideways drag; let go, it settles on the nearer edge. */
+  grabLauncher(e) {
+    if (e.button !== 0) return;
+    const launcher = e.currentTarget;
+    const startX = e.clientX;
+    let moved = false;
+    launcher.setPointerCapture(e.pointerId);
+    const move = (m) => {
+      const dx = m.clientX - startX;
+      if (!moved && Math.abs(dx) < 8) return;
+      moved = true;
+      launcher.style.transform = `translateX(${dx}px)`;
+      launcher.style.transition = "none";
+    };
+    const up = (u) => {
+      launcher.removeEventListener("pointermove", move);
+      launcher.removeEventListener("pointerup", up);
+      launcher.removeEventListener("pointercancel", up);
+      launcher.style.transform = launcher.style.transition = "";
+      if (!moved) return;
+      this.wasDragged = true;
+      const side = u.clientX < innerWidth / 2 ? "left" : "right";
+      localStorage.setItem(`${this.storeKey}:side`, side);
+      if (side !== this.w.dataset.side) localStorage.removeItem(this.storeKey); // the old spot was on the other side
+      this.w.dataset.side = side;
+      this.apply();
+    };
+    launcher.addEventListener("pointermove", move);
+    launcher.addEventListener("pointerup", up);
+    launcher.addEventListener("pointercancel", up);
   }
 
   /** Fit the phone sheet to what the visitor actually sees (the visual viewport): the on-screen

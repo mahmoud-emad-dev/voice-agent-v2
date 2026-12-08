@@ -1,0 +1,105 @@
+/* "studio", the default look: quiet and neutral, drawn in the site's own tokens (its ink,
+   accent, line, surface, font and radius: the bootstrap theme), so the assistant reads as
+   part of the shop rather than a widget on top of it. Solid surfaces, one accent, no glow
+   except where voice is live. Layout and views are widget.css; this file is only the look. */
+:host([data-look="studio"]) {
+  --va-surface: #f6f6f4;
+  --va-text: #141412;
+  --va-muted: #666661;
+  --va-accent: #141412;
+  --va-radius: 14px;
+  --va-accent-2: var(--va-accent);
+  --va-gradient: linear-gradient(var(--va-text), var(--va-text));
+  --va-glass: var(--va-bg);
+  --va-line: #dfdfdb;
+  --va-launcher-size: 56px;
+}
+
+/* ---- launcher: an ink disc with the assistant's mark; lit while voice is on (ambient) ---- */
+:host([data-look="studio"]) .launcher { background: var(--va-text); color: var(--va-bg);
+  box-shadow: 0 8px 24px rgb(20 20 18 / 0.22); }
+:host([data-look="studio"]) .launcher::before { display: none; }
+:host([data-look="studio"]) .launcher .orb { display: none; }
+:host([data-look="studio"]) .launcher .sparkle { display: block; width: 24px; height: 24px; }
+:host([data-look="studio"]) .launcher:hover { transform: translateY(-1px); box-shadow: 0 10px 28px rgb(20 20 18 / 0.28); }
+:host([data-look="studio"][data-view="ambient"]) .launcher { background: var(--va-accent);
+  box-shadow: 0 0 0 calc(4px + var(--va-level, 0) * 12px) color-mix(in srgb, var(--va-accent) 22%, transparent),
+              0 8px 24px rgb(20 20 18 / 0.22);
+  transition: box-shadow 90ms linear; }
+:host([data-look="studio"][data-view="ambient"][data-phase="speaking"]) .launcher { animation: va-studio-live 1.3s ease-in-out infinite; }
+:host([data-look="studio"][data-view="ambient"][data-muted]) .launcher { background: var(--va-muted); animation: none; }
+@keyframes va-studio-live {
+  50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--va-accent) 14%, transparent), 0 8px 24px rgb(20 20 18 / 0.22); }
+}
+
+/* ---- panel: a solid sheet with a hairline border ---------------------------------------- */
+:host([data-look="studio"]) .panel { background: var(--va-bg); border: 1px solid var(--va-line);
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 18px 48px rgb(20 20 18 / 0.16), 0 2px 6px rgb(20 20 18 / 0.06); }
+:host([data-look="studio"]) .panel::before { display: none; }
+:host([data-look="studio"]) header { gap: 6px; padding: 12px 10px 10px 14px; }
+:host([data-look="studio"]) header .orb { display: none; }
+:host([data-look="studio"]) h2 { font-size: 14px; font-weight: 600; }
+:host([data-look="studio"]) .status { font-size: 11.5px; }
+:host([data-look="studio"]) .langs { border-color: var(--va-line); border-radius: 8px; }
+:host([data-look="studio"]) .langs button { height: 24px; line-height: 24px; min-width: 28px; font-size: 11.5px; }
+:host([data-look="studio"]) .langs button[aria-pressed="true"] { background: var(--va-text); color: var(--va-bg); }
+/* Privacy as an icon (its words stay its accessible name). */
+:host([data-look="studio"]) .forget { width: 32px; height: 32px; border-radius: 50%; justify-content: center; text-decoration: none; }
+:host([data-look="studio"]) .forget svg { display: block; width: 16px; height: 16px; }
+:host([data-look="studio"]) .forget-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+:host([data-look="studio"]) :is(.forget, .close):hover { background: var(--va-surface); }
+:host([data-look="studio"]) .close { background: none; width: 32px; height: 32px; font-size: 20px; }
+
+/* ---- conversation --------------------------------------------------------------------- */
+:host([data-look="studio"]) .log { padding: 14px 14px 10px; gap: 8px; }
+:host([data-look="studio"]) .msg { border-radius: 16px; font-size: 14px; line-height: 1.55; }
+:host([data-look="studio"]) .msg.assistant { background: var(--va-surface); color: var(--va-text); border: 0; box-shadow: none;
+  border-end-start-radius: 6px; }
+:host([data-look="studio"]) .msg.user { background: var(--va-text); color: var(--va-bg); box-shadow: none; border-end-end-radius: 6px; }
+:host([data-look="studio"]) .msg.welcome { background: var(--va-bg); border: 1px solid var(--va-line); box-shadow: none;
+  border-radius: var(--va-radius); padding: 14px 16px; border-inline-start: 3px solid var(--va-accent); }
+:host([data-look="studio"]) .msg.welcome.enter::after { display: none; }
+:host([data-look="studio"]) .msg.welcome.speaking { animation: none; border-color: var(--va-line);
+  border-inline-start-color: var(--va-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--va-accent) 14%, transparent); }
+:host([data-look="studio"]) .welcome-head { font-size: 14px; margin-bottom: 4px; }
+:host([data-look="studio"]) .welcome-wave { font-size: 16px; }
+:host([data-look="studio"]) .welcome-text { color: var(--va-muted); font-size: 13.5px; line-height: 1.6; }
+
+/* ---- voice stage: small, the visualizer at the size of a control ------------------------ */
+:host([data-look="studio"]) .stage { height: 88px; background: none; border-block-end: 1px solid var(--va-line);
+  place-items: center start; padding-inline: 10px; }
+:host([data-look="studio"]) .stage-orb { width: 84px; height: 84px; }
+/* The state beside the visualizer, not over it. */
+:host([data-look="studio"]) .stage-label { inset-block: 0; inset-inline-start: 104px; display: flex; align-items: center;
+  padding: 0; background: none; color: var(--va-muted); font-size: 13px; font-weight: 500; }
+:host([data-look="studio"]) .stage-ctl { inset-block: 0; align-items: center; }
+:host([data-look="studio"][data-phase="speaking"]) .stage-label { color: var(--va-text); }
+
+/* ---- composer: voice first (the accent disc), typing beside it ------------------------- */
+:host([data-look="studio"]) form { margin: 0 12px 12px; padding: 6px; gap: 6px; border: 1px solid var(--va-line);
+  border-radius: calc(var(--va-radius) + 4px); background: var(--va-bg); align-items: flex-end; }
+:host([data-look="studio"]) form:focus-within { border-color: var(--va-text); }
+:host([data-look="studio"]) textarea { border: 0; background: none; padding: 9px 8px; font-size: 14px; }
+:host([data-look="studio"]) textarea:focus-visible { outline: none; }
+:host([data-look="studio"]) .mic { width: 40px; height: 40px; background: var(--va-accent); color: #fff; border: 0; }
+:host([data-look="studio"]) .mic[aria-pressed="true"] { background: var(--va-text); }
+:host([data-look="studio"]) .send { width: 40px; height: 40px; background: var(--va-surface); color: var(--va-text); border: 0; }
+:host([data-look="studio"]) .send:not(:disabled):hover { background: var(--va-text); color: var(--va-bg); }
+
+/* ---- compact bar ------------------------------------------------------------------------ */
+:host([data-look="studio"]) .pill { background: var(--va-bg); border: 1px solid var(--va-line); height: 46px; gap: 6px;
+  padding: 0 6px 0 14px; border-radius: 23px; -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: 0 10px 28px rgb(20 20 18 / 0.16); max-width: min(360px, calc(100vw - 2 * var(--va-offset))); }
+:host([data-look="studio"]) .pill-dot { width: 10px; height: 10px; background: var(--va-accent); }
+:host([data-look="studio"]) .pill-label { color: var(--va-text); font-weight: 600; }
+:host([data-look="studio"]) .pill :is(.vc-mute, .vc-end) { width: 32px; height: 32px; }
+
+/* A phone: the compact bar is the full-width peek bar (widget.css); only its colours here. */
+@media (max-width: 640px) {
+  :host([data-look="studio"]) .pill { max-width: none; height: calc(68px + env(safe-area-inset-bottom)); padding: 12px 14px env(safe-area-inset-bottom);
+    border-radius: var(--va-radius) var(--va-radius) 0 0; border-inline: 0; border-block-end: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :host([data-look="studio"]) .launcher, :host([data-look="studio"]) .panel { animation: none; transition: none; }
+}

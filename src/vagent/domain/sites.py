@@ -129,6 +129,13 @@ class Greeting(BaseModel):
     # The short note beside the closed launcher; None: the opening line.
     nudge_ar: str | None = Field(default=None, min_length=1, max_length=120)
     nudge_en: str | None = Field(default=None, min_length=1, max_length=120)
+    # One or two things to ask, shown on the welcome card as buttons that send them.
+    suggestions_ar: list[Annotated[str, Field(min_length=1, max_length=48)]] = Field(
+        default=[], max_length=2
+    )
+    suggestions_en: list[Annotated[str, Field(min_length=1, max_length=48)]] = Field(
+        default=[], max_length=2
+    )
     # Opening the panel on an empty conversation shows the greeting as the assistant's line.
     on_open: bool = True
     # A short note beside the closed launcher after this many seconds on the site; None: none.
@@ -138,6 +145,28 @@ class Greeting(BaseModel):
     events: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{1,31}$")]] = Field(
         default=[], max_length=5
     )
+
+
+_HEX = r"^#[0-9a-fA-F]{6}$"
+
+
+class WidgetTheme(BaseModel):
+    """The widget's look on a site, so it reads as part of the site: its colours, type and
+    corner radius, and the side of the screen it sits on. Values become CSS custom properties
+    (the widget's --va-* tokens); anything left out keeps the widget's neutral default."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    accent: str | None = Field(default=None, pattern=_HEX)
+    text: str | None = Field(default=None, pattern=_HEX)
+    muted: str | None = Field(default=None, pattern=_HEX)
+    line: str | None = Field(default=None, pattern=_HEX)
+    surface: str | None = Field(default=None, pattern=_HEX)
+    # A font stack of names only (no url() or other CSS can get through).
+    font: str | None = Field(default=None, max_length=160, pattern=r"^[A-Za-z0-9 ,\"'-]+$")
+    radius_px: int | None = Field(default=None, ge=0, le=28)
+    # The physical side the launcher and panel start on; None: the page's reading side.
+    side: Literal["left", "right"] | None = None
 
 
 class Site(BaseModel):
@@ -189,6 +218,8 @@ class Site(BaseModel):
     returns_window_days: int | None = Field(default=None, ge=1, le=365)
     # The widget's opening words; None: the widget's default line, no nudge.
     greeting: Greeting | None = None
+    # The widget's look on this site; None: the neutral default.
+    theme: WidgetTheme | None = None
 
     @field_validator("roles")
     @classmethod

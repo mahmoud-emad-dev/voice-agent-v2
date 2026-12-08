@@ -510,6 +510,7 @@ class VoiceClientMetric(BaseModel):
     interrupt_to_silence_ms: float | None = Field(default=None, ge=0, le=10000)
     # Visitor speech start (browser detector) to silence, when it interrupted the agent.
     speech_to_silence_ms: float | None = Field(default=None, ge=0, le=10000)
+    # Socket audio: times the player ran dry mid-reply (the agent's audio came late).
     underruns: int | None = Field(default=None, ge=0, le=100000)
     echo_cancellation: bool | None = None
     output: str | None = Field(default=None, max_length=40)  # e.g. speaker, headphones
@@ -520,7 +521,8 @@ class VoiceClientMetric(BaseModel):
     # WebRTC only: how the agent's audio reached the browser ("udp/host", "tcp/relay", ...):
     # TCP or a relay alone can make a reply choppy on a phone network.
     route: str | None = Field(default=None, max_length=40, pattern=r"^[a-z]{2,5}/[a-z]{2,6}$")
-    # WebRTC only: the browser's average jitter buffer delay for the agent's audio so far.
+    # WebRTC: the browser's average jitter buffer delay for the agent's audio so far. Socket
+    # audio: the player's lead (queued before it plays) after it last ran dry.
     jitter_buffer_ms: int | None = Field(default=None, ge=0, le=60000)
     # Whether the browser showed the visitor's words live while they spoke.
     live_caption: bool | None = None

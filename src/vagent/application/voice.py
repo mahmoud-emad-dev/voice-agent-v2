@@ -135,6 +135,7 @@ EndReason = Literal[
 REBUILD_LEASE_WAIT_S = 10.0
 AUDIO_BURST_S = 4.0  # seconds of audio the bucket holds
 AUDIO_PACE = 1.5  # refill, in seconds of audio per second
+AUDIO_FLOOD_S = 30.0  # this far ahead of speech is no network burst: the connection closes
 # App-owned barge-in: the agent counts as audible this long after its last audio is due to
 # have played (the browser's output buffer and the room's echo).
 PLAYBACK_TAIL_S = 0.3
@@ -168,19 +169,26 @@ FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that
 
 
 class AudioBudget:
-    """The microphone's token bucket (AUDIO_BURST_S, AUDIO_PACE), shared by both lanes."""
+    """The microphone's token bucket (AUDIO_BURST_S, AUDIO_PACE), shared by both lanes.
+
+    A stalled network (wifi, a proxy) holds the microphone back and then releases it all at
+    once: that audio is late, not hostile. Past the bucket it is dropped, not heard, and the
+    conversation goes on; only a sender that stays AUDIO_FLOOD_S ahead of speech is closed."""
 
     def __init__(self) -> None:
         self._bytes = AUDIO_BURST_S * 32000
         self._at = time.monotonic()
 
-    def spend(self, size: int, bytes_per_s: int) -> bool:
-        """Take `size` bytes of audio; False once audio came faster than speech allows."""
+    def spend(self, size: int, bytes_per_s: int) -> Literal["ok", "drop", "flood"]:
+        """Take `size` bytes of audio: "ok" to use it, "drop" when it came too fast, "flood"
+        once the sender is far past anything a person can say."""
         now = time.monotonic()
         refill = (now - self._at) * AUDIO_PACE * bytes_per_s
         self._bytes = min(AUDIO_BURST_S * bytes_per_s, self._bytes + refill) - size
         self._at = now
-        return self._bytes >= 0
+        if self._bytes >= 0:
+            return "ok"
+        return "flood" if self._bytes < -AUDIO_FLOOD_S * bytes_per_s else "drop"
 
 
 @dataclass(frozen=True)
@@ -355,6 +363,7 @@ class VoiceSession:
             "rebuilt": 0,
             "go_away": 0,
             "audio_in_bytes": 0,
+            "audio_dropped_bytes": 0,
             "audio_out_bytes": 0,
             "errors": [],
             "input_tokens": 0,
@@ -425,9 +434,12 @@ class VoiceSession:
         no provider connection is open (the browser shows "reconnecting")."""
         self.stats["audio_in_bytes"] += len(pcm)
         rate = 2 * (self._conn.input_rate if self._conn else 16000)  # bytes per second
-        if not self._audio_budget.spend(len(pcm), rate):
-            logger.warning("voice audio faster than speech: closing", connection=self.connection_id)
-            self.stop("audio_flood")
+        budget = self._audio_budget.spend(len(pcm), rate)
+        if budget != "ok":
+            self.stats["audio_dropped_bytes"] += len(pcm)
+            if budget == "flood" and not self._stopped.is_set():
+                logger.warning("voice audio flood: closing", connection=self.connection_id)
+                self.stop("audio_flood")
             return
         if self._conn is None:
             return

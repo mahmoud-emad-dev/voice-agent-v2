@@ -9,10 +9,24 @@
 // way but keeps the queue (speech started, the server has not decided yet); "release" goes
 // on from where it stopped.
 //
+// Jitter buffer. The provider sends speech only ~1.13x faster than it plays (measured: 11.1 s
+// of audio over 9.8 s), so a player that starts on the first chunk runs dry at the smallest
+// network or main-thread delay, and the voice cuts in and out. A reply starts once `lead`
+// seconds are queued; if it still runs dry, the player waits for `lead` again (one short
+// pause, not a stutter) and keeps a longer lead for the rest of the session. While it waits
+// the agent is still speaking (a slow network, not the end of the reply): the page keeps
+// showing it, and the server keeps the echo guard, for up to STALL_S. "end" (the
+// turn is complete) plays whatever is left at once. A wait mid-reply is not the end of the
+// reply: "drained" is said only when the reply has played out (or nothing came for STALL_S).
+//
 // Linear resampling is enough for speech here: the provider's own models are robust to it
 // and it costs nothing on a phone.
 
 const MIC_RATE = 16000;
+const LEAD_S = 0.3; // queued before a reply starts
+const LEAD_STEP_S = 0.2; // added after each run-dry
+const MAX_LEAD_S = 1.5;
+const STALL_S = 8; // waiting this long with nothing coming: the reply is over
 const FRAME = 1600; // 100 ms at 16 kHz
 
 class Mic extends AudioWorkletProcessor {
@@ -56,14 +70,31 @@ class Player extends AudioWorkletProcessor {
     super();
     this.chunks = []; // Float32Array, at the device rate
     this.offset = 0; // position in chunks[0]
-    this.playing = false;
+    this.queued = 0; // samples waiting to play
+    this.lead = LEAD_S;
+    this.waiting = true; // filling up to `lead` before playing
+    this.waitSince = 0; // audio time the current wait began
+    this.ended = false; // the turn is complete: nothing more comes for this reply
+    this.inReply = false; // a reply has started and not played out
+    this.playing = false; // what the page was last told
     this.flushAsked = null;
     this.held = false;
     this.port.onmessage = ({ data }) => {
-      if (data.type === "pcm") this.chunks.push(this.resample(new Int16Array(data.pcm), data.rate));
-      else if (data.type === "flush") {
+      if (data.type === "pcm") {
+        const chunk = this.resample(new Int16Array(data.pcm), data.rate);
+        this.chunks.push(chunk);
+        this.queued += chunk.length;
+        if (this.waiting && this.queued >= this.lead * sampleRate) this.waiting = false;
+      } else if (data.type === "end") {
+        this.ended = true;
+        this.waiting = false;
+      } else if (data.type === "flush") {
         this.chunks = [];
         this.offset = 0;
+        this.queued = 0;
+        this.waiting = true;
+        this.ended = false;
+        this.inReply = false;
         this.held = false;
         this.flushAsked = data.at;
       } else if (data.type === "hold") {
@@ -92,24 +123,39 @@ class Player extends AudioWorkletProcessor {
   process(_inputs, outputs) {
     const out = outputs[0][0];
     let written = 0;
-    while (!this.held && written < out.length && this.chunks.length) {
+    while (!this.held && !this.waiting && written < out.length && this.chunks.length) {
       const chunk = this.chunks[0];
       const take = Math.min(out.length - written, chunk.length - this.offset);
       out.set(chunk.subarray(this.offset, this.offset + take), written);
       written += take;
       this.offset += take;
+      this.queued -= take;
       if (this.offset === chunk.length) {
         this.chunks.shift();
         this.offset = 0;
       }
     }
     out.fill(0, written);
+    if (written > 0) this.inReply = true;
+    if (!this.chunks.length && !this.waiting) {
+      if (this.ended || !this.inReply) {
+        this.inReply = false; // played out; the next reply fills up again
+      } else {
+        // Ran dry mid-reply: the audio came late. Wait for a longer lead before going on.
+        this.lead = Math.min(MAX_LEAD_S, this.lead + LEAD_STEP_S);
+        this.port.postMessage({ type: "underrun", lead: this.lead, at: currentTime });
+      }
+      this.ended = false;
+      this.waiting = true;
+      this.waitSince = currentTime;
+    }
+    if (this.inReply && this.waiting && currentTime - this.waitSince > STALL_S) this.inReply = false;
     if (this.flushAsked !== null) {
       // currentTime is the audio clock; the page converts it to its own clock.
       this.port.postMessage({ type: "flushed", asked: this.flushAsked, at: currentTime });
       this.flushAsked = null;
     }
-    const now = written > 0;
+    const now = this.inReply && !this.held;
     if (now !== this.playing) {
       this.playing = now;
       this.port.postMessage({ type: now ? "started" : "drained", at: currentTime });

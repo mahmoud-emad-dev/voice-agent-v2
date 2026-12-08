@@ -242,7 +242,10 @@ async def test_audio_faster_than_speech_closes_the_cascade_too() -> None:
     for _ in range(4):  # a burst a stalled network could release: accepted
         await w.session.audio(second)
     assert not w.task.done()
-    for _ in range(3):  # far more than anyone can say
+    for _ in range(3):  # a longer stall released at once: dropped, the conversation goes on
+        await w.session.audio(second)
+    assert not w.task.done()
+    for _ in range(30):  # far more than anyone can say
         await w.session.audio(second)
     assert await asyncio.wait_for(w.task, 5) == "audio_flood"
     assert stream.sent_s < 7

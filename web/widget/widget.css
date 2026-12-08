@@ -18,6 +18,12 @@
   --va-motion-panel: 320ms;
   --va-launcher-size: 60px;
   --va-offset: 20px;
+  /* The panel's sizes per view (a site may set them): standard and expanded. */
+  --va-panel-w: clamp(320px, 26vw, 380px);
+  --va-above-launcher: calc(var(--va-offset) + var(--va-launcher-size) + 12px);
+  --va-panel-h: min(560px, calc(100vh - var(--va-offset) - var(--va-above-launcher)));
+  --va-panel-w-xl: min(760px, calc(100vw - 2 * var(--va-offset)));
+  --va-panel-h-xl: calc(100vh - var(--va-offset) - var(--va-above-launcher));
   --va-z: 2147483000;
   --va-glass: color-mix(in srgb, var(--va-bg) 80%, transparent);
   --va-line: color-mix(in srgb, var(--va-text) 10%, transparent);
@@ -28,7 +34,7 @@
 
 /* ---- launcher: a glowing orb ----------------------------------------------------------- */
 .launcher {
-  position: fixed; inset-block-end: var(--va-offset); inset-inline-end: var(--va-offset); z-index: var(--va-z);
+  position: fixed; inset-block-end: var(--va-offset); right: var(--va-offset); z-index: var(--va-z);
   width: var(--va-launcher-size); height: var(--va-launcher-size); border-radius: 50%; border: 0; cursor: pointer;
   background: var(--va-gradient); display: grid; place-items: center; isolation: isolate;
   box-shadow: 0 10px 30px color-mix(in srgb, var(--va-accent) 45%, transparent), inset 0 1px 0 rgb(255 255 255 / 0.35);
@@ -52,8 +58,9 @@
 
 /* ---- panel: glass -------------------------------------------------------------------------- */
 .panel {
-  position: fixed; inset-block-end: var(--va-offset); inset-inline-end: var(--va-offset); z-index: var(--va-z);
-  width: clamp(340px, 30vw, 420px); height: min(640px, calc(100vh - 2 * var(--va-offset)));
+  position: fixed; inset-block-end: var(--va-offset); right: var(--va-offset); z-index: var(--va-z);
+  width: var(--va-panel-w); height: var(--va-panel-h);
+  transition: width var(--va-motion-panel) ease, height var(--va-motion-panel) ease;
   display: flex; flex-direction: column; overflow: hidden;
   background: var(--va-glass); border: 1px solid var(--va-line); border-radius: var(--va-radius);
   -webkit-backdrop-filter: blur(22px) saturate(1.5); backdrop-filter: blur(22px) saturate(1.5);
@@ -65,7 +72,27 @@
   content: ""; position: absolute; inset: 0 0 auto; height: 2px; background: var(--va-gradient); opacity: 0.8;
 }
 .panel[hidden] { display: none; }
-:host([data-dock="start"]) .panel { inset-inline-end: auto; inset-inline-start: var(--va-offset); }
+/* Sides are physical (data-side): the language's direction changes the inside, never the spot. */
+:host([data-side="left"]) :is(.launcher, .panel, .pill) { right: auto; left: var(--va-offset); }
+/* Moved away from highlighted products (data-dock="flip"): the other side, for the moment. */
+:host([data-dock="flip"]:not([data-side="left"])) .panel { right: auto; left: var(--va-offset); }
+:host([data-dock="flip"][data-side="left"]) .panel { left: auto; right: var(--va-offset); }
+/* Wider screens: the launcher stays, the panel opens above it, and the launcher closes it. */
+@media (min-width: 641px) {
+  .panel { inset-block-end: var(--va-above-launcher); max-height: calc(100vh - var(--va-offset) - var(--va-above-launcher)); }
+  :host([data-view="standard"]) .launcher, :host([data-view="expanded"]) .launcher { --va-open: 1; }
+  :host([data-view="standard"]) .launcher > :not(.launcher-x), :host([data-view="expanded"]) .launcher > :not(.launcher-x) { display: none !important; }
+  :host([data-view="standard"]) .launcher-x, :host([data-view="expanded"]) .launcher-x { display: block; }
+}
+@media (max-width: 640px) {
+  :host([data-view="standard"]) .launcher, :host([data-view="expanded"]) .launcher { display: none; }
+}
+.launcher-x { display: none; font-size: 28px; line-height: 1; font-weight: 300; }
+:host([data-view="expanded"]) .panel { width: var(--va-panel-w-xl); height: var(--va-panel-h-xl); }
+.expand { flex: none; border: 0; background: none; width: 32px; height: 32px; border-radius: 50%; padding: 0; cursor: pointer;
+  color: var(--va-muted); display: grid; place-items: center; }
+.expand:hover { background: color-mix(in srgb, var(--va-text) 8%, transparent); }
+@media (max-width: 640px) { .expand { display: none; } }
 header { display: flex; align-items: center; gap: 10px; padding: 16px 16px 12px; border-block-end: 1px solid var(--va-line); }
 header .orb { width: 30px; height: 30px; flex: none; box-shadow: 0 0 18px color-mix(in srgb, var(--va-accent) 55%, transparent); }
 header > div { flex: 1; min-width: 0; }
@@ -137,13 +164,31 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
 
 /* ---- minimised: a pill at the panel's corner (a phone: a peek bar) ------------------------- */
 :host([data-minimised]) .panel { display: none; }
-.pill { position: fixed; inset-block-end: var(--va-offset); inset-inline-end: var(--va-offset); z-index: var(--va-z);
+.pill { position: fixed; inset-block-end: var(--va-offset); right: var(--va-offset); z-index: var(--va-z);
   display: flex; align-items: center; gap: 10px; box-sizing: border-box; width: max-content; max-width: min(340px, calc(100vw - 2 * var(--va-offset)));
   height: 48px; padding: 0 16px 0 12px; border: 1px solid var(--va-line); border-radius: 24px; cursor: pointer;
   font: inherit; color: var(--va-text); background: var(--va-glass);
   -webkit-backdrop-filter: blur(18px) saturate(1.4); backdrop-filter: blur(18px) saturate(1.4);
   box-shadow: 0 12px 34px rgb(15 23 42 / 0.25); animation: rise var(--va-motion-fast) ease-out; }
 .pill[hidden] { display: none; }
+.pill-open { all: unset; flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 100%; cursor: pointer; }
+.pill-open:focus-visible { outline: 2px solid var(--va-ring); outline-offset: 2px; border-radius: 12px; }
+
+/* ---- mute and end: on the stage, in the compact bar, and docked by the launcher (ambient) ---- */
+.vc-mute, .vc-end { flex: none; width: 34px; height: 34px; border-radius: 50%; padding: 0; cursor: pointer; display: grid;
+  place-items: center; border: 1px solid var(--va-line); background: var(--va-bg); color: var(--va-text); }
+.vc-end { color: var(--va-danger); }
+.vc-mute .slash { display: none; }
+.vc-mute[aria-pressed="true"] { background: var(--va-text); color: var(--va-bg); border-color: var(--va-text); }
+.vc-mute[aria-pressed="true"] .slash { display: inline; }
+:host(:not([data-voice])) .pill :is(.vc-mute, .vc-end), :host([data-voice="off"]) .pill :is(.vc-mute, .vc-end) { display: none; }
+.stage-ctl { position: absolute; inset-block-start: 10px; inset-inline-end: 12px; display: flex; gap: 6px; }
+.dock { position: fixed; z-index: var(--va-z); right: var(--va-offset); display: flex; flex-direction: column; gap: 8px;
+  inset-block-end: calc(var(--va-offset) + var(--va-launcher-size) + 10px);
+  padding-inline: calc((var(--va-launcher-size) - 34px) / 2); animation: rise var(--va-motion-fast) ease-out; }
+:host([data-side="left"]) .dock { right: auto; left: var(--va-offset); }
+.dock[hidden] { display: none; }
+.dock :is(.vc-mute, .vc-end) { box-shadow: 0 4px 14px rgb(15 23 42 / 0.16); }
 .pill-dot { flex: none; width: 16px; height: 16px; border-radius: 50%; background: var(--va-gradient);
   box-shadow: 0 0 0 calc(var(--va-level, 0) * 6px) color-mix(in srgb, var(--va-accent) 30%, transparent);
   transition: box-shadow 100ms linear; }
@@ -395,7 +440,7 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
   :host([data-dragging]) .panel { transition: none; }
   .handle { display: block; flex: none; height: 20px; touch-action: none; cursor: grab; position: relative; }
   /* The launcher by the visible right edge too (placement.js), whatever the page's width. */
-  :host([dir="ltr"]) .launcher { inset-inline-end: auto;
+  :host(:not([data-side="left"])) .launcher { right: auto;
     left: calc(var(--va-vvl, 0px) + var(--va-vvw, 100vw) - var(--va-launcher-size) - var(--va-offset)); }
   .handle::before { content: ""; position: absolute; inset: 8px auto auto 50%; width: 40px; height: 5px; margin-inline-start: -20px;
     border-radius: 3px; background: color-mix(in srgb, var(--va-text) 28%, transparent); }
@@ -488,9 +533,13 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 
 /* No caption under the orb: words are read in the bubbles. */
 .stage-caption { display: none !important; }
+/* Words live only in their bubbles; the compact bar says the state, not the words. */
+.pill-caption { display: none !important; }
 
 /* The welcome card: the conversation's first item, set apart from replies. */
-.msg.welcome { align-self: stretch; max-width: none; width: auto; margin: 2px 0 10px; padding: 14px 16px 15px;
+/* flex-shrink 0: in the scrolling log a box that clips (overflow: hidden) may shrink below
+   its text, and the card was squeezed under the replies that followed it. */
+.msg.welcome { flex-shrink: 0; align-self: stretch; max-width: none; width: auto; margin: 2px 0 10px; padding: 14px 16px 15px;
   border-radius: 18px; position: relative; overflow: hidden; isolation: isolate;
   background: linear-gradient(135deg, rgba(124, 92, 255, 0.24), rgba(34, 176, 255, 0.14) 60%, rgba(255, 96, 160, 0.12));
   border: 1px solid rgba(168, 150, 255, 0.45); box-shadow: 0 10px 28px rgba(50, 30, 150, 0.28); }
@@ -512,3 +561,39 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
 @media (prefers-reduced-motion: reduce) {
   .msg.welcome.enter, .msg.welcome.enter .welcome-wave, .msg.welcome.enter::after, .msg.welcome.speaking { animation: none; }
 }
+
+/* ---- notes about page actions (toast.js): outside the panel, seen in every view ------------ */
+.toasts { position: fixed; z-index: var(--va-z); inset-block-end: 24px; left: 50%; translate: -50% 0;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; box-sizing: border-box;
+  max-width: min(380px, calc(100vw - 32px)); padding: 9px 8px 9px 12px; border-radius: 12px;
+  background: var(--va-text); color: var(--va-bg); font: 500 13px/1.4 var(--va-font);
+  box-shadow: 0 10px 28px rgb(20 20 18 / 0.22); animation: rise var(--va-motion-fast) ease-out; }
+.toast.success svg { color: var(--va-ok, #16a34a); flex: none; }
+.toast.error svg { color: #f97066; flex: none; }
+.toast span { flex: 1; min-width: 0; }
+.toast button { flex: none; border: 0; background: none; color: inherit; opacity: 0.7; width: 26px; height: 26px;
+  border-radius: 50%; font-size: 16px; line-height: 1; cursor: pointer; }
+.toast button:hover { opacity: 1; background: rgb(255 255 255 / 0.12); }
+/* A phone: the sheet holds the bottom of the screen, so the notes come from the top. */
+@media (max-width: 640px) { .toasts { inset-block: 12px auto; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* ---- the welcome card's actions: start talking, or ask one of the site's questions ---------- */
+.welcome-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; white-space: normal; }
+.welcome-actions:empty, .msg.welcome:not(:only-child) .welcome-actions { display: none; }
+:host([data-voice]:not([data-voice="off"])) .welcome-actions { display: none; }
+.welcome-talk, .welcome-ask { border-radius: 999px; font: 500 13px/1 var(--va-font); cursor: pointer; min-height: 34px; }
+.welcome-talk { display: inline-flex; align-items: center; gap: 7px; padding: 0 14px 0 11px; border: 0;
+  background: var(--va-accent); color: var(--va-accent-contrast); font-weight: 600; }
+.welcome-talk svg { width: 16px; height: 16px; }
+.welcome-talk:hover { filter: brightness(1.06); }
+.welcome-ask { padding: 0 12px; border: 1px solid var(--va-line); background: var(--va-bg); color: var(--va-text); }
+.welcome-ask:hover { border-color: var(--va-text); }
+
+/* ---- back to the newest words after reading up the conversation ---------------------------- */
+.jump { position: absolute; inset-block-end: 78px; left: 50%; translate: -50% 0; z-index: 1; display: inline-flex;
+  align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; cursor: pointer;
+  border: 1px solid var(--va-line); background: var(--va-bg); color: var(--va-text); font: 500 12px var(--va-font);
+  box-shadow: 0 6px 18px rgb(20 20 18 / 0.14); animation: rise var(--va-motion-fast) ease-out; }
+.jump[hidden] { display: none; }

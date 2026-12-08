@@ -33,6 +33,7 @@ const MAX_QUEUED_BYTES = 32000; // one second of 16 kHz 16-bit audio
 // A dropped connection may be a release restarting the service: keep asking for a ticket
 // this long (beyond a restart's few seconds), with growing pauses, before giving up.
 const RECONNECT_FOR_MS = 30000;
+const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
 
 export class VoiceLink {
   constructor(api, base, on) {
@@ -193,6 +194,7 @@ export class VoiceLink {
         this.player?.port.postMessage({ type: "release" });
         break;
       case "turn_done":
+        this.player?.port.postMessage({ type: "end" }); // play the reply's tail without waiting
         this.endCue();
         this.report(msg.turn_id);
         this.on.turn_done?.(msg);
@@ -228,9 +230,10 @@ export class VoiceLink {
     const socket = this.socket;
     this.socket = null;
     if (socket && socket.readyState <= WebSocket.OPEN) socket.close();
+    document.removeEventListener("visibilitychange", this.onVisible);
     this.stream?.getTracks().forEach((t) => t.stop());
     this.ctx?.close();
-    this.ctx = this.stream = this.mic = this.player = this.outMeter = null;
+    this.ctx = this.stream = this.source = this.mic = this.player = this.outMeter = null;
     this.micRms = 0;
     this.state = "off";
     this.on.closed?.(reason);
@@ -244,19 +247,19 @@ export class VoiceLink {
   // ---- audio -----------------------------------------------------------------------------
 
   async openAudio() {
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: MIC });
     const settings = this.stream.getAudioTracks()[0].getSettings();
     this.echoCancellation = settings.echoCancellation === true;
     this.ctx = new AudioContext({ latencyHint: "interactive" });
     await this.ctx.resume(); // started by the visitor's click
     await this.ctx.audioWorklet.addModule(new URL("voice-worklet.js", this.base).href);
-    const source = this.ctx.createMediaStreamSource(this.stream);
+    this.source = this.ctx.createMediaStreamSource(this.stream);
     this.mic = new AudioWorkletNode(this.ctx, "vagent-mic");
     const sink = this.ctx.createGain();
     sink.gain.value = 0; // keeps the mic node running without playing it back
-    source.connect(this.mic).connect(sink).connect(this.ctx.destination);
+    this.source.connect(this.mic).connect(sink).connect(this.ctx.destination);
+    this.watchMic();
+    document.addEventListener("visibilitychange", this.onVisible);
     this.player = new AudioWorkletNode(this.ctx, "vagent-player", { numberOfInputs: 0, outputChannelCount: [1] });
     this.player.connect(this.ctx.destination);
     // The agent's voice as played, for the widget's orb (WebRTC sets agentRms instead).
@@ -268,6 +271,41 @@ export class VoiceLink {
     this.player.port.onmessage = ({ data }) => this.playerEvent(data);
     this.playing = false;
     this.timing = {};
+  }
+
+  // Phones take the microphone away while voice is on: another app or a call takes it, the
+  // screen locks, a one-time permission runs out (the track ends), and the audio context is
+  // suspended in the background. Voice stays on: the context is resumed and an ended track
+  // asked for again as soon as the page is visible (a hidden page cannot ask).
+  watchMic() {
+    this.stream.getAudioTracks()[0].onended = () => this.recoverMic();
+    this.ctx.onstatechange = () => this.recoverMic();
+  }
+
+  onVisible = () => this.recoverMic();
+
+  async recoverMic() {
+    if (!this.ctx || document.visibilityState !== "visible") return;
+    if (this.ctx.state !== "running" && this.ctx.state !== "closed") this.ctx.resume().catch(() => {});
+    if (this.stream?.getAudioTracks()[0]?.readyState !== "ended" || this.reacquiring) return;
+    this.reacquiring = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: MIC });
+      if (!this.ctx) return stream.getTracks().forEach((t) => t.stop()); // stopped meanwhile
+      this.source.disconnect();
+      this.stream = stream;
+      this.source = this.ctx.createMediaStreamSource(stream);
+      this.source.connect(this.mic);
+      this.watchMic();
+      if (this.captions) {
+        this.stopCaptions();
+        this.startCaptions();
+      }
+    } catch (error) {
+      this.fail(error?.name === "NotAllowedError" ? "mic_denied" : "mic_unavailable");
+    } finally {
+      this.reacquiring = false;
+    }
   }
 
   micFrame({ pcm, rms }) {
@@ -344,6 +382,10 @@ export class VoiceLink {
       // it when the agent's audio really ended (the room plays behind what was sent).
       this.send({ type: "drained" });
       if (this.state === "speaking") this.setState("listening");
+    } else if (data.type === "underrun") {
+      // The agent's audio came late and the player paused to refill: counted per turn.
+      this.timing.underruns = (this.timing.underruns || 0) + 1;
+      this.leadMs = Math.round(data.lead * 1000);
     } else if (data.type === "flushed") {
       // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.
       if (this.timing.silentAt === undefined) this.timing.silentAt = this.heardAt(data.at);
@@ -373,7 +415,8 @@ export class VoiceLink {
       concealed_ms: t.concealedMs,
       concealment_events: t.concealments,
       route: t.route,
-      jitter_buffer_ms: t.jitterBufferMs,
+      jitter_buffer_ms: t.jitterBufferMs ?? this.leadMs,
+      underruns: t.underruns ?? (this.player ? 0 : undefined),
       live_caption: this.captions !== null || this.serverPartials,
     });
     this.timing = {};

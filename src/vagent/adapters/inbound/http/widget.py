@@ -28,7 +28,7 @@ from vagent.application.identity import InvalidToken, VisitorTokens
 from vagent.application.ports import VisitorStore
 from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.sessions import Scope
-from vagent.domain.sites import Greeting, Site
+from vagent.domain.sites import Greeting, Site, WidgetTheme
 
 router = APIRouter(prefix="/api/v1/widget", tags=["widget"])
 
@@ -83,6 +83,7 @@ class VisitorToken(BaseModel):
     greeting: Greeting | None = None
     returning: bool = False
     site_name: str = ""  # shown on the widget's welcome card
+    theme: WidgetTheme | None = None  # the site's colours, type and side for the widget
 
 
 @router.post(
@@ -126,6 +127,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         greeting=site.greeting,
         returning=returning,
         site_name=site.name,
+        theme=site.theme,
     )
 
 

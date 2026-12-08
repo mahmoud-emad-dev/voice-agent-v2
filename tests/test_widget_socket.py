@@ -278,8 +278,14 @@ def test_bootstrap_hands_the_widget_its_site_greeting_and_who_is_returning(
 [shop-x.greeting]
 ar = "أهلاً! أقدر أساعدك تلاقي اللي محتاجه."
 returning_ar = "أهلاً بيك تاني!"
+suggestions_ar = ["عندكم سماعات؟"]
 nudge_after_s = 8
 events = ["added_to_cart"]
+
+[shop-x.theme]
+accent = "#ff5917"
+font = "DM Sans, system-ui, sans-serif"
+side = "left"
 """,
         encoding="utf-8",
     )
@@ -303,7 +309,11 @@ events = ["added_to_cart"]
     assert greeting["returning_ar"] == "أهلاً بيك تاني!" and greeting["en"] is None
     assert greeting["on_open"] is True and greeting["nudge_after_s"] == 8
     assert greeting["events"] == ["added_to_cart"]
+    assert greeting["suggestions_ar"] == ["عندكم سماعات؟"] and greeting["suggestions_en"] == []
     assert plain["greeting"] is None
+    theme = first["theme"]
+    assert theme["accent"] == "#ff5917" and theme["side"] == "left" and theme["text"] is None
+    assert plain["theme"] is None
 
 
 @pytest.mark.parametrize(
@@ -314,6 +324,8 @@ events = ["added_to_cart"]
         {"ar": "x" * 401},
         {"nudge_en": "x" * 121},
         {"sound": True},
+        {"suggestions_en": ["a", "b", "c"]},
+        {"suggestions_ar": ["x" * 49]},
     ],
 )
 def test_a_greeting_is_short_plain_text_with_approved_events_only(bad: dict[str, Any]) -> None:
@@ -323,3 +335,23 @@ def test_a_greeting_is_short_plain_text_with_approved_events_only(bad: dict[str,
 
     with pytest.raises(ValidationError):
         Greeting.model_validate(bad)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"accent": "red"},
+        {"accent": "#ff5917; background:url(x)"},
+        {"font": "x; } :host { display: none"},
+        {"font": "url(https://evil.example/f.woff)"},
+        {"radius_px": 99},
+        {"side": "top"},
+    ],
+)
+def test_a_theme_takes_plain_colours_and_font_names_only(bad: dict[str, Any]) -> None:
+    from pydantic import ValidationError
+
+    from vagent.domain.sites import WidgetTheme
+
+    with pytest.raises(ValidationError):
+        WidgetTheme.model_validate(bad)

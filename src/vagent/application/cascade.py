@@ -212,9 +212,11 @@ class CascadeSession:
         the agent is audible, also measured for a takeover."""
         if self._stream is None:
             return
-        if not self._budget.spend(len(pcm), 2 * self._stream.rate):
-            logger.warning("cascade audio flood: closing", connection=self.connection_id)
-            self.stop("audio_flood")
+        budget = self._budget.spend(len(pcm), 2 * self._stream.rate)
+        if budget != "ok":  # late audio from a stalled network is dropped; a flood closes
+            if budget == "flood" and not self._stopped.is_set():
+                logger.warning("cascade audio flood: closing", connection=self.connection_id)
+                self.stop("audio_flood")
             return
         seconds = len(pcm) / (2 * self._stream.rate)
         if self._audible():
