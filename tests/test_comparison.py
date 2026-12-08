@@ -195,3 +195,28 @@ async def test_products_named_by_the_visitor_are_compared_and_become_the_listing
     assert isinstance(pair, ShowProducts) and pair.product_ids == [SONY, BOSE]
     assert pair.match_policy == "exact_ids" and isinstance(comparison, ShowComparison)
     assert d.recommended == [SONY, BOSE]
+
+
+async def test_a_product_looked_up_carries_its_review_findings_against_the_other() -> None:
+    ctx = ToolContext(
+        site_id="demo-electronics", session=session(), lang="en", catalog=CATALOG, reviews=REVIEWS
+    )
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    (review,) = (await call(t, "get_product", {"product_id": BOSE}))["reviews"]
+    assert review["against"].startswith(SONY) and review["sources"] == ["RTINGS"]
+    assert review["findings"][0] == "Comfort · reviewer: Comfort edge (other: Check the seal)"
+    assert review["advice"] == ["Pressure — Less isolation"]
+    plain = await call(tools(), "get_product", {"product_id": BOSE})
+    assert "reviews" not in plain
+
+
+async def test_an_unclear_name_beside_an_exact_one_means_the_product_of_the_same_kind() -> None:
+    t = tools(COMPARISON_TOOLS)
+    # "Apple AirPods" is the Pro earbuds or the Max headphones: beside Sony headphones, the Max.
+    found = await call(
+        t, "compare_products", {"product_ids": f"{SONY}, Apple AirPods", "criteria": "price"}
+    )
+    assert found["product_ids"] == [SONY, "NB-HP-001"]
+    alone = {"product_ids": "Apple AirPods, Bose SoundLink", "criteria": "price"}
+    refused = await call(t, "compare_products", alone, "c2")
+    assert refused["error"] == "unknown_product" and "NB-EB-001" in refused["hint"]

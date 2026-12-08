@@ -1,13 +1,16 @@
 // One place that decides which overlay floats over the page or the workspace: the shop's quick
 // view, the comparison, the guided checkout, the workspace's product sheet and the cart offer chip.
 // Rules: one primary overlay at a time (opening one closes the others); an agent command aimed
-// at what an overlay covers closes it first; an outside click, a page move or Esc closes it;
-// nothing closes while an order is being placed. Each overlay keeps its own state and logic:
+// at what an overlay covers closes it first, except an overlay the same agent turn opened (a
+// turn that opens the checkout and then points at a product keeps the checkout: the pointer is
+// skipped); an outside click, a page move or Esc closes it; nothing closes while an order is
+// being placed. Each overlay keeps its own state and logic:
 // this only knows how to ask whether it is open and how to close it.
 
 export class Overlays {
   constructor() {
     this.items = new Map(); // name -> {isOpen(), close(reason), busy()}
+    this.turns = new Map(); // name -> the agent turn that opened it
   }
 
   /** busy(): true while closing would break something (an order being placed); element():
@@ -26,9 +29,16 @@ export class Overlays {
     return [...this.items].filter(([, o]) => o.isOpen()).map(([name]) => name);
   }
 
-  /** Before `name` opens: every other open overlay closes (or steps aside). */
-  async opening(name, reason = `opening ${name}`) {
+  /** Before `name` opens (by agent turn `turn`, if any): every other open overlay closes (or
+   * steps aside). */
+  async opening(name, reason = `opening ${name}`, turn = null) {
     await this.closeAll(reason, name);
+    if (turn != null) this.turns.set(name, turn); // turn ids are unique: an older entry never matches
+  }
+
+  /** The open overlays agent turn `turn` opened itself. */
+  openedBy(turn) {
+    return turn == null ? [] : this.open().filter((name) => this.turns.get(name) === turn);
   }
 
   /** Closes every open overlay except `keep` (a name or names); false when one could not

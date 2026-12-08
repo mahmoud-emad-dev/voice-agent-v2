@@ -396,6 +396,9 @@ async def test_a_product_named_without_its_brand_overrides_a_category_word_in_th
         {"query": "MacBook Air"},
     )
     assert "category" not in found["applied"] and found["products"][0]["id"] == "NB-LP-001"
+    # A bare model code ("WF-1000XM4", a word of "Sony WF-1000XM4"), but not a size ("256GB").
+    assert [p.name.en for p in CATALOG.name_part("WF-1000XM4")] == ["Sony WF-1000XM4"]
+    assert CATALOG.name_part("256GB") == [] and CATALOG.name_part("5G") == []
 
 
 async def test_a_budget_holds_for_the_later_searches_of_the_same_turn() -> None:
@@ -412,3 +415,12 @@ async def test_a_budget_holds_for_the_later_searches_of_the_same_turn() -> None:
         "max_price"
         not in (await call(tools(), "search_products", {"category": "smartphones"}))["applied"]
     )
+
+
+async def test_an_arabic_turn_gets_the_shops_arabic_names() -> None:
+    arabic = ToolContext(site_id="demo-electronics", session=session(), lang="ar", catalog=CATALOG)
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(arabic, VOCAB)
+    found = await call(t, "search_products", {"query": "Sony WH-1000XM3"})
+    assert found["products"][0]["name_ar"] == "سماعات Sony WH-1000XM3"
+    english = await call(tools(), "search_products", {"query": "Sony WH-1000XM3"})
+    assert "name_ar" not in english["products"][0]  # English turns: no second name

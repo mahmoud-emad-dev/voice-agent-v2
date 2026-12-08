@@ -107,6 +107,11 @@ _SORTS: dict[str, Callable[[Product], tuple[float, ...]]] = {
 }
 
 
+_CODE = re.compile(r"\d")
+_LETTER = re.compile(r"[a-z]")
+_UNIT = re.compile(r"\d+(gb|tb|mah|wh|w|hz|mm|cm|in|mp|k)")
+
+
 class CatalogService:
     def __init__(self, catalog: Catalog) -> None:
         self._catalog = catalog
@@ -167,10 +172,18 @@ class CatalogService:
         ]
 
     def name_part(self, text: str) -> list[Product]:
-        """The products whose name holds the whole text (two words at least): "MacBook Air"
-        is part of "Apple MacBook Air M5", so the text means one of those products."""
+        """The products whose name holds the whole text (two words at least, or one model
+        code with letters and digits): "MacBook Air" is part of "Apple MacBook Air M5", and
+        "QN70F" of "Samsung QN70F 55 2025", so the text means one of those products."""
         part = normalize(text)
-        if len(part.split()) < 2:
+        words = part.split()
+        code = (
+            len(words) == 1
+            and len(part) >= 4
+            and bool(_CODE.search(part) and _LETTER.search(part))
+            and not _UNIT.fullmatch(part)  # "256gb", "65w": a size, not a model
+        )
+        if len(words) < 2 and not code:
             return []
         return [
             p

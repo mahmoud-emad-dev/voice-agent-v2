@@ -59,6 +59,15 @@ _STOP_WORDS = frozenset(
 )
 
 
+# Model words as Arabic speakers write them (after letter folding), read as the English words
+# product names use: "ايفون 17 برو ماكس", "بوز الترا الجيل الثاني" ("Ultra ... (2nd Gen)").
+MODEL_WORDS = {
+    "برو": "pro", "ماكس": "max", "الترا": "ultra", "ميني": "mini", "بلس": "plus",
+    "لايت": "lite", "سبورت": "sport", "الجيل": "gen", "الاول": "1st", "الثاني": "2nd",
+    "الثالث": "3rd", "الرابع": "4th",
+}  # fmt: skip
+
+
 def normalize(text: str, profile: NormalizationProfile | None = None) -> str:
     """Lower-case text with the profile's letter, diacritic and digit folding applied."""
     profile = profile or NormalizationProfile()
@@ -101,6 +110,9 @@ def tokens(text: str, profile: NormalizationProfile | None = None) -> list[str]:
             continue
         if profile.fold_units and raw in UNITS:
             out.append(UNITS[raw])
+            continue
+        if profile.fold_letters and raw in MODEL_WORDS:
+            out.append(MODEL_WORDS[raw])
             continue
         if not is_identifier(raw) and not any(c in raw for c in "-.+"):
             out.append(_stem(raw, profile.light_stem))

@@ -158,6 +158,7 @@ class ProductBrief(BaseModel):
 
     id: str
     name: str
+    name_ar: str | None = None  # Arabic replies only: the shop's Arabic name, said as is
     price: float
     was: float | None = None  # regular price when on sale
     colors: list[str] | None = None
@@ -257,7 +258,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         SearchProductsResult(
             applied=applied,
             total=total,
-            products=[_brief(p, catalog, q) for p in products],
+            products=[_brief(p, catalog, q, ctx.lang) for p in products],
             not_found=missing_product_terms(q.query or "", catalog) or None,
             note=_with_unverified(note, verified),
             terms_verified=verified,
@@ -290,7 +291,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
     named = catalog.named_in(request.query)
     products = list({p.id: p for p in [*named, *products]}.values())[: request.limit]
-    products, _, verified = await _live(ctx, products, len(products), q)
+    products, _, verified = await _live(ctx, products, len(products), q, request.query)
     applied: dict[str, str | float | bool] = {"query": request.query}
     for key, value in (
         ("category", q.category),
@@ -315,7 +316,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         SearchProductsResult(
             applied=applied,
             total=len(products),
-            products=[_brief(p, catalog, q) for p in products],
+            products=[_brief(p, catalog, q, ctx.lang) for p in products],
             not_found=missing_product_terms(request.query, catalog) or None,
             note=_with_unverified(note, verified),
             terms_verified=verified,
@@ -361,17 +362,34 @@ _ALL = 10_000  # "every allowed product" for the filter stage
 
 
 async def _live(
-    ctx: ToolContext, products: list[Product], total: int, q: ProductQuery
+    ctx: ToolContext, products: list[Product], total: int, q: ProductQuery, words: str | None = None
 ) -> tuple[list[Product], int, bool | None]:
     """The products on the shop's live terms, still meeting the query's hard constraints;
     the total less those that no longer do. Unchanged on a site without a shop backend."""
     if ctx.commerce is None:
-        return products, total, None
+        return _in_stock_first(products, words or q.query, q, ctx), total, None
     checked = await live.check(ctx.commerce, products)
     if not checked.verified:
-        return products, total, False
+        return _in_stock_first(products, words or q.query, q, ctx), total, False
     kept = [p for p in checked.products if _catalog(ctx).matches(p, q)]
-    return kept, max(total - (len(products) - len(kept)), len(kept)), True
+    return (
+        _in_stock_first(kept, words or q.query, q, ctx),
+        max(total - (len(products) - len(kept)), len(kept)),
+        True,
+    )
+
+
+def _in_stock_first(
+    products: list[Product], words: str | None, q: ProductQuery, ctx: ToolContext
+) -> list[Product]:
+    """Products that can be bought now ahead of the others, each group in its own order:
+    the first few become the chat cards and the recommendation. An order the visitor asked
+    for (cheapest first...), or a product they named, is kept as it is."""
+    catalog = _catalog(ctx)
+    named = words and (catalog.named_in(words) or catalog.name_part(words))
+    if named or q.sort not in (None, "relevance", "featured"):
+        return products
+    return sorted(products, key=lambda p: p.stock_status != "instock")
 
 
 def _with_unverified(note: str | None, verified: bool | None) -> str | None:
@@ -408,10 +426,22 @@ def retrieval_trace(result: RetrievalResult) -> dict[str, Any]:
     }
 
 
-def _brief(p: Product, catalog: CatalogService, query: ProductQuery) -> ProductBrief:
+def _has_arabic(text: str) -> bool:
+    return any("\u0600" <= ch <= "\u06ff" for ch in text)
+
+
+def _brief(
+    p: Product, catalog: CatalogService, query: ProductQuery, lang: str = "en"
+) -> ProductBrief:
+    # An Arabic reply names a product by its Arabic name when the shop gives one: read from
+    # the English name, Arabic replies spelled names in Latin.
+    arabic = (
+        p.name.ar if lang == "ar" and p.name.ar != p.name.en and _has_arabic(p.name.ar) else None
+    )
     brief = ProductBrief(
         id=p.id,
         name=p.name.en,
+        name_ar=arabic,
         price=p.price,
         was=p.regular_price if p.on_sale else None,
         colors=[catalog.color_name(c) for c in p.colors[:4]] or None,
@@ -502,6 +532,42 @@ def _stock(status: str) -> Unavailable | None:
 # ---- get_product ----------------------------------------------------------------------
 
 
+class ProductReview(BaseModel):
+    basis: str = "reviewer findings (say who found it), not shop specifications"
+    against: str  # "<id> <name>" of the product it was researched against
+    findings: list[str]  # "criterion: this product (other: the alternative's)"
+    advice: list[str] = []  # when this product suits whom, and its trade-off
+    sources: list[str]
+    avoid: str | None = None
+
+
+def _reviews(p: Product, ctx: ToolContext) -> list[ProductReview] | None:
+    if ctx.reviews is None:
+        return None
+    out = []
+    for pair, col in ctx.reviews.with_product(p.id):
+        other = pair.skus[1 - col]
+        found = ctx.catalog.find(other) if ctx.catalog else None
+        out.append(
+            ProductReview(
+                against=f"{other} {found.name.en}" if found else other,
+                findings=[
+                    f"{c.label.get(ctx.lang)}: {c.values[col].get(ctx.lang)} "
+                    f"(other: {c.values[1 - col].get(ctx.lang)})"
+                    for c in pair.criteria
+                ],
+                advice=[
+                    f"{a.when.get(ctx.lang)} — {a.tradeoff.get(ctx.lang)}"
+                    for a in pair.advice
+                    if a.sku == p.id
+                ],
+                sources=[src.title for src in pair.sources],
+                avoid=pair.avoid,
+            )
+        )
+    return out or None
+
+
 class GetProductArgs(_Args):
     product_id: str = Field(
         min_length=1,
@@ -545,6 +611,9 @@ class ProductDetails(BaseModel):
     in_box: list[str] | None = None
     works_with: list[str] | None = None
     specs_source: str | None = None
+    # Attributed review research on this product against a close alternative: opinion and
+    # test results with their source, never specifications of the product.
+    reviews: list[ProductReview] | None = None
 
 
 async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
@@ -598,6 +667,7 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             in_box=notes.in_box or None,
             works_with=notes.works_with or None,
             specs_source=notes.specs_source,
+            reviews=_reviews(p, ctx),
         ),
         (ProductViewed(product_id=p.id, product=catalog.product_cue(p)),),
     )

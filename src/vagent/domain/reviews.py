@@ -64,3 +64,7 @@ class ReviewBook(_Model):
             if list(p.skus) == skus[::-1]:
                 return p, True
         return None
+
+    def with_product(self, sku: str) -> list[tuple[ReviewPair, int]]:
+        """The research pairs that include this product, with its column in each."""
+        return [(p, p.skus.index(sku)) for p in self.pairs if sku in p.skus]

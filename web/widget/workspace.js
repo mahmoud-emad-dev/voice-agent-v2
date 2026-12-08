@@ -38,6 +38,13 @@ export class Workspace {
     this.backdrop.addEventListener("click", () => this.w.expand(false));
     this.backdrop.addEventListener("wheel", (e) => e.preventDefault(), { passive: false });
     this.panel.addEventListener("keydown", (e) => this.keydown(e));
+    // Focus can fall back to the page's body (a surface re-rendered under it, a click on the
+    // backdrop): keys there still belong to the workspace while it is modal, except while the
+    // shop's own preview is open over it (its Esc is its own).
+    document.addEventListener("keydown", (e) => {
+      if (e.composedPath().includes(this.w) || this.w.host?.quickViewContext?.().element?.open) return;
+      this.keydown(e);
+    });
     // Comparison and checkout close themselves; the surface follows their open state.
     new MutationObserver(() => this.sync()).observe(this.surface, { subtree: true, childList: true, attributeFilter: ["open", "hidden"] });
   }

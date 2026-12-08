@@ -1,7 +1,8 @@
 // The comparison surface presents only resolved data, in canonical SKU and criterion order.
 import { productImage } from "./media.js";
 import { formatMoney } from "./render.js";
-export const COMPARISON = new Set(["show_comparison", "focus_criterion", "next_comparison_criterion", "close_comparison"]);
+export const COMPARISON = new Set(["show_comparison", "focus_criterion", "next_comparison_criterion", "previous_comparison_criterion",
+                                   "close_comparison"]);
 
 const COPY = {
   en: {
@@ -9,7 +10,7 @@ const COPY = {
     differences: "Differences only", none: "No confirmed differences in these criteria.",
     inStock: "In stock", outOfStock: "Out of stock", backorder: "On backorder", stockUnknown: "Stock unknown", priceUnknown: "Price unknown",
     preview: "Quick View", product: "View product", articleLink: "Read the comparison", native: "Open full comparison",
-    previous: "Previous", next: "Next", chat: "Back to chat", resume: "Resume comparison", count: (n) => `${n} products`,
+    previous: "Previous", next: "Next", chat: "Ask the assistant", resume: "Resume comparison", count: (n) => `${n} products`,
     quick: "Quick comparison", guided: "Guided comparison", full: "Full specifications",
     needs: "Needs-based comparison", article: "Comparison article",
   },
@@ -18,7 +19,7 @@ const COPY = {
     differences: "الاختلافات فقط", none: "لا توجد اختلافات مؤكدة في هذه المعايير.",
     inStock: "متوفر", outOfStock: "غير متوفر", backorder: "متاح بالطلب المسبق", stockUnknown: "التوفر غير معروف", priceUnknown: "السعر غير معروف",
     preview: "عرض سريع", product: "عرض المنتج", articleLink: "اقرأ المقارنة", native: "افتح المقارنة الكاملة",
-    previous: "السابق", next: "التالي", chat: "العودة للمحادثة", resume: "متابعة المقارنة", count: (n) => `${n} منتجات`,
+    previous: "السابق", next: "التالي", chat: "اسأل المساعد", resume: "متابعة المقارنة", count: (n) => `${n} منتجات`,
     quick: "مقارنة سريعة", guided: "مقارنة موجّهة", full: "المواصفات الكاملة",
     needs: "مقارنة حسب احتياجاتك", article: "مقال المقارنة",
   },
@@ -95,9 +96,10 @@ const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class Comparison {
   /** embed() returns the workspace element to render in (a non-modal part of it), or null for
-   * the usual top-layer dialog over the page. */
-  constructor(root, { language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct, embed = () => null }) {
-    Object.assign(this, { root, language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct, embed });
+   * the usual top-layer dialog over the page. openChat(): true when the conversation can show
+   * beside the comparison (the workspace); otherwise the comparison steps aside for the chat. */
+  constructor(root, { language, change, backToChat, openChat = () => false, quickView, canQuickView, quickViewOpen, openProduct, embed = () => null }) {
+    Object.assign(this, { root, language, change, backToChat, openChat, quickView, canQuickView, quickViewOpen, openProduct, embed });
     this.revision = 0;
     this.cueEpoch = 0;
     this.dialog = node("dialog", "va-comparison");
@@ -199,13 +201,15 @@ export class Comparison {
     }
 
     const c = this.command;
-    if (!c || c.comparison_id !== command.comparison_id) return { status: "stale", detail: "comparison changed" };
-    if (type === "close_comparison") {
+    // "Close the comparison" means the one on screen, whatever id the request carries.
+    if (type === "close_comparison" && c) {
       this.dismiss();
       return { status: "done", detail: c.comparison_id };
     }
+    if (!c || c.comparison_id !== command.comparison_id) return { status: "stale", detail: "comparison changed" };
     if (this.quickViewOpen()) return { status: "stale", detail: "quick view is open" };
-    const criterion = type === "next_comparison_criterion" ? this.step(1) : command.criterion;
+    const criterion = type === "next_comparison_criterion" ? this.step(1)
+      : type === "previous_comparison_criterion" ? this.step(-1) : command.criterion;
     const productId = command.product_id;
     if (criterion && !this.visibleRows().some((r) => r.criterion === criterion)) {
       return { status: "skipped", detail: "criterion unavailable or filtered" };
@@ -367,7 +371,7 @@ export class Comparison {
 
     const foot = node("div", "va-comparison-footer");
     const links = node("div", "va-comparison-links");
-    links.append(button("chat", t.chat, () => this.suspend()));
+    links.append(button("chat", t.chat, () => this.openChat() || this.suspend()));
     for (const [action, raw, label] of [["article", c.article_url, t.articleLink], ["native", c.native_url, t.native]]) {
       const href = safeUrl(raw);
       if (!href) continue;

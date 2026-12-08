@@ -171,6 +171,10 @@ class WidgetTheme(BaseModel):
     visualizer: Literal["ring", "radial"] | None = None
 
 
+# The widget's presentations (web/widget/app.js view()), smallest to largest.
+WidgetView = Literal["closed", "ambient", "compact", "standard", "expanded"]
+
+
 class Site(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -178,6 +182,9 @@ class Site(BaseModel):
     # The tenant (customer) that owns the site and every visitor, session and preference on it.
     tenant_id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")
     name: str = Field(min_length=1)
+    # The name the widget's welcome card shows in each language; None: `name`.
+    name_ar: str | None = Field(default=None, min_length=1, max_length=60)
+    name_en: str | None = Field(default=None, min_length=1, max_length=60)
     kind: str = Field(min_length=1)  # e.g. "online perfume shop"
     country: str = Field(pattern=r"^[A-Z]{2}$")
     currency: str = Field(pattern=r"^[A-Z]{3}$")
@@ -224,6 +231,17 @@ class Site(BaseModel):
     greeting: Greeting | None = None
     # The widget's look on this site; None: the neutral default.
     theme: WidgetTheme | None = None
+    # The widget views a visitor can reach here; one not listed is never shown (its button is
+    # hidden, and the widget steps to the nearest listed view). The launcher and the panel
+    # (closed, standard) are always there.
+    views: list[WidgetView] = ["closed", "ambient", "compact", "standard", "expanded"]
+
+    @field_validator("views")
+    @classmethod
+    def _views_keep_launcher_and_panel(cls, views: list[WidgetView]) -> list[WidgetView]:
+        if not {"closed", "standard"} <= set(views) or len(set(views)) < len(views):
+            raise ValueError("list each view once; closed and standard are always there")
+        return views
 
     @field_validator("roles")
     @classmethod

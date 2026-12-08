@@ -60,6 +60,7 @@ first message.
 | `addToCart(productId, {quantity, options})` | optional: add the line to the page's own cart after the visitor confirmed it in the widget; `{ok}` or `{ok: false, error}` |
 | `cartToken()` | optional, headless WooCommerce storefronts: `Promise<string \| null>`, this browser's Store API `Cart-Token`. Without it the widget reads `/wp-json/wc/store/v1/cart` on the page's own origin, which only a WordPress-served page has |
 | `cartSkus()` | optional, with `cartToken`: `Promise<string[] \| null>`, the SKUs in this browser's cart, read before the widget says "added" |
+| `imageUrl(url)` | optional, for a site that serves the shop's product pictures itself: the address to load instead. Every product picture the widget shows (cards, comparison, checkout, workspace) goes through it, the shop's own picture and its fallback alike; a throw or an empty answer keeps the original |
 | `mount(element)` | optional: place the widget's element in a slot of your own |
 | `openPage(path)` | optional (sites with pages to send the visitor to, such as a help site): open this page of the site |
 | `locateSection(anchor)` | optional: the element of this section of the current page, or `null` |
@@ -255,6 +256,14 @@ is dragged by its header or moved with Alt + arrow keys, always inside the windo
 click on the header puts it back in its corner. `agent-widget` carries `data-phase`
 (`launcher`, `idle`, `opening`, `listening`, `hearing`, `thinking`, `speaking`,
 `interrupted`, `reconnecting`, `error`, `text-fallback`) for a site's own styling or tests.
+
+The site profile may list the views a visitor can reach (`views`, a subset of `closed`,
+`ambient`, `compact`, `standard`, `expanded`; `closed` and `standard` always included; the
+default is all five). A view left out loses its button (expand, minimise) and is never shown:
+a request for it, from the agent, the host or the widget's own placement, goes to the
+nearest listed view (expanded and compact to standard; ambient to compact, else voice ends
+with the panel), and a stored view the site does not list is not restored. The welcome card
+shows the site profile's `name_ar` or `name_en` for the widget's language, else its `name`.
 
 ## Page state the widget adds
 

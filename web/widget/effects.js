@@ -167,10 +167,17 @@ export class Effects {
       }
       return { status: "stale", detail: expired };
     }
+    const before = ON_PAGE.has(command.type) ? await this.route() : null;
     const outcome = await this.execute(command, where);
-    if (ON_PAGE.has(command.type) && ["done", "partial"].includes(outcome.status) && !outcome.confirmation) {
-      this.moves += 1;
-      this.trail = [...this.trail, { n: this.moves, route: await this.route() }].slice(-20);
+    if (ON_PAGE.has(command.type)) {
+      // A page the agent's command opened is the agent's, whatever its ack says (a search the
+      // shop shows with none of the wanted products still moved the page): later commands of
+      // the turn are not dropped as if the visitor had moved it.
+      const now = await this.route();
+      if (["done", "partial"].includes(outcome.status) && !outcome.confirmation || now !== before) {
+        this.moves += 1;
+        this.trail = [...this.trail, { n: this.moves, route: now }].slice(-20);
+      }
     }
     return outcome;
   }
@@ -188,7 +195,8 @@ export class Effects {
 
   async execute(command, where) {
     try {
-      await this.coordinate(command);
+      const covered = await this.coordinate(command, where.turn);
+      if (covered) return { status: "skipped", detail: `covered by ${covered}` };
       // The workspace (expanded view) covers the page: products are shown and pointed at
       // inside it, never framed on the page behind it.
       const inside = this.workspace?.active ? this.inWorkspace(command, where) : null;
@@ -234,18 +242,23 @@ export class Effects {
   }
 
   /** Overlays (overlays.js) before a command: the one it opens replaces the others, and a
-   * command aimed at what an overlay covers (the listing, the conversation's cards) closes it. */
-  async coordinate(command) {
+   * command aimed at what an overlay covers (the listing, the conversation's cards) closes it,
+   * unless this same turn opened that overlay: then the overlay stays, and a pointer at what it
+   * covers returns the overlay's name (the command is skipped, never acked as seen). */
+  async coordinate(command, turn = null) {
     const o = this.overlays;
     if (!o) return;
     const type = command.type, inside = !!this.workspace?.active;
     const opens = type === "open_quick_view" || type === "navigate" && command.page === "quick_view" ? (inside ? "product_sheet" : "quick_view")
       : type === "show_comparison" ? "comparison"
       : type === "open_cart" || type === "navigate" && ["cart", "guided_checkout"].includes(command.page) ? "checkout" : null;
-    if (opens) return o.opening(opens);
+    if (opens) return void await o.opening(opens, undefined, turn);
     const behind = ["show_products", "highlight_products", "highlight_section", "go_to_page", "show_product_preview"].includes(type) ||
       type === "navigate" && !["quick_view", "cart", "guided_checkout"].includes(command.page);
-    if (behind) await o.closeAll(`${type} needs what it covers`);
+    if (!behind) return null;
+    const ours = o.openedBy(turn);
+    await o.closeAll(`${type} needs what it covers`, ours);
+    return ours.length && PACED.has(type) ? ours[0] : null;
   }
 
   /** A command's outcome while the workspace shows, or null when it runs as usual. */

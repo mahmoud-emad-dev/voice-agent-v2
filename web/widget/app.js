@@ -4,7 +4,7 @@
 // through host.js, and to the agent only through stream.js. All text is set with
 // textContent; nothing from the server or the page is ever parsed as HTML.
 
-import { productImage } from "./media.js";
+import { productImage, useImageHost } from "./media.js";
 import { COMPARISON, Comparison } from "./comparison.js";
 import { GuidedCheckout } from "./checkout.js";
 import { Effects, PACED, QUICK_VIEW, configureLook } from "./effects.js";
@@ -33,6 +33,11 @@ const INTERRUPT_BEAT_MS = 700;
 // A cart offer outside the panel (the chip by the launcher or the compact bar): unanswered
 // for this long it goes, as a "Not now"; its answer stays readable for a moment.
 const CHIP_MS = 20000;
+// The five views (view()); a site may list fewer (bootstrap `views`). A view it does not list
+// is never shown: a request for it goes to the nearest one listed. closed and standard are
+// always listed (the server checks).
+const VIEWS = ["closed", "ambient", "compact", "standard", "expanded"];
+const NEAREST = { expanded: ["standard"], compact: ["standard"], ambient: ["compact", "closed"] };
 const CHIP_ANSWER_MS = 3500;
 // Static icons (inline SVG, currentColor): no emoji font differences between phones.
 const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
@@ -184,6 +189,7 @@ class AgentWidget extends HTMLElement {
   connectedCallback() {
     if (this.shadowRoot) return;
     this.host = findHost();
+    useImageHost(this.host);
     this.api = new AgentApi(API, SITE, this.host);
     this.api.retryForget().catch(() => {}); // a delete left pending on an earlier visit
     this.sessionKey = `vagent:${SITE}:session`;
@@ -219,7 +225,8 @@ class AgentWidget extends HTMLElement {
     this.host?.onChange((page) => this.pageChanged(page));
     this.host?.bindQuickViewModes?.({
       get: () => this.preferredView(),
-      set: (mode) => {
+      set: (wanted) => {
+        const mode = this.nearestView(wanted);
         if (mode === "ambient" || mode === "closed") return this.toggle(false);
         if (this.ui.panel.hidden) this.toggle(true);
         this.expand(mode === "expanded");
@@ -334,6 +341,14 @@ class AgentWidget extends HTMLElement {
         if (this.voice?.active && this.page) this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
       },
       backToChat: () => { if (this.ui.panel.hidden) this.toggle(true); },
+      // The visitor wants to talk while comparing: the workspace shows the comparison with the
+      // composer under it (an over-the-page modal makes the chat unreachable).
+      openChat: () => {
+        if (!this.workspace.active && !(this.placement.movable && this.allows("expanded"))) return false;
+        if (!this.workspace.active) this.expand(true);
+        this.ui.input.focus({ preventScroll: true });
+        return true;
+      },
       canQuickView: () => !!this.host?.quickView,
       quickViewOpen: () => !!this.page?.quick_view,
       quickView: async (id) => {
@@ -368,13 +383,15 @@ class AgentWidget extends HTMLElement {
       if (!path.includes(this)) this.overlays.outside(path);
     }, true);
     this.effects.onCheckout = (step, orderId) => {
-      if (this.placement.movable && this.view() !== "expanded") {
+      if (this.placement.movable && this.allows("expanded") && this.view() !== "expanded") {
         this.expand(true);
         this.checkoutWorkspace = true;
       }
       // One overlay at a time: the checkout replaces a preview or comparison (not itself).
       this.overlays.opening("checkout");
-      return this.checkout.show(step, orderId);
+      const shown = this.checkout.show(step, orderId);
+      this.refresh(); // it is open now (a phone folds the chat sheet under it)
+      return shown;
     };
     this.ui.launcher.addEventListener("click", () => {
       if (this.minimised) return this.minimise(false);
@@ -413,7 +430,11 @@ class AgentWidget extends HTMLElement {
     });
     this.placement = new Placement(this, `vagent:${SITE}:pos`);
     this.toasts = new Toasts(root, () => this.t.dismiss);
-    this.expanded = sessionStorage.getItem(`vagent:${SITE}:expanded`) === "1";
+    let views = null;
+    try { views = JSON.parse(localStorage.getItem(`vagent:${SITE}:views`)); } catch { /* none yet */ }
+    this.applyViews(views);
+    // A stored workspace this site no longer allows is not restored.
+    this.expanded = sessionStorage.getItem(`vagent:${SITE}:expanded`) === "1" && this.allows("expanded");
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem(`vagent:${SITE}:theme`)); } catch { /* none yet */ }
     this.dataset.side = this.placement.side(cached?.side);
@@ -544,6 +565,12 @@ class AgentWidget extends HTMLElement {
   }
 
   toggle(open) {
+    // Closing with voice on is ambient; where the site does not list it, the compact bar
+    // keeps voice in sight, else voice ends with the panel.
+    if (!open && this.voice?.active && !this.allows("ambient")) {
+      if (this.allows("compact") && !this.ui.panel.hidden) return this.minimise(true);
+      this.endVoice();
+    }
     // Closing while voice is on keeps the conversation going (ambient): the launcher stays,
     // lit, with mute and end beside it.
     // Opening while the agent is unreachable starts one recovery cycle.
@@ -569,7 +596,7 @@ class AgentWidget extends HTMLElement {
 
   /** Out of the way without ending anything: the pill shows the state and reopens the panel. */
   minimise(on) {
-    if (this.ui.panel.hidden && !this.minimised) return;
+    if ((this.ui.panel.hidden && !this.minimised) || (on && !this.allows("compact"))) return;
     this.minimised = on;
     this.refresh();
     if (on) this.ui.pillOpen.focus();
@@ -1274,7 +1301,13 @@ class AgentWidget extends HTMLElement {
           return;
         }
         words = words.then(() => this.voice?.whenHeard(turn)).then(() => {
+          // A new turn's words never join the last reply's bubble (its turn_done may come later).
+          if (said && turn && said.dataset.turn && said.dataset.turn !== turn) {
+            if (said.textContent) this.saveLog("assistant", said.textContent);
+            said = null;
+          }
           said = bubble("assistant", said, text);
+          if (turn) said.dataset.turn = turn;
           this.stageCaption("assistant", said.textContent);
         });
       },
@@ -1314,9 +1347,10 @@ class AgentWidget extends HTMLElement {
         this.interruptTimer = setTimeout(() => { this.interruptTimer = null; this.refresh(); }, INTERRUPT_BEAT_MS);
         this.refresh();
       },
-      turn_done: () => {
+      turn_done: (msg) => {
         if (!this.voice?.timedReplies && greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
-        words = words.then(finish);
+        // A late turn_done of an earlier reply leaves the newer reply's bubble open.
+        words = words.then(() => { if (!(msg?.turn_id && said?.dataset.turn && said.dataset.turn !== msg.turn_id)) finish(); });
         delete this.dataset.thinking;
         this.refresh();
       },
@@ -1475,7 +1509,32 @@ class AgentWidget extends HTMLElement {
     const preferred = this.preferredView();
     // The top-layer dialog owns the screen; the normal placement ladder's compact
     // step is temporary and does not change the visitor's preference or saved position.
-    return preferred === "standard" && (this.page?.quick_view || this.effects?.comparison?.open) ? "compact" : preferred;
+    // On a phone the guided checkout is a bottom sheet of its own: the chat sheet folds the same way.
+    const covering = this.page?.quick_view || this.effects?.comparison?.open || this.checkout?.open && !this.placement.movable;
+    return preferred === "standard" && this.allows("compact") && covering ? "compact" : preferred;
+  }
+
+  /** The site's views (bootstrap `views`, kept for the next first paint); null: all five. A
+   * view left out loses its button, and a view showing now that is left out steps down. */
+  applyViews(list) {
+    const views = Array.isArray(list) ? list.filter((v) => VIEWS.includes(v)) : [];
+    this.views = new Set(views.length ? [...views, "closed", "standard"] : VIEWS);
+    try { localStorage.setItem(`vagent:${SITE}:views`, JSON.stringify([...this.views])); } catch { /* storage blocked */ }
+    this.ui.expand.hidden = !this.allows("expanded");
+    this.ui.minimise.hidden = !this.allows("compact");
+    if (this.expanded && !this.allows("expanded")) this.expand(false);
+    if (this.minimised && !this.allows("compact")) this.minimise(false);
+    if (this.dataset.view === "ambient" && !this.allows("ambient")) this.toggle(false);
+  }
+
+  allows(view) {
+    return this.views?.has(view) ?? true;
+  }
+
+  /** `view` if this site lists it, else the nearest one it does. */
+  nearestView(view) {
+    if (this.allows(view)) return view;
+    return (NEAREST[view] || []).find((v) => this.allows(v)) ?? "standard";
   }
 
   preferredView() {
@@ -1487,6 +1546,7 @@ class AgentWidget extends HTMLElement {
   /** The workspace on or off. Leaving it restores the view the visitor had before (standard,
    * compact or ambient); the conversation, voice and placement are never touched. */
   expand(on) {
+    if (on && !this.allows("expanded")) return;
     if (on === this.expanded && on === (this.view() === "expanded")) return;
     const before = this.preferredView();
     if (on && before !== "expanded") this.beforeExpand = before;
@@ -1552,7 +1612,7 @@ class AgentWidget extends HTMLElement {
   /** A framed product is still under the panel: fold to the compact bar, and come back to the
    * panel once the highlight is over (unless the visitor changed the view meanwhile). */
   autoCompact() {
-    if (this.view() !== "standard") return;
+    if (this.view() !== "standard" || !this.allows("compact")) return;
     this.minimise(true);
     this.autoCompacted = true;
     this.autoCompactCount = (this.autoCompactCount || 0) + 1;
@@ -1702,10 +1762,8 @@ class AgentWidget extends HTMLElement {
     }
     this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
     this.applyTheme(this.api.theme);
-    this.relanguageWelcome(); // the site's words, voice and suggestions are known now
-    // A card restored on load was drawn before the site's name arrived.
-    const name = this.ui.log.querySelector(".msg.welcome strong");
-    if (name && this.api.siteName) name.textContent = this.api.siteName;
+    this.applyViews(this.api.views);
+    this.relanguageWelcome(); // the site's words, name, voice and suggestions are known now
     const g = this.api.greeting;
     if (!g) return;
     if (!this.ui.panel.hidden) this.greetOnOpen(); // opened before the site's words arrived
@@ -1721,6 +1779,11 @@ class AgentWidget extends HTMLElement {
     sessionStorage.setItem(key, "1");
     this.welcomeCard(false, this.greetingText(), true);
     this.status.set({ greeting: "shown_on_open" });
+  }
+
+  /** The site's name in the widget's language (site profile name_ar / name_en), else its name. */
+  siteTitle() {
+    return this.api.siteNames?.[this.lang] || this.api.siteName || this.t.title;
   }
 
   /** The welcome card: the first thing in a conversation, set apart from replies (the site's
@@ -1740,7 +1803,7 @@ class AgentWidget extends HTMLElement {
       wave.className = "welcome-wave";
       wave.textContent = "👋";
       const name = document.createElement("strong");
-      name.textContent = this.api.siteName || this.t.title;
+      name.textContent = this.siteTitle();
       head.append(wave, name);
       const body = document.createElement("p");
       body.className = "welcome-text";
@@ -1798,6 +1861,8 @@ class AgentWidget extends HTMLElement {
   relanguageWelcome() {
     const card = this.ui.log?.querySelector(".msg.welcome");
     if (!card) return;
+    const name = card.querySelector(".welcome-head strong");
+    if (name) name.textContent = this.siteTitle();
     const words = this.greetingText();
     this.paintWelcome(card);
     if (card.dataset.words === words) return;
@@ -1871,9 +1936,10 @@ class AgentWidget extends HTMLElement {
     const side = this.dataset.side;
     // Closed (or ambient), the panel it would open decides the side; open, a covered view steps
     // down: standard or expanded, then compact, then (voice on) ambient.
-    const ladder = { standard: ["standard", "compact"], expanded: ["expanded", "compact"], compact: ["compact"] }[chosen];
+    const ladder = { standard: ["standard", "compact"], expanded: ["expanded", "compact"], compact: ["compact"] }[chosen]
+      ?.filter((v) => v === chosen || this.allows(v)); // only the site's views
     if (!ladder) return this.moveSide(p.fit(this.expanded ? "expanded" : "standard", side, regions) ?? side);
-    if (this.voice?.active) ladder.push("ambient");
+    if (this.voice?.active && this.allows("ambient")) ladder.push("ambient");
     for (const [i, view] of ladder.entries()) {
       // Back up to a larger view only with a clear margin, so a borderline page does not flap.
       const fits = p.fit(view, side, regions, this.autoView && i < ladder.indexOf(now) ? 0.03 : undefined);

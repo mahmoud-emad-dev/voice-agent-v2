@@ -195,7 +195,12 @@ export class Placement {
   }
 
   track(e, box, { vertical = false, slide, finish } = {}) {
-    if (e.button !== 0 || !e.isPrimary || this.tracking) return;
+    if (e.button !== 0 || !e.isPrimary) return;
+    // A new press while a drag still tracks: that drag's release was lost (released outside the
+    // window, a swallowed pointerup). It ends where it last moved, and this press starts fresh,
+    // so the visitor's tap is not taken for the old drag's end (and its click not dropped).
+    if (this.tracking) this.endTrack?.();
+    if (this.tracking) return;
     const part = e.currentTarget;
     this.suppressClick = null;
     if (part !== this.w.ui.launcher && e.target.closest("button:not(.pill-open)")) return;
@@ -209,8 +214,10 @@ export class Placement {
     // Keep a compact tap aimed at its open button; capture still bubbles moves to the bar.
     const capture = e.target.closest(".pill-open") || part;
     capture.setPointerCapture(pointer);
+    let last = e;
     const move = (m) => {
       if (m.pointerId !== pointer) return;
+      last = m;
       const dx = m.clientX - start.x;
       const dy = m.clientY - start.y;
       if (!axis) {
@@ -223,6 +230,7 @@ export class Placement {
     };
     const up = (u) => {
       if (u.pointerId !== pointer) return;
+      this.endTrack = null;
       const cancelled = u.type !== "pointerup";
       if (!cancelled) move(u);
       part.removeEventListener("pointermove", move);
@@ -240,6 +248,7 @@ export class Placement {
     };
     part.addEventListener("pointermove", move);
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) part.addEventListener(type, up);
+    this.endTrack = () => up({ pointerId: pointer, type: "pointerup", clientX: last.clientX, clientY: last.clientY });
   }
 
   /** Fit the phone sheet to what the visitor actually sees (the visual viewport): the on-screen

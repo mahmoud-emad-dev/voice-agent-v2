@@ -28,7 +28,7 @@ from vagent.application.identity import InvalidToken, VisitorTokens
 from vagent.application.ports import VisitorStore
 from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.sessions import Scope
-from vagent.domain.sites import Greeting, Site, WidgetTheme
+from vagent.domain.sites import Greeting, Site, WidgetTheme, WidgetView
 
 router = APIRouter(prefix="/api/v1/widget", tags=["widget"])
 
@@ -83,6 +83,11 @@ class VisitorToken(BaseModel):
     greeting: Greeting | None = None
     returning: bool = False
     site_name: str = ""  # shown on the widget's welcome card
+    # The same, per language (the widget shows the one of its language, else site_name).
+    site_name_ar: str | None = None
+    site_name_en: str | None = None
+    # The views a visitor can reach on this site (domain/sites.py Site.views).
+    views: list[WidgetView] = []
     # The widget's language until the visitor picks one with its switch (the site's own).
     language: Literal["ar", "en"] = "ar"
     theme: WidgetTheme | None = None  # the site's colours, type and side for the widget
@@ -129,6 +134,9 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         greeting=site.greeting,
         returning=returning,
         site_name=site.name,
+        site_name_ar=site.name_ar,
+        site_name_en=site.name_en,
+        views=site.views,
         language=site.primary_language,
         theme=site.theme,
     )

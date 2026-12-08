@@ -6,6 +6,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from vagent.application.page_context import SALIENT_TURNS
+from vagent.application.retrieval.query import ProductFilters
 from vagent.application.services.catalog import CatalogError
 from vagent.application.services.comparison import criterion_key, resolve_comparison
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
@@ -36,7 +37,50 @@ class CompareResult(Comparison):
     review: ReviewNotes | None = None
 
 
-def _resolve(ctx: ToolContext, item: str) -> str:
+class _Unclear(Exception):
+    """A name that is not exact, with the closest products the shop sells."""
+
+    def __init__(self, near: list[str]) -> None:
+        self.near = near
+
+
+async def _resolve_all(ctx: ToolContext, items: list[str]) -> list[str]:
+    """Every item resolved, or one refusal that also names the products found: told only
+    about the name it could not match, the model said the shop lacked the one it matched."""
+    assert ctx.catalog is not None
+    catalog = ctx.catalog
+    resolved: list[str | list[str]] = []
+    for item in items:
+        try:
+            resolved.append(await _resolve(ctx, item))
+        except _Unclear as error:
+            resolved.append(error.near)
+    # "Bose Ultra 2nd Gen" beside the Sony WH-1000XM6: of the closest products, the only one
+    # of the same kind as every product named exactly is what they mean, not the earbuds.
+    kinds = [catalog.get(i).category for i in resolved if isinstance(i, str) and catalog.find(i)]
+    ids: list[str] = []
+    unclear: list[str] = []
+    for item, entry in zip(items, resolved, strict=True):
+        if isinstance(entry, str):
+            ids.append(entry)
+            continue
+        same = [i for i in entry if kinds and all(k == catalog.get(i).category for k in kinds)]
+        if len(same) == 1:
+            ids.append(same[0])
+            continue
+        names = "; ".join(f"{i} {catalog.get(i).name.en}" for i in entry)
+        unclear.append(
+            f"{item.strip()!r} is not an exact product name, but the shop sells: {names}. "
+            "If one plainly is what they named, call again with its id; otherwise ask which."
+        )
+    if not unclear:
+        return ids
+    found = [f"{i} {p.name.en}" for i in ids if (p := catalog.find(i))]
+    sold = f" Found and sold: {'; '.join(found)}." if found else ""
+    raise CatalogError("unknown_product", " ".join(unclear) + sold)
+
+
+async def _resolve(ctx: ToolContext, item: str) -> str:
     """A SKU, or the one product an exact name means. Comparing by name spares the model a
     search per product, whose listings would crowd out the pair being compared."""
     assert ctx.catalog is not None
@@ -50,7 +94,13 @@ def _resolve(ctx: ToolContext, item: str) -> str:
     if len(matches) == 1:
         return matches.pop()
     if matches:
-        raise CatalogError("unknown_product", f"{item.strip()!r} names several products; ask which")
+        raise _Unclear(sorted(matches))
+    if ctx.retrieval and " " in item.strip():  # words, not a SKU
+        # Not an exact name ("Bose QC Ultra الجيل الثاني"): the closest products, never one
+        # substituted silently.
+        near = await ctx.retrieval.products.retrieve(item, ProductFilters(), limit=3)
+        if close := [h.id for h in near.hits if ctx.catalog.find(h.id)]:
+            raise _Unclear(close)
     return item  # not a name: the comparison reports the unknown SKU
 
 
@@ -121,7 +171,7 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         ids = list(recent.product_ids[:2])
     else:
         assert args.product_ids
-        ids = [_resolve(ctx, item) for item in args.product_ids.split(",")]
+        ids = await _resolve_all(ctx, args.product_ids.split(","))
     review, notes = _review_notes(ctx, ids)
     comparison = await resolve_comparison(
         ctx.catalog,

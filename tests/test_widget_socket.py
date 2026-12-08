@@ -316,6 +316,42 @@ side = "left"
     assert plain["theme"] is None
 
 
+def test_bootstrap_hands_the_widget_its_names_and_views(tmp_path: Path) -> None:
+    extra = tmp_path / "sites.toml"
+    extra.write_text(
+        SITES + 'name_ar = "متجر إكس"\nname_en = "X Store"\nviews = ["closed", "standard"]\n',
+        encoding="utf-8",
+    )
+    settings = Settings(
+        _env_file=None,
+        observability={"turn_ledger_path": tmp_path / "t.jsonl"},
+        sites={"extra_file": extra},
+    )
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        got = client.post(
+            "/api/v1/widget/bootstrap", json={"site_id": "shop-x"}, headers={"Origin": SHOP}
+        ).json()
+        plain = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-perfume"}).json()
+    assert (got["site_name_ar"], got["site_name_en"]) == ("متجر إكس", "X Store")
+    assert got["views"] == ["closed", "standard"]
+    assert plain["site_name_en"] is None and len(plain["views"]) == 5  # the default: all five
+
+
+@pytest.mark.parametrize(
+    "views", [["standard"], ["closed", "compact"], ["closed", "standard", "standard"]]
+)
+def test_the_launcher_and_panel_views_are_always_listed(views: list[str]) -> None:
+    from pydantic import ValidationError
+
+    from vagent.domain.sites import Site
+
+    fields = {"site_id": "s", "tenant_id": "s", "name": "S", "kind": "shop", "country": "EG",
+              "currency": "EGP", "primary_language": "ar", "tone": "brief",
+              "capabilities": ["help"]}  # fmt: skip
+    with pytest.raises(ValidationError):
+        Site.model_validate({**fields, "views": views})
+
+
 @pytest.mark.parametrize(
     "bad",
     [

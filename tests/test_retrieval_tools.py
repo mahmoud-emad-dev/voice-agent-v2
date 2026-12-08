@@ -18,7 +18,9 @@ from vagent.application.retrieval.service import (
     policy_retriever,
     product_retriever,
 )
-from vagent.application.services.catalog import CatalogService
+from vagent.application.retrieval.text import tokens
+from vagent.application.services.catalog import CatalogError, CatalogService
+from vagent.application.tools.comparison import CompareProductsArgs, compare_products
 from vagent.application.tools.shop import (
     GetPolicyArgs,
     SearchProductsArgs,
@@ -360,3 +362,43 @@ def test_a_product_named_in_full_is_found_even_outside_a_guessed_category() -> N
 
     assert result["products"][0]["id"] == "NB-EB-012"
     assert "note" not in result
+
+
+def test_products_that_can_be_bought_now_come_before_sold_out_ones() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    before, _ = run_search(ctx, query="noise cancelling headphones")
+    first = catalog.get(before["products"][0]["id"])
+    sold_out = first.model_copy(update={"variants": [], "stock_status": "outofstock"})
+    products = [sold_out if p.id == first.id else p for p in catalog.catalog.products]
+    catalog._catalog = catalog.catalog.model_copy(update={"products": products})
+    catalog._by_id[first.id] = sold_out
+    after, _ = run_search(ctx, query="noise cancelling headphones")
+    stock = [(p["id"], p.get("stock")) for p in after["products"]]
+    # Still listed (the visitor may want it), but after every product in stock.
+    assert (first.id, "out_of_stock") in stock and stock[0][0] != first.id
+    in_stock = [i for i, (_, s) in enumerate(stock) if s is None]
+    assert max(in_stock) < stock.index((first.id, "out_of_stock"))
+
+
+def test_a_comparison_name_that_is_not_exact_returns_the_closest_products_to_pick() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    args = CompareProductsArgs(
+        product_ids="Sony WH-1000XM3, Sony headphones XM3 new", criteria="price"
+    )
+    with pytest.raises(CatalogError) as refused:
+        asyncio.run(compare_products(args, ctx))
+    # Named back with ids to compare by, never one product substituted silently.
+    assert refused.value.code == "unknown_product"
+    assert "NB-HP-002 Sony WH-1000XM3" in refused.value.hint
+    # The name it did resolve is named as sold, so the model never says it is missing.
+    assert refused.value.hint.endswith("Found and sold: NB-HP-002 Sony WH-1000XM3.")
+
+
+def test_arabic_model_words_match_the_english_words_of_product_names() -> None:
+    # "بوز ألترا الجيل الثاني" is "Bose ... Ultra ... (2nd Gen)".
+    arabic = set(tokens("بوز ألترا الجيل الثاني")) & set(
+        tokens("Bose QC Ultra Headphones (2nd Gen)")
+    )
+    assert {"ultra", "2nd", "gen"} <= arabic and tokens("ايفون برو ماكس")[1:] == ["pro", "max"]
