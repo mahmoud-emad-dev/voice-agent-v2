@@ -1154,7 +1154,9 @@ class TurnService:
                 "system_policy",
                 "language",
                 f"site:{site.site_id}|lang={chosen}",
-                render_language(site, chosen),
+                render_language(
+                    site, chosen, "" if request.message == VOICE_INPUT else request.message
+                ),
             )
         )
         site_source = f"site:{site.site_id}|{prompts.site.source}"

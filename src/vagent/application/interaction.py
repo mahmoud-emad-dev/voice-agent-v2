@@ -12,10 +12,11 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
   visitor is on that page already;
 - a page the visitor asked for (PageRequested) is shown: product, quick view, category,
   cart, checkout or home (`navigate`);
-- a search is shown on the site's own listing whenever its filters, search words and order
-  can express it (match_policy "filter", the native listing; the recommended products are
+- a search is shown on the site's own listing whenever its filters and order can
+  express it (match_policy "filter", the native listing; the recommended products are
   framed inside it), else, as a last resort, as exactly its products in its order
-  ("exact_ids"): a filter, order or search words the host's listing cannot apply;
+  ("exact_ids"): search words, or a filter or order the host's listing
+  cannot apply;
 - the turn's recommendation set (`recommended`) is the products the reply named, in reply
   order, else the search's results in their order: "the second one" means that order;
 - Gemini Live receives recommendation candidates with the search. Only the widget can
@@ -165,7 +166,12 @@ class InteractionDispatcher:
         if not named or (not out and named == self._highlighted):
             return []
         self._highlighted = self._recommended = named
-        out.append(self._highlight(named, "recommended"))
+        highlight = self._highlight(named, "recommended")
+        carded = {c.product_id for c in self._listing.cards} if self._listing else set()
+        said = mentioned(reply, [self.catalog.find(i) for i in named], self.catalog)
+        if self._listing and not self.workspace and said == named and not set(named) <= carded:
+            highlight = highlight.model_copy(update={"cards": [self._card(i) for i in named]})
+        out.append(highlight)
         self.commands += out
         self.sources.extend(["reply_names"] * len(out))
         return out
@@ -174,7 +180,17 @@ class InteractionDispatcher:
         match event:
             case ComparisonShown(comparison=comparison):
                 self._comparison = True
-                return [ShowComparison(**comparison.model_dump(), surface=self._surface)]
+                pair = list(comparison.product_ids)
+                self._shown = self._recommended = self._found = pair
+                listing: list[UICommand] = []
+                # Searches this turn that only found the compared products by name must not
+                # leave their listings behind the comparison: the listing becomes the pair.
+                if self._listing and not self.workspace and self._listing.product_ids != pair:
+                    self._listing = self._show_products(
+                        SearchFilters(), pair, len(pair), match_policy="exact_ids"
+                    )
+                    listing.append(self._listing)
+                return [*listing, ShowComparison(**comparison.model_dump(), surface=self._surface)]
             case ComparisonFocused(target=target):
                 return [FocusCriterion(**target.model_dump(), surface=self._surface)]
             case ComparisonMoved(action="next_comparison_criterion", comparison_id=comparison_id):
@@ -387,8 +403,8 @@ class InteractionDispatcher:
         return list(self._recommended)
 
     def _match_policy(self, event: ProductsFound) -> Literal["filter", "exact_ids"]:
-        """The native listing whenever the host can express the search with its own filters,
-        search words and order; exact IDs only for what it cannot."""
+        """The native listing whenever the host can express the search with its own filters
+        and order; exact IDs for search words and anything else it cannot."""
         if event.browse:
             return "filter"
         caps = self.page.capabilities if self.page else None
@@ -400,11 +416,13 @@ class InteractionDispatcher:
             if value is not None and value is not False
         }
         sort = event.search.sort
-        if event.by_query or event.search.query:
-            used.add("query")
-            if sort == "relevance" and "query" in filters:
-                sort = None  # a search by words: the host's own search orders its matches
-        exact = not used <= filters or (sort not in (None, "featured") and sort not in sorts)
+        # Search words: the agent's retrieval (synonyms, both languages, the visitor's
+        # words) is not the host's literal word search, which listed "0 products" for
+        # results the agent had found. Only what the host's filters express stays native.
+        words = bool(event.by_query or event.search.query)
+        exact = (
+            words or not used <= filters or (sort not in (None, "featured") and sort not in sorts)
+        )
         # A site that cannot list given products gets its closest filter; the widget's ack
         # then names the products it did not list.
         return "exact_ids" if exact and (caps is None or caps.exact_ids) else "filter"

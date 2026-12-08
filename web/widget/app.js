@@ -4,6 +4,7 @@
 // through host.js, and to the agent only through stream.js. All text is set with
 // textContent; nothing from the server or the page is ever parsed as HTML.
 
+import { productImage } from "./media.js";
 import { COMPARISON, Comparison } from "./comparison.js";
 import { GuidedCheckout } from "./checkout.js";
 import { Effects, PACED, QUICK_VIEW, configureLook } from "./effects.js";
@@ -1964,13 +1965,9 @@ class AgentWidget extends HTMLElement {
     item.className = "card";
     item.dir = "auto";
     item.dataset.productId = card.product_id;
-    if (card.image) {
-      const img = document.createElement("img");
-      img.alt = card.name;
-      img.addEventListener("error", () => img.remove()); // no photo is better than a broken one
-      img.src = new URL(card.image, document.baseURI).href;
-      item.append(img);
-    }
+    const img = document.createElement("img"); // the shop's own picture; none rather than a broken one
+    item.append(img);
+    productImage(img, { sku: card.product_id, fallback: card.image, alt: card.name });
     const body = document.createElement("div");
     const name = document.createElement("strong");
     name.textContent = card.name;

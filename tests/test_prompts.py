@@ -86,8 +86,8 @@ def test_an_overlay_without_evidence_or_too_long_is_refused(
 def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     site = load_sites()["demo-electronics"].model_copy(update={"dialect": "saudi"})
 
-    arabic = render_language(site, "ar")
-    english = render_language(site, "en")
+    arabic = render_language(site, "ar", "do you have headphones?")
+    english = render_language(site, "en", "do you have headphones?")
 
     assert "only Arabic and English" in arabic and "everyday Saudi Arabic" in arabic
     # The widget's choice decides every reply, the first one included; a message in the
@@ -96,5 +96,7 @@ def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     assert "If they write or speak English" in arabic and "ع / EN" in arabic
     assert "chose English" in english and "If they write or speak Arabic" in english
     assert "Saudi" not in english  # no Arabic replies to give a dialect to
+    # The pointer to the switch only for a message in the other language, never routinely.
+    assert "ع / EN" not in english and "ع / EN" not in render_language(site, "ar", "عندكم؟")
     plain = render_language(site.model_copy(update={"dialect": None}), "ar")
     assert "Saudi" not in plain

@@ -1,7 +1,7 @@
 """How a search reaches the site's listing, and the agent's own order beside the page's.
 
-- show_products uses the site's own listing (`filter`) whenever its filters, search words and
-  order can say the same, and exactly the agent's products (`exact_ids`) only as a last resort;
+- show_products uses the site's own listing (`filter`) whenever its filters and order
+  can say the same, and exactly the agent's products (`exact_ids`) only as a last resort;
 - several categories asked together are one native listing; the recommendation is framed in it;
 - deals (on_sale) are a real filter, never dropped;
 - the turn's recommendation set is kept with the session and read back as "your order",
@@ -55,11 +55,13 @@ def shown(
 @pytest.mark.parametrize(
     ("search", "by_query", "policy"),
     [
-        # Filters, words and an order the listing has: its own listing (it may list more).
+        # Filters and an order the listing has: its own listing (it may list more).
         (SearchFilters(category="smartphones", brand="samsung", sort="price_asc"), False, "filter"),
         (SearchFilters(max_price=1500, on_sale=True), False, "filter"),
-        (SearchFilters(query="noise cancelling", category="smartphones"), True, "filter"),
         (SearchFilters(category="smartphones,headphones"), False, "filter"),
+        # Search words: the host's literal word search listed "0 products" for what the
+        # agent's retrieval found, so its products are listed exactly.
+        (SearchFilters(query="noise cancelling", category="smartphones"), True, "exact_ids"),
         # An order or a filter it lacks: exactly the agent's products, in its order.
         (SearchFilters(category="smartphones", sort="rating"), False, "exact_ids"),
         (SearchFilters(category="smartphones", color="black"), False, "exact_ids"),

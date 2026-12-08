@@ -6,6 +6,7 @@ import pytest
 
 from tests.test_tools import CATALOG, VOCAB, call, session
 from vagent.adapters.outbound.commerce.woocommerce import checkout_view
+from vagent.application.checkout import CheckoutService
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.services.catalog import CatalogService
 from vagent.application.tools.runner import ToolRunner, TurnTools
@@ -56,6 +57,7 @@ class FakeShop:
         ]
         self.refuse = False
         self.discount = 0
+        self.address: dict[str, str] = {}
 
     def view(self) -> CheckoutView:
         total = sum(int(i["totals"]["line_total"]) for i in self.items)
@@ -74,8 +76,8 @@ class FakeShop:
                 },
                 "shipping_rates": [],
                 "payment_methods": ["cod"],
-                "shipping_address": {},
-                "billing_address": {},
+                "shipping_address": self.address,
+                "billing_address": self.address,
                 "needs_shipping": True,
             }
         )
@@ -108,8 +110,9 @@ class FakeShop:
         self.items.append(_item("k3", int(ref.variation or ref.product), name, quantity, 4500))
 
 
-def tools(shop: FakeShop) -> TurnTools:
+def tools(shop: FakeShop, checkout: CheckoutService | None = None) -> TurnTools:
     ctx = ToolContext(
+        checkout=checkout,
         site_id="demo-electronics",
         session=session(),
         lang="en",
@@ -172,3 +175,20 @@ async def test_review_reads_the_order_back_and_never_places_it() -> None:
     assert reply["placed"] is False and reply["total"] == 5200 and len(reply["lines"]) == 2
     (navigate,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
     assert navigate == Navigate(page="guided_checkout", step="review")
+
+
+async def test_review_names_exactly_what_still_keeps_the_order_from_being_placed() -> None:
+    shop, checkout = FakeShop(), CheckoutService()
+    assert (await call(tools(shop, checkout), "review_order", {}))["missing"] == [
+        "details",
+        "payment",
+    ]
+    shop.address = {
+        "first_name": "Sara", "last_name": "A", "email": "s@example.com", "phone": "0500000000",
+        "address_1": "King Fahd Rd", "city": "Riyadh", "country": "SA",
+    }  # fmt: skip
+    # Details and delivery done: only the payment is asked for, never the details again.
+    assert (await call(tools(shop, checkout), "review_order", {}))["missing"] == ["payment"]
+    checkout.note_payment("cart-token-1", "cod")
+    ready = await call(tools(shop, checkout), "review_order", {})
+    assert "missing" not in ready and ready["ask"]

@@ -10,9 +10,10 @@ from vagent.application.interaction import InteractionDispatcher
 from vagent.application.services.comparison import resolve_comparison
 from vagent.application.tools.comparison import COMPARISON_TOOLS
 from vagent.application.tools.runner import ToolRunner
+from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.reviews import ReviewBook
-from vagent.domain.ui_commands import ShowComparison, UICommand
+from vagent.domain.ui_commands import ShowComparison, ShowProducts, UICommand
 
 pytestmark = pytest.mark.anyio
 SONY, BOSE, BOSE_2 = "NB-HP-002", "NB-SP-004", "NB-SP-003"
@@ -176,3 +177,21 @@ async def test_review_findings_fill_only_unknown_criteria_with_their_source_in_t
     assert "review" not in plain and {r["criterion"]: r for r in plain["rows"]}["comfort"][
         "values"
     ] == [None, None]
+
+
+async def test_products_named_by_the_visitor_are_compared_and_become_the_listing() -> None:
+    t = tools(COMPARISON_TOOLS + SHOP_TOOLS)
+    await call(t, "search_products", {"query": "Bose SoundLink"})  # a lookup by name
+    names = {"product_ids": "Sony WH-1000XM3, Bose SoundLink Flex", "criteria": "price"}
+    result = await call(t, "compare_products", names, "c2")
+    assert result["product_ids"] == [SONY, BOSE]
+    ambiguous = {"product_ids": f"{SONY},Bose SoundLink", "criteria": "price"}
+    assert (await call(t, "compare_products", ambiguous, "c3"))["error"] == "unknown_product"
+    d = InteractionDispatcher(catalog=CATALOG, currency="SAR", page=None)
+    (listing,) = d.on_events(t.executions[0].events)
+    assert isinstance(listing, ShowProducts) and listing.product_ids != [SONY, BOSE]
+    pair, comparison = d.on_events(t.executions[1].events)
+    # The lookup's listing does not stay behind the comparison: the listing is the pair.
+    assert isinstance(pair, ShowProducts) and pair.product_ids == [SONY, BOSE]
+    assert pair.match_policy == "exact_ids" and isinstance(comparison, ShowComparison)
+    assert d.recommended == [SONY, BOSE]

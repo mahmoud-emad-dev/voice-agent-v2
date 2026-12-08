@@ -749,6 +749,9 @@ class ProposalResult(BaseModel):
     # Said in plain words as well: a model asked again after "yes, confirm" read the status
     # alone as success and told the visitor the item was added.
     added_to_cart: Literal[False] = False
+    # A new offer for a product already offered (say "make it three" before it was added):
+    # still nothing in the cart, whatever the visitor's words suggest.
+    replaces_earlier_offer: bool | None = None
     note: str = (
         "NOT added to the cart yet. Ask once, briefly, whether to add it; when they say yes "
         "in their next turn call confirm_add_to_cart. They can also press Add on the card. "
@@ -758,6 +761,11 @@ class ProposalResult(BaseModel):
 
 async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
     assert ctx.cart is not None  # the runner checks `requires`
+    # A visitor answering "yes" to an earlier offer of this product often makes the model
+    # offer it again; a fresh offer could never be confirmed in its own turn, so the yes was
+    # lost while the reply said "added". Their yes confirms the earlier offer instead.
+    if (earlier := _answered_offer(args.product_id, ctx)) is not None:
+        return await confirm_add_to_cart(ConfirmAddArgs(proposal_id=earlier), ctx)
     proposal = await ctx.cart.propose(
         _catalog(ctx),
         ctx.session.key,
@@ -768,8 +776,13 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
         asked_in=ctx.message,
     )
     line = proposal.line
+    replaced = any(
+        o.line.product_id == line.product_id and not o.confirmed_with and o is not proposal
+        for o in ctx.session.proposals
+    )
     return ToolOutput(
         ProposalResult(
+            replaces_earlier_offer=replaced or None,
             proposal_id=proposal.proposal_id,
             name=line.name,
             options=line.options or None,
@@ -805,6 +818,24 @@ class ConfirmAddResult(BaseModel):
     cart_count: int | None = None
     reason: str | None = None
     note: str
+
+
+def _answered_offer(product_id: str, ctx: ToolContext) -> str | None:
+    """The latest unconfirmed offer of this product from an earlier turn, when the visitor's
+    words now are a yes to it (the same check confirm_add_to_cart makes)."""
+    found = ctx.catalog.find(product_id) if ctx.catalog else None
+    for offer in reversed(ctx.session.proposals):
+        if found is None or offer.line.product_id != found.id or offer.confirmed_with:
+            continue
+        later = [
+            m.content for m in ctx.session.messages if m.role == "user" and m.at > offer.created_at
+        ]
+        yes = check_reply(
+            offer.created_at, offer.asked_in, ctx.message, ctx.asr_confidence,
+            datetime.now(UTC), later, offer="cart",
+        )  # fmt: skip
+        return offer.proposal_id if yes is None else None
+    return None
 
 
 async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOutput:
@@ -1088,6 +1119,8 @@ class ReviewResult(BaseModel):
     placed: Literal[False] = False
     # Set when the order can be placed: the one question to ask, word for word.
     ask: str | None = None
+    # What still keeps it from being placed, as the checkout sees it now.
+    missing: list[Literal["items", "details", "payment"]] | None = None
     note: str
 
 
@@ -1107,13 +1140,21 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
     ]
     totals = view.totals
     readout = ctx.checkout.read_out(token, view, ctx.message) if ctx.checkout else None
+    missing = None
     if readout is None:
+        # Exactly what is missing: told only "details, delivery or payment", the model asked
+        # a visitor who had finished details and delivery for all of them again.
+        payment = ctx.checkout.payment(token) if ctx.checkout else None
+        missing = [
+            *(["items"] if not view.lines else []),
+            *(["details"] if not view.address.complete else []),
+            *(["payment"] if payment not in view.payment_methods else []),
+        ]
         ask, note = (
             None,
-            (
-                "NOT placed and not ready to place (details, delivery or payment missing in the "
-                "checkout). Read the summary briefly and ask them to finish the checkout steps."
-            ),
+            "NOT placed and not ready to place. Read the summary briefly and ask only for what "
+            "`missing` names (details: name, address and phone; payment: choose a payment "
+            "method in the checkout); never ask again for anything not listed there.",
         )
     else:
         money = f"{totals.total:g} {'ريال' if ctx.lang == 'ar' else totals.currency or ''}"
@@ -1129,6 +1170,7 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
         )
     return ToolOutput(
         ReviewResult(
+            missing=missing or None,
             lines=lines,
             discount=totals.discount,
             delivery=totals.shipping,

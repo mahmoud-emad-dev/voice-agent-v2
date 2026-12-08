@@ -36,11 +36,22 @@ class CompareResult(Comparison):
     review: ReviewNotes | None = None
 
 
-def catalog_id(ctx: ToolContext, product_id: str) -> str:
-    """The catalog's own spelling of an id (the model may send "kt-033")."""
+def _resolve(ctx: ToolContext, item: str) -> str:
+    """A SKU, or the one product an exact name means. Comparing by name spares the model a
+    search per product, whose listings would crowd out the pair being compared."""
     assert ctx.catalog is not None
-    found = ctx.catalog.find(product_id)
-    return found.id if found else product_id
+    if found := ctx.catalog.find(item):
+        return found.id
+    named = ctx.catalog.named_in(item)
+    if named:  # "... Headphones (2nd Gen)" also contains "... Headphones": the longest name
+        longest = max(len(p.name.en) for p in named)
+        named = [p for p in named if len(p.name.en) == longest]
+    matches = {p.id for p in named or ctx.catalog.name_part(item)}
+    if len(matches) == 1:
+        return matches.pop()
+    if matches:
+        raise CatalogError("unknown_product", f"{item.strip()!r} names several products; ask which")
+    return item  # not a name: the comparison reports the unknown SKU
 
 
 def _review_notes(ctx: ToolContext, ids: list[str]) -> tuple[Any, ReviewNotes | None]:
@@ -68,8 +79,11 @@ class CompareProductsArgs(BaseModel):
 
     product_ids: str | None = Field(
         default=None,
-        max_length=170,
-        description="Two to four verified SKUs, comma-separated in order.",
+        max_length=400,
+        description=(
+            "Two to four products, comma-separated in order: verified SKUs, or the exact "
+            "product names the visitor said (no search needed to find their SKUs)."
+        ),
     )
     first_two_recommendations: bool = Field(
         default=False,
@@ -107,8 +121,8 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         ids = list(recent.product_ids[:2])
     else:
         assert args.product_ids
-        ids = args.product_ids.split(",")
-    review, notes = _review_notes(ctx, [catalog_id(ctx, i) for i in ids])
+        ids = [_resolve(ctx, item) for item in args.product_ids.split(",")]
+    review, notes = _review_notes(ctx, ids)
     comparison = await resolve_comparison(
         ctx.catalog,
         ids,

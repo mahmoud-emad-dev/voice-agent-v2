@@ -87,6 +87,10 @@ class HighlightProducts(_OnSurface):
     product_ids: list[str] = Field(min_length=1, max_length=MAX_HIGHLIGHT)
     reason: Literal["recommended", "referenced"]
     products: list[ProductCue] = Field(min_length=1, max_length=MAX_HIGHLIGHT)
+    # The chat cards for a recommendation that names products the last listing's cards do
+    # not show (they hold only its first few): the widget shows these instead, so the
+    # cards are the products the reply names.
+    cards: list[ProductCard] | None = Field(default=None, max_length=MAX_HIGHLIGHT)
 
     @model_validator(mode="after")
     def matching_cues(self) -> Self:
@@ -95,6 +99,8 @@ class HighlightProducts(_OnSurface):
             or [p.product_id for p in self.products] != self.product_ids
         ):
             raise ValueError("cue facts must match unique highlight ids in order")
+        if self.cards is not None and [c.product_id for c in self.cards] != self.product_ids:
+            raise ValueError("highlight cards must match its ids in order")
         return self
 
 

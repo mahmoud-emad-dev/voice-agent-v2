@@ -2,6 +2,7 @@
 // the conversation, voice, comparison and checkout keep their own logic and state. While it
 // covers the page, products are pointed at on the workspace's own cards, never on the page
 // behind it, and an ack says "shown" only for what the workspace actually rendered.
+import { productImage } from "./media.js";
 import { formatMoney } from "./render.js";
 
 const COPY = {
@@ -154,15 +155,12 @@ export class Workspace {
     back.addEventListener("click", () => this.closeSheet());
     head.append(back);
     const media = el("div", "ws-sheet-media");
-    if (card.image) {
-      const img = el("img");
-      img.alt = card.name || "";
-      img.decoding = "async";
-      img.addEventListener("load", () => media.classList.add("loaded"));
-      img.addEventListener("error", () => { img.remove(); media.classList.add("empty"); });
-      img.src = new URL(card.image, document.baseURI).href;
-      media.append(img);
-    } else media.classList.add("empty");
+    const img = el("img");
+    img.decoding = "async";
+    img.addEventListener("load", () => media.classList.add("loaded"));
+    media.append(img);
+    productImage(img, { sku: card.product_id, fallback: card.image, alt: card.name || "" },
+      () => { img.remove(); media.classList.add("empty"); });
     const info = el("div", "ws-sheet-info");
     info.append(el("h3", "", card.name || id));
     const price = el("p", "ws-price", formatMoney(card.price, card.currency));

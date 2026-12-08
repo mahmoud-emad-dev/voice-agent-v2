@@ -144,7 +144,13 @@ class PromptRegistry:
         ).strip()
 
 
-def render_language(site: Site, chosen: Literal["ar", "en"]) -> str:
+def _in_other_language(message: str, chosen: Literal["ar", "en"]) -> bool:
+    arabic = any("\u0600" <= ch <= "\u06ff" for ch in message)
+    latin = any(ch.isascii() and ch.isalpha() for ch in message)
+    return (arabic and not latin) if chosen == "en" else (latin and not arabic)
+
+
+def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") -> str:
     """The reply-language rule of a turn: the visitor's choice in the widget (its ع / EN
     switch, else the site's language) decides every reply, typed or spoken. A message in the
     other language is still answered in the chosen one, with a pointer to the switch. A
@@ -155,10 +161,15 @@ def render_language(site: Site, chosen: Literal["ar", "en"]) -> str:
         "Languages: you speak only Arabic and English, never any other language.",
         f"The visitor chose {language} in the chat widget: write and speak every reply, "
         f"the first one included, in {language}, whatever language their message is in.",
-        f"If they write or speak {other} or any other language, still answer in {language}, "
-        "and add one short sentence saying they can change the language with the ع / EN "
-        "button at the top of the chat.",
+        f"If they write or speak {other} or any other language, still answer in {language}.",
     ]
+    # The pointer to the switch only when this message is in the other language: given as a
+    # standing rule, the model added it to most replies, spoken ones included.
+    if _in_other_language(message, chosen):
+        lines.append(
+            f"This message is in {other}: add one short sentence saying they can change the "
+            "language with the ع / EN button at the top of the chat."
+        )
     if chosen == "ar" and site.dialect and site.dialect != "msa":
         lines.append(
             f"Every Arabic reply is in everyday {_DIALECTS[site.dialect]} Arabic, the way "

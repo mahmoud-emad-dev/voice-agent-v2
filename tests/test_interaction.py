@@ -148,6 +148,20 @@ def test_the_reply_highlights_the_products_it_names_in_order() -> None:
     assert d.on_reply("Galaxy S22 Ultra again") == [highlight("NB-PH-002", reason="recommended")]
 
 
+def test_a_recommendation_beyond_the_listings_chat_cards_brings_its_own_cards() -> None:
+    ids = ["NB-PH-003", "NB-PH-002", "NB-PH-001", "NB-PH-004", "NB-PH-005"]
+    d = dispatcher(page=None)
+    (listing,) = d.on_events([ProductsFound(search=SEARCH, product_ids=ids, total=5)])
+    assert isinstance(listing, ShowProducts) and len(listing.cards) == 3  # the first three
+
+    (command,) = d.on_reply("Take the Google Pixel 8 or the Galaxy S22 Ultra.", final=True)
+    assert isinstance(command, HighlightProducts) and command.cards is not None
+    assert [c.product_id for c in command.cards] == ["NB-PH-004", "NB-PH-002"]
+    # Named products the cards already show: no cards of its own.
+    (on_strip,) = d.on_reply("The Galaxy S22 Ultra is the one.", final=True)
+    assert isinstance(on_strip, HighlightProducts) and on_strip.cards is None
+
+
 def test_a_reply_naming_no_product_lights_the_search_results_in_order() -> None:
     ids = [p.id for p in CATALOG.catalog.products][:MAX_HIGHLIGHT]
     d = dispatcher()

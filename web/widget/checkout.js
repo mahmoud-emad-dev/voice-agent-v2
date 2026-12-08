@@ -2,6 +2,7 @@
 // The server owns prices, discounts, delivery, payment options and the order; this only shows
 // its answers. An order is placed by the Place order
 // click, or by the visitor's own spoken or typed confirmation, which the server checks.
+import { productImage } from "./media.js";
 import { shopCartChanged } from "./host.js";
 import { formatMoney } from "./render.js";
 
@@ -238,8 +239,9 @@ export class GuidedCheckout {
     for (const line of this.view.lines) {
       const li = el("li", "va-line");
       li.dataset.key = line.key;
-      if (line.image) { // an image that fails to load is dropped, never shown broken
-        const img = el("img"); img.alt = ""; img.loading = "lazy"; img.addEventListener("error", () => img.remove()); img.src = line.image; li.append(img); }
+      { // the shop's own picture first; one that fails to load is dropped, never shown broken
+        const img = el("img"); img.loading = "lazy"; li.append(img);
+        productImage(img, { sku: line.product_id, colours: Object.values(line.options || {}), fallback: line.image, alt: line.name }); }
       const info = el("div", "va-line-info");
       info.append(el("strong", null, line.name));
       const opts = Object.values(line.options).join(" · ");
@@ -366,8 +368,9 @@ export class GuidedCheckout {
     const list = el("ul", "va-done-items");
     for (const line of this.order.lines || []) {
       const li = el("li");
-      if (line.image) { // an image that fails to load is dropped, never shown broken
-        const img = el("img"); img.alt = ""; img.loading = "lazy"; img.addEventListener("error", () => img.remove()); img.src = line.image; li.append(img); }
+      { // the shop's own picture first; one that fails to load is dropped, never shown broken
+        const img = el("img"); img.loading = "lazy"; li.append(img);
+        productImage(img, { sku: line.product_id, colours: Object.values(line.options || {}), fallback: line.image, alt: line.name }); }
       li.append(el("span", null, line.name), el("small", null, `× ${line.quantity}`));
       list.append(li);
     }

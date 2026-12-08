@@ -1,4 +1,5 @@
 // The comparison surface presents only resolved data, in canonical SKU and criterion order.
+import { productImage } from "./media.js";
 import { formatMoney } from "./render.js";
 export const COMPARISON = new Set(["show_comparison", "focus_criterion", "next_comparison_criterion", "close_comparison"]);
 
@@ -325,13 +326,10 @@ export class Comparison {
       const card = node("div", "va-comparison-card");
       const name = node("strong", "", (lang === "ar" && p.name_ar) || p.name || p.name_ar);
       name.dir = "auto";
-      const image = safeUrl(p.image_url || p.image, true);
-      if (image) {
-        const img = node("img");
-        img.src = image;
-        img.alt = "";
-        card.append(img);
-      }
+      const img = node("img");
+      card.append(img);
+      productImage(img, { sku: p.product_id, colours: Object.values(p.options || {}),
+        fallback: safeUrl(p.image_url || p.image, true), alt: name.textContent });
       card.append(name);
       let price = t.priceUnknown;
       // The store's own card format ("1,799 SAR"), as in the widget's product cards.
