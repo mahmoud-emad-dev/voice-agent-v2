@@ -36,6 +36,21 @@
   --va-panel-w-xl: min(760px, calc(100vw - 2 * var(--va-offset)));
   --va-panel-h-xl: calc(100vh - var(--va-offset) - var(--va-above-launcher));
   --va-z: 2147483000;
+  /* Workspace (expanded view, wider than a phone): size, surfaces, dock and motion. */
+  --va-ws-w: min(84vw, 1240px);
+  --va-ws-h: min(88vh, 920px);
+  --va-ws-radius: 28px;
+  --va-ws-pad: 28px;
+  --va-ws-column: 820px;
+  --va-ws-dock-w: 560px;
+  --va-ws-dock-h: 124px;
+  --va-ws-dock-cy: 52px;
+  --va-ws-backdrop: rgb(16 16 14 / 0.5);
+  --va-ws-blur: 10px;
+  --va-ws-shadow: 0 40px 120px rgb(0 0 0 / 0.35), 0 8px 24px rgb(0 0 0 / 0.12);
+  --va-ws-motion: 280ms;
+  --va-ws-ease: cubic-bezier(.2, .8, .2, 1);
+  --va-ws-focus: var(--va-accent);
   --va-glass: color-mix(in srgb, var(--va-bg) 80%, transparent);
   --va-line: color-mix(in srgb, var(--va-text) 10%, transparent);
   --va-gradient: linear-gradient(135deg, var(--va-accent), var(--va-accent-2));
@@ -843,4 +858,90 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
 @media (max-width: 520px) {
   .va-comparison-header, .va-comparison-toolbar, .va-comparison-footer { padding-inline: 16px; }
   .va-comparison-table tr > :first-child { padding-inline-start: 16px; }
+}
+
+/* ---- the workspace (expanded, wider than a phone) -----------------------------------
+   A centred surface over the dimmed, blurred page. Sizes and motion are the --va-ws-* tokens. */
+.ws-backdrop { position: fixed; inset: 0; z-index: calc(var(--va-z) - 1); background: var(--va-ws-backdrop);
+  -webkit-backdrop-filter: blur(var(--va-ws-blur)); backdrop-filter: blur(var(--va-ws-blur));
+  animation: fade-in var(--va-ws-motion) ease; }
+.ws-backdrop[hidden], .ws-surface[hidden] { display: none; }
+.ws-surface { display: none; }
+.expand-text { display: none; }
+.card-actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0 0; }
+.card-actions .ws-details, .card-actions .ws-card-add { display: none; }
+@media (min-width: 641px) {
+  :host([data-view="expanded"]) .panel {
+    top: 0 !important; bottom: 0 !important; left: 0 !important; right: 0 !important; margin: auto;
+    --va-box-w: var(--va-ws-w); width: var(--va-ws-w); height: var(--va-ws-h); max-height: calc(100dvh - 24px);
+    border-radius: var(--va-ws-radius); box-shadow: var(--va-ws-shadow); transition: none;
+    animation: ws-in var(--va-ws-motion) var(--va-ws-ease); }
+  :host([data-view="expanded"]) :is(.launcher, .greeting, .cart-chip, .pill, .dock, .minimise) { display: none !important; }
+  :host([data-view="expanded"]) header { cursor: default; }
+  :host([data-view="expanded"]) .expand { width: auto; padding-inline: 10px 12px; gap: 6px; display: inline-flex; align-items: center;
+    border-radius: 18px; font: 600 12.5px var(--va-font); }
+  :host([data-view="expanded"]) .expand-text { display: inline; }
+  :host([data-view="expanded"]) .expand svg { display: none; }
+  :host([data-view="expanded"]) .expand::before { content: "←"; font-size: 15px; }
+  :host([data-view="expanded"][dir="rtl"]) .expand::before { content: "→"; }
+  :host([data-view="expanded"]) .mic { display: none; } /* the dock (or Talk) is the one voice control */
+  :host([data-view="expanded"]) .ws-surface:not([hidden]) { order: 4; display: flex; flex-direction: column; flex: 1 1 auto;
+    min-height: 0; padding: 4px var(--va-ws-pad) 12px; }
+  :host([data-view="expanded"][data-surface]) :is(.log, .jump, .va-comparison-resume) { display: none; }
+  :host([data-view="expanded"]) .card-actions .open { display: none; }
+  :host([data-view="expanded"]) .card-actions :is(.ws-details, .ws-card-add) { display: inline-flex; align-items: center; justify-content: center; }
+  /* Comparison and checkout, embedded: they fill the surface instead of floating over the page. */
+  .ws-surface > dialog[open] { position: static; inset: auto; margin: 0 auto; width: 100%; max-width: none; height: 100%;
+    max-height: none; flex: 1 1 auto; min-height: 0; box-shadow: 0 1px 0 var(--va-line), 0 10px 30px rgb(20 20 18 / .06);
+    border: 1px solid var(--va-line); animation: fade-in var(--va-ws-motion) ease; }
+  .ws-surface > dialog.va-checkout[open] { width: min(960px, 100%); }
+  /* The product sheet: the workspace's own quick view. */
+  .ws-sheet { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; background: #fff;
+    border: 1px solid var(--va-line); border-radius: 20px; animation: fade-in var(--va-ws-motion) ease; }
+  .ws-sheet[hidden] { display: none; }
+  .ws-sheet-head { display: flex; padding: 14px 18px 0; }
+  .ws-back { border: 1px solid var(--va-line); background: none; border-radius: 18px; padding: 7px 14px; font: 600 13px var(--va-font);
+    color: var(--va-text); cursor: pointer; }
+  .ws-back::before { content: "←"; margin-inline-end: 6px; }
+  :host([dir="rtl"]) .ws-back::before { content: "→"; }
+  .ws-back:hover { background: color-mix(in srgb, var(--va-text) 6%, transparent); }
+  .ws-sheet-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; padding: 18px 32px 32px; align-items: start; }
+  .ws-sheet::-webkit-scrollbar { width: 6px; }
+  .ws-sheet::-webkit-scrollbar-thumb { border-radius: 3px; background: color-mix(in srgb, var(--va-text) 18%, transparent); }
+  .ws-sheet::-webkit-scrollbar-button { display: none; }
+  .ws-sheet-media { height: min(360px, 38vh); border-radius: 18px; background: var(--va-surface); display: grid; place-items: center; overflow: hidden; }
+  .ws-sheet-media:not(.loaded):not(.empty) { background: linear-gradient(100deg, var(--va-surface) 40%, #fff 50%, var(--va-surface) 60%) 0 0 / 200% 100%;
+    animation: ws-shimmer 1.2s linear infinite; }
+  .ws-sheet-media img { width: 86%; height: 86%; object-fit: contain; mix-blend-mode: multiply; }
+  .ws-sheet-info h3 { margin: 8px 0 8px; font-size: 24px; line-height: 1.25; letter-spacing: -0.02em; }
+  .ws-price { margin: 0 0 10px; font-size: 20px; font-weight: 700; }
+  .ws-price s { font-size: 15px; font-weight: 400; color: var(--va-muted); }
+  .ws-key { margin: 0 0 10px; color: var(--va-muted); line-height: 1.6; }
+  .ws-stock { margin: 0 0 18px; font-size: 13px; font-weight: 600; color: var(--va-ok, #16a34a); }
+  .ws-stock.out { color: var(--va-danger); }
+  .ws-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+  .ws-actions button { height: 44px; padding: 0 20px; border-radius: 12px; font: 600 14px var(--va-font); cursor: pointer;
+    border: 1px solid var(--va-line); background: #fff; color: var(--va-text); transition: background var(--va-motion-fast), border-color var(--va-motion-fast); }
+  .ws-actions button:hover { border-color: var(--va-text); }
+  .ws-actions .primary { background: var(--va-text); border-color: var(--va-text); color: #fff; }
+  .ws-actions .primary:hover { background: color-mix(in srgb, var(--va-text) 85%, #fff); }
+  .ws-actions button:disabled { opacity: .6; cursor: progress; }
+  .ws-note { min-height: 1.4em; margin: 10px 0 0; font-size: 13px; color: var(--va-muted); }
+  /* A product the agent points at inside the workspace: its ordinal, then a calm focus ring. */
+  :host([data-view="expanded"]) .card[data-ordinal] { position: relative; }
+  :host([data-view="expanded"]) .card[data-ordinal]::after { content: attr(data-ordinal); position: absolute; top: 8px; inset-inline-start: 8px;
+    min-width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center; font: 700 12px/1 var(--va-font);
+    background: #fff; color: var(--va-text); box-shadow: 0 1px 4px rgb(0 0 0 / .18); }
+  :host([data-view="expanded"]) .card { transition: box-shadow var(--va-ws-motion) ease, transform var(--va-ws-motion) var(--va-ws-ease); }
+  :host([data-view="expanded"]) .card.ws-focus { box-shadow: 0 0 0 2px var(--va-ws-focus), 0 10px 26px rgb(20 20 18 / .12); transform: translateY(-2px); }
+  :host([data-view="expanded"]) .card.ws-focus[data-ordinal]::after { background: var(--va-ws-focus); color: #fff; }
+  :host([data-view="expanded"]) :is(button, textarea, a):focus-visible { outline: 2px solid var(--va-ws-focus); outline-offset: 2px; }
+}
+@keyframes ws-in { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+@keyframes ws-shimmer { to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .ws-backdrop, :host([data-view="expanded"]) .panel, .ws-sheet, .ws-surface > dialog[open] { animation: none !important; }
+  :host([data-view="expanded"]) .card { transition: none; }
+  :host([data-view="expanded"]) .card.ws-focus { transform: none; }
+  .ws-sheet-media { animation: none !important; }
 }

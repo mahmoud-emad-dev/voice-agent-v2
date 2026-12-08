@@ -102,6 +102,7 @@ export class Effects {
    * they happened. */
   dropTurn(turn) {
     if (turn == null) return;
+    this.workspace?.clear();
     this.cut.add(turn);
     if (this.cut.size > SEEN_MAX) this.cut.delete(this.cut.values().next().value);
     this.host?.clearQuickViewFocus?.();
@@ -121,12 +122,6 @@ export class Effects {
   cancelQuickView() {
     this.quickEpoch += 1;
     this.host?.clearQuickViewFocus?.();
-  }
-
-  cancelComparison() {
-    this.comparisonEpoch += 1;
-    this.comparison?.cancelCues();
-    if (this.comparison?.open) this.comparison.suspend(false);
   }
 
   /** Commands that arrived before this do not run (the visitor ended the conversation). */
@@ -193,6 +188,11 @@ export class Effects {
 
   async execute(command, where) {
     try {
+      await this.coordinate(command);
+      // The workspace (expanded view) covers the page: products are shown and pointed at
+      // inside it, never framed on the page behind it.
+      const inside = this.workspace?.active ? this.inWorkspace(command, where) : null;
+      if (inside) return inside;
       if (QUICK_VIEW.has(command.type)) return await this.runQuickView(command, where);
       if (COMPARISON.has(command.type)) return await this.runComparison(command, where);
       switch (command.type) {
@@ -233,6 +233,60 @@ export class Effects {
     return { status: "rejected" };
   }
 
+  /** Overlays (overlays.js) before a command: the one it opens replaces the others, and a
+   * command aimed at what an overlay covers (the listing, the conversation's cards) closes it. */
+  async coordinate(command) {
+    const o = this.overlays;
+    if (!o) return;
+    const type = command.type, inside = !!this.workspace?.active;
+    const opens = type === "open_quick_view" || type === "navigate" && command.page === "quick_view" ? (inside ? "product_sheet" : "quick_view")
+      : type === "show_comparison" ? "comparison"
+      : type === "open_cart" || type === "navigate" && ["cart", "guided_checkout"].includes(command.page) ? "checkout" : null;
+    if (opens) return o.opening(opens);
+    const behind = ["show_products", "highlight_products", "highlight_section", "go_to_page", "show_product_preview"].includes(type) ||
+      type === "navigate" && !["quick_view", "cart", "guided_checkout"].includes(command.page);
+    if (behind) await o.closeAll(`${type} needs what it covers`);
+  }
+
+  /** A command's outcome while the workspace shows, or null when it runs as usual. */
+  inWorkspace(command, where) {
+    const type = command.type;
+    // A page the visitor asked for by name (surface host): leave the workspace to show it.
+    if (type === "navigate" && command.surface === "host" && !["quick_view", "cart", "checkout", "guided_checkout"].includes(command.page)) {
+      this.workspace.leave();
+      return null;
+    }
+    // Cards for the workspace: rendered there; the hidden listing behind it is not touched.
+    if (type === "show_products" && command.surface === "workspace") {
+      const wanted = command.product_ids?.length ? command.product_ids : (command.cards || []).map((c) => c.product_id);
+      const shown = command.cards?.length && this.showCard({ kind: "strip", cards: command.cards })
+        ? command.cards.map((c) => c.product_id) : [];
+      const seen = wanted.filter((id) => shown.includes(id));
+      return { status: seen.length === wanted.length ? "done" : seen.length ? "partial" : "failed",
+               detail: `${seen.length}/${wanted.length} shown in the workspace`, cards_visible: shown.length > 0,
+               shown: seen.slice(0, 20), missing: wanted.filter((id) => !seen.includes(id)).slice(0, 20) };
+    }
+    const product = type === "navigate" && ["quick_view", "product"].includes(command.page);
+    // The shop's own preview still open over the workspace (the visitor switched mode inside
+    // it) is the visible surface: its commands keep their quick-view handling.
+    const native = this.host?.quickViewContext?.().element?.open;
+    if ((QUICK_VIEW.has(type) || product) && !native) {
+      if (this.cut.has(where.turn)) return { status: "cancelled", detail: "interrupted" };
+      return this.workspace.quickView(product ? { ...command, type: "navigate" } : command);
+    }
+    if (type === "highlight_products") {
+      if (this.cut.has(where.turn)) return { status: "cancelled", detail: "interrupted" };
+      return this.workspace.highlight(command.product_ids);
+    }
+    if (type === "highlight_section") return { status: "skipped", detail: "the page is behind the workspace" };
+    // The cart opens as the checkout's first step, inside the workspace.
+    if ((type === "open_cart" || type === "navigate" && command.page === "cart") && this.onCheckout) {
+      this.onCheckout("cart");
+      return { status: "done", detail: "cart in the workspace" };
+    }
+    return null;
+  }
+
   async runQuickView(command, where) {
     if (!this.host?.quickView) return { status: "failed", detail: "host has no quick view" };
     const ticket = await where.ticket;
@@ -266,14 +320,16 @@ export class Effects {
     const close = command.type === "close_comparison";
     const valid = () => {
       if (this.cut.has(where.turn) || ticket && ticket.epoch !== this.epoch) return "interrupted";
-      if (!close && (ticket && ticket.comparisonEpoch !== this.comparisonEpoch ||
-                     this.layer.getRootNode().host?.dataset.view === "expanded")) return "mode expanded";
+      if (!close && ticket && ticket.comparisonEpoch !== this.comparisonEpoch) return "mode changed";
       if (ticket && ticket.comparisonRevision !== this.comparison.revision) return "visitor changed comparison";
       return where.expired?.();
     };
     const reason = valid();
-    if (reason) return { status: ["interrupted", "mode expanded"].includes(reason) ? "cancelled" : "stale", detail: reason };
+    if (reason) return { status: ["interrupted", "mode changed"].includes(reason) ? "cancelled" : "stale", detail: reason };
     if (command.type === "show_comparison") this.cancelPresentation("opening comparison");
+    if (command.type === "show_comparison") {
+      this.workspace?.remember((command.products || []).map((p) => ({ ...p, in_stock: p.stock_status ? p.stock_status !== "outofstock" : undefined })));
+    }
     const outcome = await this.comparison.run(command, where, valid);
     if (command.type === "show_comparison" && outcome.status === "done") this.comparisonRoute = await this.route();
     return outcome;
@@ -321,6 +377,14 @@ export class Effects {
     if (!result?.ok) return { status: "failed", detail: (result?.error || "host refused") + note, shown: [], ...facts };
     // Shown: a card for it is on the page now; listed further down (a later page of the
     // listing) is not shown yet.
+    if (this.workspace?.active) {
+      // The listing changed behind the workspace; what the visitor sees are its cards.
+      const inChat = new Set(cardsVisible ? command.cards.map((c) => c.product_id) : []);
+      const seen = wanted.filter((id) => inChat.has(id));
+      return { status: seen.length === wanted.length ? "done" : seen.length ? "partial" : "failed",
+               detail: `${seen.length}/${wanted.length} shown in the workspace`, ...facts, shown: seen.slice(0, 20),
+               missing: wanted.filter((id) => !inChat.has(id)).slice(0, 20) };
+    }
     const page = await this.host.getPage?.().catch(() => null);
     const onPage = new Set((page?.visible || []).map((item) => item.id));
     const shown = wanted.filter((id) => onPage.has(id) && !this.unlisted.has(id));
@@ -681,7 +745,7 @@ export class Effects {
       if (!this.rings.some((r) => r.element === element) || this.chromeOver(element) < 0.02) return;
       this.collapse();
       setTimeout(() => { if (this.rings.some((r) => r.element === element)) this.reveal(element, "instant"); }, 60);
-    }, this.reduceMotion ? 50 : 500);
+    }, this.reduceMotion ? 50 : 300);
   }
 
   /** The share of the element covered by the widget's chrome. */
@@ -895,6 +959,7 @@ export class Effects {
    * markers stay and the outgoing card settles on its own); otherwise everything goes. */
   clear(handover = false) {
     clearTimeout(this.timer);
+    if (!handover) this.workspace?.clear();
     cancelAnimationFrame(this.frame);
     if (!handover) {
       for (const animation of this.releases.values()) animation.cancel();

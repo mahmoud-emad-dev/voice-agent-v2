@@ -93,14 +93,18 @@ const differs = (row) => new Set(row.values.map(normalize).filter(Boolean)).size
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export class Comparison {
-  constructor(root, { language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct }) {
-    Object.assign(this, { language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct });
+  /** embed() returns the workspace element to render in (a non-modal part of it), or null for
+   * the usual top-layer dialog over the page. */
+  constructor(root, { language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct, embed = () => null }) {
+    Object.assign(this, { root, language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct, embed });
     this.revision = 0;
     this.cueEpoch = 0;
     this.dialog = node("dialog", "va-comparison");
     this.dialog.setAttribute("aria-labelledby", "va-comparison-title");
     this.dialog.addEventListener("cancel", (e) => { e.preventDefault(); this.dismiss(); });
     this.dialog.addEventListener("close", () => { if (!this.dialog.open && !this.suspended) this.dismiss(); });
+    // A click outside the modal card (its backdrop) steps it aside, like Esc; Resume brings it back.
+    this.dialog.addEventListener("click", (e) => { if (e.target === this.dialog && this.dialog.matches(":modal")) this.suspend(true); });
     root.append(this.dialog);
     this.resumeButton = node("button", "va-comparison-resume");
     this.resumeButton.type = "button";
@@ -143,7 +147,29 @@ export class Comparison {
     if (!this.command || this.open || this.quickViewOpen()) return;
     this.suspended = false;
     this.resumeButton.hidden = true;
-    this.dialog.showModal();
+    this.place();
+  }
+
+  /** Opens where it belongs now: inside the workspace (non-modal) or over the page (modal). */
+  place() {
+    const box = this.embed();
+    if (this.dialog.parentNode !== (box || this.root)) (box || this.root).append(this.dialog);
+    this.dialog.dataset.embedded = box ? "1" : "";
+    if (box) this.dialog.show();
+    else this.dialog.showModal();
+  }
+
+  /** The view changed: an open comparison moves with it and keeps its state (its close event
+   * fires after it is open again, so it does not dismiss). */
+  rehome() {
+    if (!this.open) {
+      if (!this.embed() && this.dialog.parentNode !== this.root) this.root.append(this.dialog);
+      return;
+    }
+    const focus = this.dialog.contains(this.dialog.getRootNode().activeElement);
+    this.dialog.close();
+    this.place();
+    if (focus) this.dialog.querySelector("[data-comparison-action=close]")?.focus({ preventScroll: true });
   }
 
   cancelCues() {

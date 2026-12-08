@@ -11,6 +11,7 @@ from vagent.application.ports import CommercePort, StorefrontDataPort
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.domain.comparison import MAX_CRITERIA, Comparison, ComparisonProduct, ComparisonRow
 from vagent.domain.comparison import Presentation as Presentation
+from vagent.domain.reviews import ReviewPair
 
 _ALIASES = {
     "anc": "noise_cancellation",
@@ -54,7 +55,7 @@ class Spec:
     value: str | None
 
 
-def _specs(raw: Any, catalog_specs: dict[str, str]) -> dict[str, Spec]:
+def _specs(raw: Any, catalog_specs: dict[str, str], lang: str = "en") -> dict[str, Spec]:
     result = {
         key: Spec(label, None, _value(value))
         for label, value in catalog_specs.items()
@@ -67,10 +68,29 @@ def _specs(raw: Any, catalog_specs: dict[str, str]) -> dict[str, Spec]:
                 and len(row) >= 3
                 and all(isinstance(s, str) for s in row[:3])
                 and (key := criterion_key(row[0]))
-                and (value := _value(row[2])) is not None
+                # rows are [label_en, label_ar, value_en, value_ar?]: the visitor's language
+                and (value := _value(_localized(row, lang))) is not None
             ):
                 result.setdefault(key, Spec(row[0], row[1], value))
     return result
+
+
+def _localized(row: list[Any], lang: str) -> str:
+    if lang == "ar" and len(row) > 3 and isinstance(row[3], str) and row[3].strip():
+        return row[3]
+    return str(row[2])
+
+
+def _review_specs(review: tuple[ReviewPair, bool] | None, lang: str) -> dict[str, list[Spec]]:
+    """Each reviewed criterion as one Spec per product, in the comparison's order."""
+    if review is None:
+        return {}
+    pair, reversed_ = review
+    found = {}
+    for c in pair.criteria:
+        values = [Spec(c.label.en, c.label.ar, _value(v.get(lang))) for v in c.values]
+        found[criterion_key(c.key)] = values[::-1] if reversed_ else values
+    return found
 
 
 def _article(index: Any, ids: list[str]) -> str | None:
@@ -99,6 +119,7 @@ async def resolve_comparison(
     lang: str,
     commerce: CommercePort | None,
     storefront: StorefrontDataPort | None,
+    review: tuple[ReviewPair, bool] | None = None,
 ) -> Comparison:
     products = [catalog.get(pid) for pid in ids]
     ids = [p.id for p in products]
@@ -121,7 +142,7 @@ async def resolve_comparison(
             raise CatalogError("no_longer_sold", "Shop no longer sells " + ", ".join(checked.gone))
         products, verified = checked.products, checked.verified
 
-    specs = [_specs(raw, p.specs) for raw, p in zip(native[1:], products, strict=True)]
+    specs = [_specs(raw, p.specs, lang) for raw, p in zip(native[1:], products, strict=True)]
     cards = [
         ComparisonProduct(
             product_id=p.id,
@@ -133,11 +154,18 @@ async def resolve_comparison(
         )
         for p in products
     ]
+    reviewed = _review_specs(review, lang)
     ordered = list(dict.fromkeys(filter(None, map(criterion_key, criteria))))
     if presentation == "full":
         ordered = list(
             dict.fromkeys([*ordered, "price", "availability", *(k for s in specs for k in s)])
         )
+    # A criterion no product page states (comfort, fit) takes the attributed review finding:
+    # its label says it is a reviewer's, so it is never shown as a specification.
+    for criterion, found in reviewed.items():
+        if criterion in ordered and all(s.get(criterion) is None for s in specs):
+            for spec, entry in zip(specs, found, strict=True):
+                spec[criterion] = entry
     if not ordered:
         ordered = ["price", "availability"]
     ordered = ordered[:MAX_CRITERIA]

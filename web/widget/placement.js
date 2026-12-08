@@ -137,7 +137,7 @@ export class Placement {
   nudge(e) {
     const step = { ArrowLeft: -STEP, ArrowRight: STEP }[e.key];
     // In the text field Alt + arrows belong to the caret (word moves on a Mac).
-    if (!e.altKey || !step || !this.movable || e.target.localName === "textarea") return;
+    if (!e.altKey || !step || !this.movable || e.target.localName === "textarea" || this.w.dataset.view === "expanded") return;
     e.preventDefault();
     this.place(this.center(this.panel) + step);
     this.save();
@@ -150,6 +150,7 @@ export class Placement {
 
   /** A horizontal drag moves the panel; a vertical drag on a phone sizes the sheet. */
   grab(e) {
+    if (!PHONE.matches && this.w.dataset.view === "expanded") return; // the workspace stays centred
     const height = this.panel.offsetHeight;
     this.track(e, this.panel, {
       vertical: PHONE.matches,

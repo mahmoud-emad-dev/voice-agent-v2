@@ -17,6 +17,8 @@ import { AgentApi } from "./stream.js";
 import { Toasts } from "./toast.js";
 import { Visualizer } from "./visualizer.js";
 import { VoiceLink } from "./voice.js";
+import { Overlays } from "./overlays.js";
+import { Workspace } from "./workspace.js";
 
 // This module's own folder (the stylesheet and the voice worklet are beside it), the
 // agent's API and the site id: set once by `start`.
@@ -91,7 +93,7 @@ const TEXT = {
                expired: "This request expired: ask again", rejected: "The shop no longer allows this return",
                failed: "The shop refused the return", effect_pending: "Sending to the shop: check back shortly",
                busy: "Already being sent…", error: "Could not send it: try again" },
-    minimise: "Minimise", restore: "Open the assistant", expand: "Expand", collapse: "Smaller", dismiss: "Dismiss",
+    minimise: "Minimise", restore: "Open the assistant", expand: "Expand", collapse: "Smaller", backToPage: "Back to the page", dismiss: "Dismiss",
     latest: "Latest",
     done: { shown: (n) => (n ? `Showing ${n} product${n === 1 ? "" : "s"}` : "Showing the results"), sorted: "Sorted for you",
             product: "Opened the product", cart: "Opened your bag", category: "Opened the category", checkout: "Opened checkout",
@@ -152,7 +154,7 @@ const TEXT = {
                expired: "انتهت صلاحية الطلب: اطلب مرة أخرى", rejected: "لم يعد المتجر يسمح بهذا الإرجاع",
                failed: "رفض المتجر الإرجاع", effect_pending: "يُرسل إلى المتجر: راجع بعد قليل",
                busy: "يُرسل الآن…", error: "تعذر الإرسال: حاول مرة أخرى" },
-    minimise: "تصغير", restore: "افتح المساعد", expand: "تكبير", collapse: "تصغير الحجم", dismiss: "إغلاق",
+    minimise: "تصغير", restore: "افتح المساعد", expand: "تكبير", collapse: "تصغير الحجم", backToPage: "العودة إلى الصفحة", dismiss: "إغلاق",
     latest: "الأحدث",
     done: { shown: (n) => (n ? `عرضت لك ${n} منتج` : "عرضت لك النتائج"), sorted: "رتّبتها لك",
             product: "فتحت صفحة المنتج", cart: "فتحت سلتك", category: "فتحت القسم", checkout: "فتحت صفحة الدفع",
@@ -257,11 +259,12 @@ class AgentWidget extends HTMLElement {
       <div class="pill" role="group" hidden><button class="pill-open" type="button"><span class="pill-dot"></span><span class="pill-label"></span>
         <span class="pill-caption" dir="auto"></span></button><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div>
       <div class="dock" role="group" hidden><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div>
+      <div class="ws-backdrop" hidden></div>
       <section class="panel" role="dialog" hidden>
         <div class="handle" aria-hidden="true"></div>
         <header><span class="orb"></span><div><h2></h2><p class="status-row"><span class="conn" aria-hidden="true"></span><span class="status" role="status" aria-live="polite"></span></p></div>
           <span class="langs" role="group"><button type="button" lang="ar" data-lang="ar">ع</button><button type="button" lang="en" data-lang="en">EN</button></span>
-          <button class="forget" type="button">${SHIELD_ICON}<span class="forget-text"></span></button><button class="expand" type="button">${EXPAND_ICON}</button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
+          <button class="forget" type="button">${SHIELD_ICON}<span class="forget-text"></span></button><button class="expand" type="button">${EXPAND_ICON}<span class="expand-text"></span></button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
         <div class="privacy" role="dialog" hidden><strong></strong><p></p><div><button class="keep" type="button"></button><button class="delete" type="button"></button></div></div>
         <p class="execution" dir="ltr" hidden><span class="langs modes" role="group" aria-label="Voice execution mode"><button type="button" data-mode="direct">Direct</button><button type="button" data-mode="hybrid">Hybrid</button><button type="button" data-mode="auto">Auto</button></span><output></output></p>
         <p class="notice" hidden></p>
@@ -271,6 +274,7 @@ class AgentWidget extends HTMLElement {
           <div class="face" aria-hidden="true"></div><p class="stage-label" aria-hidden="true"></p>
           <p class="stage-caption" aria-hidden="true" dir="auto"></p><div class="stage-ctl" role="group"><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div></div>
         <ol class="log"></ol>
+        <div class="ws-surface" hidden></div>
         <button class="jump" type="button" hidden><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none"
           stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg><span></span></button>
         <pre class="debug" hidden></pre>
@@ -308,16 +312,20 @@ class AgentWidget extends HTMLElement {
     // The studio look draws its own visual around the disc (its centre: the CSS disc's).
     this.visual = new Visualizer($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                                  matchMedia("(prefers-reduced-motion: reduce)").matches, pickViz(null),
-                                 () => ({ x: this.ui.stage.clientWidth / 2, y: this.dataset.view === "expanded" ? 64 : 74 }));
+                                 () => ({ x: this.ui.stage.clientWidth / 2, y: this.stageCy ?? 74 }));
     // showCard answers whether the card is in sight: the panel is hidden in closed, ambient and compact.
     configureLook(this.host?.highlightLook); // a site's own focus look (effects.js LOOK)
     this.effects = new Effects(this.host, $(".fx"), (card) => (this.addCard(card), ["standard", "expanded"].includes(this.view())),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements),
                                // A framed card still under the panel or sheet: fold to the compact bar.
-                               () => { if (["standard", "expanded"].includes(this.view())) this.minimise(true); });
+                               () => this.autoCompact());
     // The comparison overlay; it reports its open set to the server like any page change.
+    // The expanded view is a centred workspace; it hosts comparison, checkout and a product sheet.
+    this.workspace = new Workspace(this, root);
+    this.effects.workspace = this.workspace;
     this.effects.comparison = new Comparison(root, {
+      embed: () => this.workspace.container(),
       // The overlay sits on the shop page and shows its values: it speaks the page's language.
       language: () => (document.documentElement.lang || this.lang).slice(0, 2),
       change: () => {
@@ -329,18 +337,44 @@ class AgentWidget extends HTMLElement {
       quickViewOpen: () => !!this.page?.quick_view,
       quickView: async (id) => {
         this.effects.comparison.suspend(false);
-        return this.effects.runQuickView({ type: "open_quick_view", product_id: id }, {});
+        // Through run(): inside the workspace this opens its product sheet, else the shop's preview.
+        return this.effects.run({ type: "open_quick_view", product_id: id }, {});
       },
       openProduct: (id) => { this.effects.comparison.dismiss(); return this.host?.openProduct(id); },
     });
     // The guided checkout on the shop's own cart; the agent opens it, an order needs the visitor's confirmation.
     this.checkout = new GuidedCheckout(root, {
       api: this.api,
+      embed: () => this.workspace.container(),
       language: () => this.lang,
-      changed: () => this.refresh(),
+      changed: () => {
+        this.refresh();
+        // Closed after it opened the workspace by itself: back to the view the visitor had.
+        if (!this.checkout.open && this.checkoutWorkspace) {
+          this.checkoutWorkspace = false;
+          this.expand(false);
+        }
+      },
       openNative: () => this.effects.run({ type: "navigate", page: "checkout" }, {}),
     });
-    this.effects.onCheckout = (step, orderId) => this.checkout.show(step, orderId);
+    // The guided checkout is a large centred view in every mode, never a side
+    // panel: on a wide screen it opens the workspace (and closing it returns from there).
+    this.registerOverlays();
+    // A click on the shop itself (outside the widget) closes what floats over it;
+    // never while an order is being placed (Overlays: busy).
+    document.addEventListener("pointerdown", (e) => {
+      const path = e.composedPath();
+      if (!path.includes(this)) this.overlays.outside(path);
+    }, true);
+    this.effects.onCheckout = (step, orderId) => {
+      if (this.placement.movable && this.view() !== "expanded") {
+        this.expand(true);
+        this.checkoutWorkspace = true;
+      }
+      // One overlay at a time: the checkout replaces a preview or comparison (not itself).
+      this.overlays.opening("checkout");
+      return this.checkout.show(step, orderId);
+    };
     this.ui.launcher.addEventListener("click", () => {
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
@@ -369,7 +403,7 @@ class AgentWidget extends HTMLElement {
       this.api.voiceMode = e.target.dataset.mode;
       this.paintModes();
     });
-    this.ui.minimise.addEventListener("click", () => this.minimise(true));
+    this.ui.minimise.addEventListener("click", () => { this.autoCompacted = false; this.minimise(true); });
     this.ui.pillOpen.addEventListener("click", () => this.minimise(false));
     this.ui.alertRetry.addEventListener("click", () => {
       if (this.connectionProblem()) return this.connect(true); // a new bounded cycle
@@ -459,7 +493,7 @@ class AgentWidget extends HTMLElement {
     this.ui.pillOpen.setAttribute("aria-label", this.t.restore);
     this.ui.jump.querySelector("span").textContent = this.t.latest;
     if (this.ui.mic.dataset.beta) this.ui.mic.dataset.beta = this.t.voice.beta;
-    this.ui.expand.setAttribute("aria-label", this.expanded ? this.t.collapse : this.t.expand);
+    this.paintExpand();
     this.ui.minimise.setAttribute("aria-label", this.t.minimise);
     this.ui.header.title = this.placement.movable ? this.t.move : "";
     this.ui.handle.title = this.t.resize;
@@ -562,6 +596,7 @@ class AgentWidget extends HTMLElement {
     // was being pointed at no longer applies.
     if (before && before.route !== page.route && !this.voicePageMoves && !this.effects.revealing) {
       this.highlightCues?.cancel("the visitor moved the page");
+      if (!this.busy) this.dismissOverlays(); // they went on by themselves: nothing stays over the page
     }
     this.effects.pageMoved(page.route);
     if (!!before?.quick_view !== !!page.quick_view) this.refresh();
@@ -592,6 +627,8 @@ class AgentWidget extends HTMLElement {
     const visible = this.page?.visible?.map((item) => (index.get(item.id)?.inView ? { ...item, in_view: true } : item));
     return { ...this.page, ...(visible && { visible }), lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent,
              widget: this.view(), // what the widget itself shows: the agent points only at that
+             presentation_mode: this.view(), // Expanded = the workspace covers the page
+             ...(this.view() === "expanded" && { workspace_cards: this.workspace.shownCards() }),
              ...(this.effects.comparison?.context && { comparison: this.effects.comparison.context }),
              ...(this.host?.capabilities && { capabilities: this.host.capabilities }) }; // what its listing can do
   }
@@ -678,7 +715,7 @@ class AgentWidget extends HTMLElement {
                 : { status: "stale" };
               this.feedback(command, outcome);
               const { settled, ...facts } = outcome;
-              const ack = { seq: event.seq + i, type: String(command.type).slice(0, 40), ...facts,
+              const ack = { seq: event.seq + i, type: String(command.type).slice(0, 40), ...(["host", "workspace"].includes(command.surface) && { surface: command.surface }), ...facts,
                             ms: Math.round(performance.now() - received) };
               acks.push(ack);
               if (settled && acks.length <= 20) {
@@ -1127,7 +1164,7 @@ class AgentWidget extends HTMLElement {
         else if (spa) navigation = job.catch(() => {});
         else chain = job.catch(() => {});
         return job.then(async (outcome) => ({
-          seq, type: String(command.type).slice(0, 40), ...(await (outcome.confirmation || outcome)),
+          seq, type: String(command.type).slice(0, 40), ...(["host", "workspace"].includes(command.surface) && { surface: command.surface }), ...(await (outcome.confirmation || outcome)),
           ms: Math.round(performance.now() - received),
         }));
       });
@@ -1258,7 +1295,7 @@ class AgentWidget extends HTMLElement {
             // A newer turn (spoken or typed) owns the page now.
             const outcome = msg.turn_id === this.turnId ? await this.effects.run(command, where) : { status: "stale" };
             this.feedback(command, outcome);
-            acks.push({ seq: where.seq, type: String(command.type).slice(0, 40), ...outcome,
+            acks.push({ seq: where.seq, type: String(command.type).slice(0, 40), ...(["host", "workspace"].includes(command.surface) && { surface: command.surface }), ...outcome,
                         ms: Math.round(performance.now() - received) });
           });
         });
@@ -1372,16 +1409,30 @@ class AgentWidget extends HTMLElement {
     this.ui.talk.hidden = !this.api.voice || voice !== "off";
     this.ui.talk.querySelector(".talk-cta-text").textContent = v.talk;
     const view = this.view();
-    if (view !== this.dataset.view) {
+    const previous = this.dataset.view;
+    if (view !== previous) {
       this.toggleAttribute("data-minimised", view === "compact");
       this.ui.pill.hidden = view !== "compact";
-      if (view === "expanded") { this.effects.cancelQuickView(); this.effects.cancelComparison(); }
+      // Entering the workspace drops pending cues for the shop's own preview; comparison and
+      // checkout move into (or out of) the workspace without losing their state.
+      if (view === "expanded") this.effects.cancelQuickView();
       if (this.voice?.active) this.viewMoved();
       // A highlight in progress moves to what is still visible in the new mode, or stops.
       if (this.dataset.view) {
         this.effects.reroute(view).then((kept) => { if (!kept) this.highlightCues?.cancel(`mode ${view}`); });
       }
       this.dataset.view = view;
+      if (view === "expanded" || previous === "expanded") {
+        this.workspace.viewChanged(view);
+        // Leaving the workspace dismisses what it showed (the comparison can be resumed).
+        // (the shop's own preview and the offer chip are not the workspace's: they stay).
+        if (previous === "expanded") queueMicrotask(() => this.overlays.closeAll("left the workspace", ["quick_view", "offer_chip"]));
+        else {
+          this.effects.comparison.rehome();
+          this.checkout.rehome();
+        }
+        this.stageCy = parseFloat(getComputedStyle(this.ui.stage).getPropertyValue("--va-stage-cy")) || 74;
+      }
     }
     if (view === "standard" || view === "expanded") this.dropOfferChip(); // its card is in sight
     this.ui.dock.hidden = this.dataset.view !== "ambient";
@@ -1432,12 +1483,92 @@ class AgentWidget extends HTMLElement {
     return this.voice?.active ? "ambient" : "closed";
   }
 
+  /** The workspace on or off. Leaving it restores the view the visitor had before (standard,
+   * compact or ambient); the conversation, voice and placement are never touched. */
   expand(on) {
+    if (on === this.expanded && on === (this.view() === "expanded")) return;
+    const before = this.preferredView();
+    if (on && before !== "expanded") this.beforeExpand = before;
     this.expanded = on;
     sessionStorage.setItem(`vagent:${SITE}:expanded`, on ? "1" : "");
-    this.ui.expand.setAttribute("aria-label", on ? this.t.collapse : this.t.expand);
+    this.paintExpand();
+    if (on) {
+      if (this.ui.panel.hidden) this.toggle(true);
+      if (this.minimised) this.minimise(false);
+    } else {
+      const back = this.beforeExpand;
+      this.beforeExpand = null;
+      if (back === "compact") this.minimise(true);
+      else if (back === "ambient" || back === "closed") this.toggle(false);
+    }
     this.refresh();
     this.scrollLog();
+    if (on) (this.ui.talk.hidden ? this.ui.input : this.ui.talk).focus({ preventScroll: true });
+    else if (!this.ui.panel.hidden && !this.minimised) this.ui.expand.focus({ preventScroll: true });
+  }
+
+  /** In the workspace the expand button is its "back to the page" control, with words. */
+  paintExpand() {
+    const label = this.expanded ? this.t.backToPage : this.t.expand;
+    this.ui.expand.setAttribute("aria-label", label);
+    this.ui.expand.querySelector(".expand-text").textContent = this.expanded ? this.t.backToPage : "";
+  }
+
+  /** Every overlay the widget shows, in one coordinator (overlays.js). */
+  registerOverlays() {
+    const o = (this.overlays = new Overlays());
+    this.effects.overlays = o;
+    o.register("quick_view", {
+      isOpen: () => !!this.page?.quick_view,
+      element: () => this.host?.quickViewContext?.().element ?? null,
+      close: async () => {
+        const id = this.page?.quick_view?.product_id;
+        if (id) await this.host?.quickView?.({ type: "close_quick_view", product_id: id }, { valid: () => true, look: {} });
+        try { this.page = await this.host.getPage(); } catch { /* the next change event updates it */ }
+      },
+    });
+    o.register("comparison", {
+      isOpen: () => this.effects.comparison.open,
+      close: () => { this.effects.comparison.suspend(false); this.effects.comparison.change(); }, // Resume stays
+    });
+    o.register("checkout", {
+      isOpen: () => this.checkout.open,
+      close: () => this.checkout.close(), // its step is kept: it reopens where it was
+      busy: () => this.checkout.busy === this.checkout.t.placing,
+    });
+    o.register("product_sheet", {
+      isOpen: () => !!this.workspace.sheet && !this.workspace.sheet.hidden,
+      close: () => this.workspace.closeSheet(false),
+    });
+    o.register("offer_chip", { isOpen: () => !!this.offerChip, close: () => this.dropOfferChip() });
+  }
+
+  /** The visitor left the overlays behind (a page move, leaving the workspace). */
+  dismissOverlays() {
+    return this.overlays.closeAll("dismissed");
+  }
+
+  /** A framed product is still under the panel: fold to the compact bar, and come back to the
+   * panel once the highlight is over (unless the visitor changed the view meanwhile). */
+  autoCompact() {
+    if (this.view() !== "standard") return;
+    this.minimise(true);
+    this.autoCompacted = true;
+    this.autoCompactCount = (this.autoCompactCount || 0) + 1;
+    clearInterval(this.autoCompactTimer);
+    this.autoCompactTimer = setInterval(() => {
+      if (!this.autoCompacted || this.view() !== "compact") return clearInterval(this.autoCompactTimer);
+      if (this.effects.rings.length || this.effects.presentation) return;
+      clearInterval(this.autoCompactTimer);
+      this.autoCompacted = false;
+      this.minimise(false);
+    }, 400);
+  }
+
+  /** The visitor's click changed the shop cart (workspace cards and sheet). */
+  cartChanged() {
+    this.refresh();
+    if (this.voice?.active && this.page) this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
   }
 
   /** --va-level and data-speaker follow whoever is talking (the assistant while it speaks,
@@ -1732,6 +1863,7 @@ class AgentWidget extends HTMLElement {
       return;
     }
     const now = this.view();
+    if (now === "expanded" && !this.autoView) return; // the workspace is centred: no side to choose
     if (this.autoView && this.autoView.to !== now) this.autoView = null; // the visitor changed the view
     const chosen = this.autoView?.from ?? now;
     const regions = importantRegions(this.discussed ?? []);
@@ -1799,6 +1931,8 @@ class AgentWidget extends HTMLElement {
     if (card.kind === "strip") {
       const strip = document.createElement("li");
       strip.className = "strip";
+      this.workspace?.remember(card.cards);
+      if (this.view() === "expanded") this.viewMoved(); // during voice the model learns what the workspace shows
       for (const each of card.cards) {
         const [mini, body] = this.cardBase("div", each, each.price);
         mini.classList.add("mini");
@@ -1808,6 +1942,10 @@ class AgentWidget extends HTMLElement {
       this.ui.log.append(strip);
       this.scrollLog();
       return;
+    }
+    if (card.kind === "preview") {
+      this.workspace?.remember([card]);
+      if (this.view() === "expanded") this.viewMoved();
     }
     const amount = card.kind === "offer" ? card.unit_price * card.quantity : card.price;
     const [item, body] = this.cardBase("li", card, amount);
@@ -1864,8 +2002,20 @@ class AgentWidget extends HTMLElement {
     const open = document.createElement("button");
     open.type = "button";
     open.textContent = this.t.openProduct;
+    open.className = "open";
     open.addEventListener("click", () => this.host?.openProduct(card.product_id)); // a visitor click
-    body.append(open);
+    // In the workspace (expanded) a card opens its sheet there and adds to the cart in place;
+    // outside it, Open (the shop's page) shows instead (CSS).
+    const details = document.createElement("button");
+    details.type = "button";
+    details.className = "ws-details";
+    details.textContent = this.workspace.t.details;
+    details.addEventListener("click", () => this.workspace.openSheet(card.product_id, details));
+    const actions = document.createElement("p");
+    actions.className = "card-actions";
+    actions.append(open, details);
+    if (card.in_stock !== false && this.host?.addToCart) actions.append(this.workspace.addButton(card.product_id, null, "ws-card-add"));
+    body.append(actions);
     item.append(body);
   }
 

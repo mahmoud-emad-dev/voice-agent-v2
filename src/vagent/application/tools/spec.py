@@ -40,6 +40,7 @@ from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import DomainEvent
+from vagent.domain.reviews import ReviewBook
 from vagent.domain.sessions import Session
 
 # edit: a reversible change to the shopper's own shop cart; also confirm_order, which places an
@@ -76,6 +77,12 @@ class ToolContext:
     storefront: StorefrontDataPort | None = None  # the shop's published JSON (comparisons)
     checkout: CheckoutService | None = None  # the guided checkout: a spoken order confirmation
     asr_confidence: float | None = None  # speech recognition's confidence in `message`, if known
+    reviews: ReviewBook | None = None  # the shop's attributed review research on product pairs
+    # A budget a search in this turn already applied, per category ("" for none): a later
+    # search for the same kind in the same turn keeps it when the model leaves it out.
+    budgets: dict[str, tuple[float | None, float | None]] = field(
+        default_factory=dict, compare=False, repr=False
+    )
 
     def has(self, data: SiteData) -> bool:
         present = {

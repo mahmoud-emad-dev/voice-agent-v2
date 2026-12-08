@@ -62,8 +62,9 @@ const button = (cls, text, onClick, label) => {
 };
 
 export class GuidedCheckout {
-  constructor(root, { api, language, changed, openNative }) {
-    Object.assign(this, { api, language, changed, openNative });
+  /** embed() returns the workspace element to render in, or null (beside the assistant). */
+  constructor(root, { api, language, changed, openNative, embed = () => null }) {
+    Object.assign(this, { root, api, language, changed, openNative, embed });
     this.dialog = el("dialog", "va-checkout");
     this.dialog.setAttribute("aria-labelledby", "va-checkout-title");
     this.dialog.addEventListener("cancel", (e) => { e.preventDefault(); this.close(); });
@@ -83,7 +84,7 @@ export class GuidedCheckout {
   async show(step, orderId) {
     const siteHead = document.querySelector("header, .site-header, #masthead")?.getBoundingClientRect();
     this.dialog.style.setProperty("--va-site-top", `${siteHead && siteHead.bottom > 0 ? Math.round(siteHead.bottom) : 0}px`);
-    if (!this.dialog.open) this.dialog.show(); // non-modal: the assistant stays usable beside it
+    if (!this.dialog.open) this.mount(); // non-modal: the assistant stays usable beside it
     if (step === "placed") { // a spoken confirmation the shop accepted: the same thank-you
       Object.assign(this, { order: { order_id: orderId, lines: this.view?.lines || [] }, step: 0, armed: false, busy: "", message: "" });
       sessionStorage.removeItem(KEY);
@@ -110,6 +111,24 @@ export class GuidedCheckout {
     }
     this.render();
     if (this.armed) this.dialog.querySelector(".va-place")?.focus();
+  }
+
+  /** Into the workspace when it shows (named mount: place() is the order). */
+  mount() {
+    const box = this.embed();
+    if (this.dialog.parentNode !== (box || this.root)) (box || this.root).append(this.dialog);
+    this.dialog.dataset.embedded = box ? "1" : "";
+    this.dialog.show();
+  }
+
+  /** The view changed: an open checkout moves into or out of the workspace, same step. */
+  rehome() {
+    if (!this.open) {
+      if (!this.embed() && this.dialog.parentNode !== this.root) this.root.append(this.dialog);
+      return;
+    }
+    this.dialog.close();
+    this.mount();
   }
 
   close() {

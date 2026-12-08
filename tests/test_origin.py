@@ -1,5 +1,6 @@
 """A merchant's visitors start only on the merchant's own pages (origin-bound bootstrap)."""
 
+import tomllib
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.config import Settings
+from vagent.domain.sites import Site
 from vagent.main import create_app
 
 MERCHANT = """
@@ -68,3 +70,12 @@ def test_the_widget_opens_in_the_sites_language(client: TestClient) -> None:
         headers={"Origin": "https://shop.example"},
     )
     assert issued.json()["language"] == "ar"  # until the visitor picks one with ع / EN
+
+
+def test_a_sites_published_data_must_live_on_its_own_storefront() -> None:
+    # The product pages get_product reads are another tenant's if this URL could point anywhere.
+    base = {**tomllib.loads(MERCHANT)["merchant"], "site_id": "merchant"}
+    ok = Site.model_validate(base | {"comparison_data_url": "https://shop.example/data"})
+    assert ok.comparison_data_url == "https://shop.example/data"
+    with pytest.raises(ValueError, match="comparison_data_url"):
+        Site.model_validate(base | {"comparison_data_url": "https://other-tenant.example/data"})

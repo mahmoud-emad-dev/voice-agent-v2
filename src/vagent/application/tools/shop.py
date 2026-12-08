@@ -25,6 +25,7 @@ parser of retrieval/query.py): a model that searches "Galaxy S Pen" for "Galaxy 
 S Pen under 3500" must not list watches and earbuds as matches.
 """
 
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -49,6 +50,7 @@ from vagent.application.services.catalog import (
     ProductQuery,
     normalize,
 )
+from vagent.application.services.product_notes import ProductNotes, product_notes
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
 from vagent.domain.checkout import CheckoutLine, CheckoutView
@@ -184,6 +186,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
     if args.query and (category := catalog.category_query(args.query, args.category)):
         args = args.model_copy(update={"category": args.category or category, "query": None})
     args = _with_stated_constraints(args, ctx.message, catalog)
+    args = _with_turn_budget(args, ctx)
     # Two kinds asked together are one listing over both (the storefront's own filters).
     kinds = list(dict.fromkeys(c for c in (args.category, args.category_2) if c))
     request = ProductQuery(
@@ -455,7 +458,7 @@ def _with_stated_constraints(
         if said.categories in ((), (category,)) or (category is None and one(said.categories)):
             if category is None and args.query and (inferred := one(said.categories)):
                 # "Compare [named phones] on camera" names a feature, not a camera listing.
-                named = catalog.named_in(args.query)
+                named = catalog.named_in(args.query) or catalog.name_part(args.query)
                 if named and not any(catalog.in_category(p, inferred) for p in named):
                     said = replace(said, categories=())
             readings.append(said)
@@ -471,6 +474,21 @@ def _with_stated_constraints(
         fill["min_price"], fill["max_price"] = own.min_price, own.max_price
     fill = {k: v for k, v in fill.items() if v is not None}
     return args.model_copy(update=fill) if fill else args
+
+
+def _with_turn_budget(args: SearchProductsArgs, ctx: ToolContext) -> SearchProductsArgs:
+    """Keep a budget across the searches of one turn: a model that searched "phones up to
+    4000" and then "phones, best camera" still means up to 4000 (measured: the second
+    search's unfiltered list was what the visitor saw). A new price replaces it; another
+    category does not inherit it; the next turn starts without it."""
+    key = args.category or ""
+    if args.min_price is not None or args.max_price is not None:
+        ctx.budgets[key] = (args.min_price, args.max_price)
+        return args
+    if key in ctx.budgets:
+        low, high = ctx.budgets[key]
+        return args.model_copy(update={"min_price": low, "max_price": high})
+    return args
 
 
 Unavailable = Literal["out_of_stock", "backorder"]
@@ -519,17 +537,33 @@ class ProductDetails(BaseModel):
     rating_count: int
     terms_verified: bool | None = None  # commerce sites: see SearchProductsResult
     note: str | None = None
+    # From the shop's published product page (product_notes.py), when it has one.
+    suits: str | None = None
+    strengths: list[str] | None = None
+    limits: list[str] | None = None
+    buying_note: str | None = None
+    in_box: list[str] | None = None
+    works_with: list[str] | None = None
+    specs_source: str | None = None
 
 
 async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
     catalog = _catalog(ctx)
     p = catalog.get(args.product_id)
     verified = None
-    if ctx.commerce is not None:
-        checked = await live.check(ctx.commerce, [p])
+
+    async def page() -> Any:
+        return await ctx.storefront.json(f"p/{p.id}.json") if ctx.storefront else None
+
+    if ctx.commerce is None:
+        raw = await page()
+    else:
+        checked, raw = await asyncio.gather(live.check(ctx.commerce, [p]), page())
         if checked.gone:
             raise CatalogError("no_longer_sold", "the shop no longer sells this product")
         p, verified = checked.products[0], checked.verified
+    notes = product_notes(raw, ctx.lang, catalog) or ProductNotes()
+    specs = notes.specs | p.specs  # the commerce record wins a label both name
     return ToolOutput(
         ProductDetails(
             id=p.id,
@@ -551,12 +585,19 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             or None,
             summary=p.short.get(ctx.lang),
             features=p.features[:6],
-            specs=p.specs,
+            specs=specs,
             warranty_months=p.warranty_months,
             rating=p.rating,
             rating_count=p.rating_count,
             terms_verified=verified,
             note=_with_unverified(None, verified),
+            suits=notes.suits,
+            strengths=notes.strengths or None,
+            limits=notes.limits or None,
+            buying_note=notes.buying_note,
+            in_box=notes.in_box or None,
+            works_with=notes.works_with or None,
+            specs_source=notes.specs_source,
         ),
         (ProductViewed(product_id=p.id, product=catalog.product_cue(p)),),
     )
@@ -597,8 +638,11 @@ async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
         raise CatalogError("unknown_topic", f"topics: {topics}")
     lang = ctx.lang
     passages, trace = None, None
-    if args.question and ctx.retrieval and ctx.retrieval.policies:
-        result = await ctx.retrieval.policies.retrieve(args.question, limit=3)
+    # Without a question, the visitor's own words: a topic picked too narrowly ("delivery" for
+    # "is this a real shop?") still brings the passage that answers, from any page or the FAQ.
+    question = args.question or ctx.message[:150]
+    if question and ctx.retrieval and ctx.retrieval.policies:
+        result = await ctx.retrieval.policies.retrieve(question, limit=3)
         passages = [_passage(ctx.policies, h.id, lang) for h in result.hits]
         trace = retrieval_trace(result)
     return ToolOutput(

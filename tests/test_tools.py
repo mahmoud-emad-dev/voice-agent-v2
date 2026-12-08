@@ -362,3 +362,53 @@ async def test_open_page_refuses_what_the_shop_does_not_have(args: dict[str, Any
 
     assert reply["error"] and t.executions[0].status in ("rejected", "not_found")
     assert not [e for x in t.executions for e in x.events]
+
+
+async def test_a_product_named_without_its_brand_overrides_a_category_word_in_the_message() -> None:
+    # "ساعة" is "hour" here, not a watch: the query names a phone, so no watch filter.
+    ctx = ToolContext(
+        site_id="demo-electronics",
+        session=session(),
+        lang="ar",
+        message="كم ساعة تدوم بطارية Galaxy S23 Ultra؟",
+        catalog=CATALOG,
+        policies=POLICIES,
+    )
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    found = await call(t, "search_products", {"query": "Galaxy S23 Ultra"})
+    assert "category" not in found["applied"]
+    assert found["products"][0]["id"] == "NB-PH-001"
+    assert [p.id for p in CATALOG.named_in("galaxy s23 ultra battery")] == ["NB-PH-001"]
+    # A model's shorter query ("MacBook Air" for "Apple MacBook Air 13-inch (M2)") too.
+    found = await call(
+        ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(
+            ToolContext(
+                site_id="demo-electronics",
+                session=session(),
+                lang="ar",
+                message="كم ساعة تدوم بطارية ماك بوك اير؟",
+                catalog=CATALOG,
+                policies=POLICIES,
+            ),
+            VOCAB,
+        ),
+        "search_products",
+        {"query": "MacBook Air"},
+    )
+    assert "category" not in found["applied"] and found["products"][0]["id"] == "NB-LP-001"
+
+
+async def test_a_budget_holds_for_the_later_searches_of_the_same_turn() -> None:
+    t = tools()
+    first = await call(t, "search_products", {"category": "smartphones", "max_price": 3000}, "c1")
+    again = await call(
+        t, "search_products", {"category": "smartphones", "sort": "price_desc"}, "c2"
+    )
+    other = await call(t, "search_products", {"category": "laptops"}, "c3")
+    assert first["applied"]["max_price"] == again["applied"]["max_price"] == 3000
+    assert all(p["price"] <= 3000 for p in again["products"]) and again["products"]
+    assert "max_price" not in other["applied"]
+    assert (
+        "max_price"
+        not in (await call(tools(), "search_products", {"category": "smartphones"}))["applied"]
+    )

@@ -1,6 +1,6 @@
 """Semantic comparison tools: resolve facts once and emit only verified targets."""
 
-from typing import Self
+from typing import Any, Self
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -9,8 +9,58 @@ from vagent.application.page_context import SALIENT_TURNS
 from vagent.application.services.catalog import CatalogError
 from vagent.application.services.comparison import criterion_key, resolve_comparison
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
-from vagent.domain.comparison import ComparisonFocus, ComparisonTarget, Presentation
+from vagent.domain.comparison import Comparison, ComparisonFocus, ComparisonTarget, Presentation
 from vagent.domain.events import ComparisonFocused, ComparisonMoved, ComparisonShown
+
+
+class ReviewAdviceBrief(BaseModel):
+    product_id: str
+    when: str
+    tradeoff: str
+
+
+class ReviewNotes(BaseModel):
+    basis: str = (
+        "What reviewers found (opinion, with its source), not a specification: say "
+        '"reviewers found" or name the source; never state it as a fact about the product.'
+    )
+    researched: str
+    sources: list[str]
+    advice: list[ReviewAdviceBrief] = []
+    faq: list[dict[str, str]] = []
+    ask_first: str | None = None
+    avoid: str | None = None
+
+
+class CompareResult(Comparison):
+    review: ReviewNotes | None = None
+
+
+def catalog_id(ctx: ToolContext, product_id: str) -> str:
+    """The catalog's own spelling of an id (the model may send "kt-033")."""
+    assert ctx.catalog is not None
+    found = ctx.catalog.find(product_id)
+    return found.id if found else product_id
+
+
+def _review_notes(ctx: ToolContext, ids: list[str]) -> tuple[Any, ReviewNotes | None]:
+    found = ctx.reviews.pair(ids) if ctx.reviews else None
+    if found is None:
+        return None, None
+    pair, lang = found[0], ctx.lang
+    return found, ReviewNotes(
+        researched=pair.researched.isoformat(),
+        sources=[s.title for s in pair.sources],
+        advice=[
+            ReviewAdviceBrief(
+                product_id=a.sku, when=a.when.get(lang), tradeoff=a.tradeoff.get(lang)
+            )
+            for a in pair.advice
+        ],
+        faq=[{"q": f.q.get(lang), "a": f.a.get(lang)} for f in pair.faq],
+        ask_first=pair.ask_first.get(lang) if pair.ask_first else None,
+        avoid=pair.avoid,
+    )
 
 
 class CompareProductsArgs(BaseModel):
@@ -58,6 +108,7 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
     else:
         assert args.product_ids
         ids = args.product_ids.split(",")
+    review, notes = _review_notes(ctx, [catalog_id(ctx, i) for i in ids])
     comparison = await resolve_comparison(
         ctx.catalog,
         ids,
@@ -67,6 +118,7 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         lang=ctx.lang,
         commerce=ctx.commerce,
         storefront=ctx.storefront,
+        review=review,
     )
     if args.max_price is not None and any(
         p.price is None or p.price > args.max_price for p in comparison.products
@@ -74,7 +126,8 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         raise CatalogError(
             "bad_price_range", "Not all products have a known price within this budget"
         )
-    return ToolOutput(comparison, (ComparisonShown(comparison=comparison),))
+    result = CompareResult(**comparison.model_dump(), review=notes)
+    return ToolOutput(result, (ComparisonShown(comparison=comparison),))
 
 
 class ComparisonRequested(BaseModel):

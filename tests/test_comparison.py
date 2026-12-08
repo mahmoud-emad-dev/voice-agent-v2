@@ -5,10 +5,13 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter, ValidationError
 
-from tests.test_tools import CATALOG, call, tools
+from tests.test_tools import CATALOG, VOCAB, call, session, tools
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.services.comparison import resolve_comparison
 from vagent.application.tools.comparison import COMPARISON_TOOLS
+from vagent.application.tools.runner import ToolRunner
+from vagent.application.tools.spec import ToolContext
+from vagent.domain.reviews import ReviewBook
 from vagent.domain.ui_commands import ShowComparison, UICommand
 
 pytestmark = pytest.mark.anyio
@@ -72,6 +75,26 @@ async def test_specs_are_normalised_and_missing_values_stay_unknown() -> None:
     assert await resolve([SONY, BOSE_2], ["price"]) is not None  # no storefront: still works
 
 
+async def test_an_arabic_comparison_shows_the_arabic_value_when_the_page_has_one() -> None:
+    store = Storefront(
+        {
+            f"p/{BOSE}.json": {
+                "specs": [
+                    ["Aware mode", "وضع الوعي", "Yes with Aware mode", "نعم، مع وضع الوعي"],
+                    ["Weight", "الوزن", "540 Grams"],
+                ]
+            }
+        }
+    )
+    comparison = await resolve_comparison(
+        CATALOG, [SONY, BOSE], ["aware_mode", "weight"], "guided", comparison_id="CMP-1",
+        lang="ar", commerce=None, storefront=store,
+    )  # fmt: skip
+    rows = {r.criterion: r.values for r in comparison.rows}
+    assert rows["aware_mode"] == [None, "نعم، مع وضع الوعي"]
+    assert rows["weight"] == [None, "540 g"]  # no Arabic value: the English one, never blank
+
+
 async def test_controls_need_the_open_comparison_id() -> None:
     t = tools(COMPARISON_TOOLS)
     result = await call(t, "focus_criterion", {"comparison_id": "CMP-x", "criterion": "price"})
@@ -90,3 +113,66 @@ def test_schema_refuses_cards_that_do_not_match_the_skus() -> None:
     assert adapter.validate_python(base | {"products": good})
     with pytest.raises(ValidationError):
         adapter.validate_python(base | {"products": [good[1], good[1]]})
+
+
+REVIEWS = ReviewBook.model_validate(
+    {
+        "pairs": [
+            {
+                "skus": [BOSE, SONY],
+                "researched": "2026-12-07",
+                "sources": [{"title": "RTINGS", "url": "https://rtings.example/a"}],
+                "criteria": [
+                    {
+                        "key": "comfort",
+                        "label": {"en": "Comfort · reviewer", "ar": "الراحة حسب المراجعة"},
+                        "values": [
+                            {"en": "Comfort edge", "ar": "أريح لدى أغلب المجربين"},
+                            {"en": "Check the seal", "ar": "جرّب إحكام الوسادات"},
+                        ],
+                    },
+                    {
+                        "key": "battery_life",
+                        "label": {"en": "Battery · review", "ar": "البطارية حسب المراجعة"},
+                        "values": [{"en": "1 h", "ar": "1"}, {"en": "2 h", "ar": "2"}],
+                    },
+                ],
+                "advice": [
+                    {
+                        "sku": BOSE,
+                        "when": {"en": "Pressure", "ar": "ضغط"},
+                        "tradeoff": {"en": "Less isolation", "ar": "عزل أقل"},
+                    }
+                ],
+            }
+        ]
+    }
+)
+
+
+async def test_review_findings_fill_only_unknown_criteria_with_their_source_in_the_label() -> None:
+    ctx = ToolContext(
+        site_id="demo-electronics", session=session(), lang="ar", catalog=CATALOG, reviews=REVIEWS
+    )
+    t = ToolRunner(COMPARISON_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    args = {"product_ids": f"{SONY},{BOSE}", "criteria": "comfort,battery_life"}
+    result = await call(t, "compare_products", args)
+    rows = {r["criterion"]: r for r in result["rows"]}
+    # Asked Sony first: the pair stored Bose first, so the values follow the asked order.
+    assert rows["comfort"]["values"] == ["جرّب إحكام الوسادات", "أريح لدى أغلب المجربين"]
+    assert rows["comfort"]["label_ar"] == "الراحة حسب المراجعة"
+    assert rows["battery_life"]["values"] == ["30 h", "12 h"]  # the specs win where they speak
+    assert result["review"]["sources"] == ["RTINGS"] and "reviewers" in result["review"]["basis"]
+    assert result["review"]["advice"][0] == {
+        "product_id": BOSE,
+        "when": "ضغط",
+        "tradeoff": "عزل أقل",
+    }
+    (command,) = InteractionDispatcher(catalog=CATALOG, currency="SAR", page=None).on_events(
+        t.executions[-1].events
+    )
+    assert isinstance(command, ShowComparison) and not hasattr(command, "review")
+    plain = await call(tools(COMPARISON_TOOLS), "compare_products", args)
+    assert "review" not in plain and {r["criterion"]: r for r in plain["rows"]}["comfort"][
+        "values"
+    ] == [None, None]

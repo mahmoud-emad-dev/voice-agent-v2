@@ -132,6 +132,15 @@ class CatalogService:
         }
         self._colors = {c.slug: c for c in catalog.colors}
         self._text = {p.id: self._index_text(p) for p in catalog.products}
+        # The names a visitor uses for a product: in either language, and without the brand
+        # in front ("Galaxy S26 Ultra" for "Samsung Galaxy S26 Ultra"); two words at least.
+        brand_names = {b.slug: normalize(b.name) for b in catalog.brands}
+        self._names: dict[str, set[str]] = {}
+        for p in catalog.products:
+            names = {normalize(p.name.en), normalize(p.name.ar)}
+            brand = brand_names.get(p.brand, normalize(p.brand))
+            names |= {n.removeprefix(brand + " ") for n in names}
+            self._names[p.id] = {n for n in names if len(n.split()) >= 2}
 
     @property
     def catalog(self) -> Catalog:
@@ -147,16 +156,26 @@ class CatalogService:
         return self._by_id.get(product_id.strip().upper())
 
     def named_in(self, text: str) -> list[Product]:
-        """The products whose full name (of at least two words, in either language) the text
-        contains: a visitor who names a product exactly means that product."""
+        """The products whose full name (of at least two words, in either language, with or
+        without the brand in front) the text contains: a visitor who names a product exactly
+        means that product."""
         words = f" {normalize(text)} "
         return [
             p
             for p in self._catalog.products
-            if any(
-                len(name.split()) >= 2 and f" {name} " in words
-                for name in {normalize(p.name.en), normalize(p.name.ar)}
-            )
+            if any(f" {name} " in words for name in self._names[p.id])
+        ]
+
+    def name_part(self, text: str) -> list[Product]:
+        """The products whose name holds the whole text (two words at least): "MacBook Air"
+        is part of "Apple MacBook Air M5", so the text means one of those products."""
+        part = normalize(text)
+        if len(part.split()) < 2:
+            return []
+        return [
+            p
+            for p in self._catalog.products
+            if any(f" {part} " in f" {n} " for n in self._names[p.id])
         ]
 
     def category_slug(self, name: str) -> str | None:

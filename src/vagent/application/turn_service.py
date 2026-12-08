@@ -77,6 +77,7 @@ from vagent.domain.delegation import DelegationRequest, Fact, VoiceExecutionMode
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState, is_stale
+from vagent.domain.reviews import ReviewBook
 from vagent.domain.roles import ROLES, ModelTier, RoleProfile
 from vagent.domain.sessions import (
     RecommendationSet,
@@ -260,6 +261,7 @@ class TurnService:
         record: Callable[[TurnRecord], None],
         catalogs: Mapping[str, CatalogService] | None = None,
         policies: Mapping[str, PolicyBook] | None = None,
+        reviews: Mapping[str, ReviewBook] | None = None,
         page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
         tools: ToolRunner | None = None,
         record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
@@ -303,6 +305,7 @@ class TurnService:
         # The same mappings the caller holds: a synchronized catalog is swapped into them.
         self._catalogs = catalogs if catalogs is not None else {}
         self._policies = policies or {}
+        self._reviews = reviews or {}  # attributed review research, for comparisons
         self._retrieval = retrieval if retrieval is not None else {}
         self._page_policy = page_policy
         # Commerce sites' backends: live terms for tools, the cart effect on confirm.
@@ -1040,6 +1043,7 @@ class TurnService:
             returns=self._returns.get(site.site_id),
             storefront=self._storefront.get(site.site_id),
             checkout=self._checkout,
+            reviews=self._reviews.get(site.site_id),
         )
         tools = self._tools.for_turn(
             context, site_vocab(catalog, policies), allowed, max_rounds, patience_s

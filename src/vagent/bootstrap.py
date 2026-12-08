@@ -70,6 +70,7 @@ from vagent.config import (
     Settings,
 )
 from vagent.domain.catalog import Catalog, PolicyBook, Vocabulary
+from vagent.domain.reviews import ReviewBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import ModelInfo
 from vagent.observability.measurement import TurnRecord, append_record
@@ -163,6 +164,17 @@ def load_policies(sites: dict[str, Site]) -> dict[str, PolicyBook]:
         path = FIXTURE_DIR / str(source) / "policies.json"
         if source and path.exists():
             books[site_id] = PolicyBook.model_validate_json(path.read_text(encoding="utf-8"))
+    return books
+
+
+def load_reviews(sites: Mapping[str, Site]) -> dict[str, ReviewBook]:
+    """The review research in each site's data folder (reviews.json, if any): private,
+    attributed opinion on product pairs, read only by the comparison tool."""
+    books = {}
+    for site_id, site in sites.items():
+        path = FIXTURE_DIR / str(site.data) / "reviews.json"
+        if site.data and path.exists():
+            books[site_id] = ReviewBook.model_validate_json(path.read_text(encoding="utf-8"))
     return books
 
 
@@ -476,6 +488,7 @@ def build_turn_service(
         record=record or partial(append_record, settings.observability.turn_ledger_path),
         catalogs=catalogs,
         policies=policies if policies is not None else load_policies(sites),
+        reviews=load_reviews(sites),
         retrieval=retrieval.sites if retrieval else None,
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
         tools=ToolRunner(_tools(settings), max_rounds=settings.tools.max_rounds),

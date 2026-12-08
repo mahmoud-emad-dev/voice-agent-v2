@@ -241,6 +241,20 @@ def test_a_policy_question_returns_the_passages_that_answer_it() -> None:
     assert output.trace is not None
 
 
+def test_without_a_question_the_visitors_words_find_the_passages() -> None:
+    catalog = fresh_catalog()
+    words = "can I split the payment into 4"
+    output = asyncio.run(
+        get_policy(GetPolicyArgs(topic="shipping"), context(catalog, lexical(catalog), words))
+    )
+    passages = output.result.model_dump()["passages"]
+    assert {"policy:payment#split-in-4", "faq:faq-12"} & {p["id"] for p in passages}
+    silent = asyncio.run(
+        get_policy(GetPolicyArgs(topic="shipping"), context(catalog, lexical(catalog)))
+    )
+    assert silent.result.model_dump()["passages"] is None
+
+
 class HashEmbedder:
     """Deterministic 8-d vectors from text; can be switched to fail like a provider outage."""
 
