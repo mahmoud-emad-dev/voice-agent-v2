@@ -23,6 +23,11 @@ const PENDING = "vagent:section"; // the section to frame once the page go_to_pa
 // after they arrived. Cards in the panel (preview, offers, returns) do not depend on the page.
 const ON_PAGE = new Set(["show_products", "highlight_products", "open_cart", "go_to_page", "highlight_section", "navigate"]);
 const SEEN_MAX = 200; // (turn, seq) pairs remembered against a second delivery
+// Highlights only point at what is said: one that would replace another sooner than this
+// waits until the first has been seen (a minimum dwell, not a fixed delay: an earlier one that
+// has stood long enough is replaced at once). A highlight of an interrupted turn is dropped.
+export const PACED = new Set(["highlight_products", "highlight_section"]);
+const DWELL_MS = 1200;
 
 export class Effects {
   /** `layer`: a fixed, pointer-transparent element for rings; `showCard(card)`: puts a card in the
@@ -42,6 +47,18 @@ export class Effects {
     this.epoch = 0; // bumped by cancel(): commands that arrived before it do not run
     this.moves = 0; // page commands done so far, and the last routes they left (trail)
     this.trail = [];
+    this.ringAt = 0; // when the rings on screen were drawn
+    this.cut = new Set(); // turns the visitor interrupted: their pending highlights do not run
+    this.unlisted = new Set(); // ids of the last agent listing the host did not show
+  }
+
+  /** The visitor interrupted this turn: highlights of it still waiting are dropped. Commands
+   * that change the page (search results, navigation) still run: the model was already told
+   * they happened. */
+  dropTurn(turn) {
+    if (turn == null) return;
+    this.cut.add(turn);
+    if (this.cut.size > SEEN_MAX) this.cut.delete(this.cut.values().next().value);
   }
 
   /** Taken when a command arrives, before it waits its turn: run() then knows whether the
@@ -69,6 +86,11 @@ export class Effects {
       if (this.seen.has(key)) return { status: "rejected", detail: "duplicate" };
       this.seen.add(key);
       if (this.seen.size > SEEN_MAX) this.seen.delete(this.seen.values().next().value);
+    }
+    if (PACED.has(command.type)) {
+      const wait = this.ringAt + DWELL_MS - performance.now();
+      if (this.rings.length && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
+      if (this.cut.has(where.turn)) return { status: "stale", detail: "interrupted" };
     }
     const stale = await this.stale(command, await where.ticket);
     if (stale) {
@@ -135,7 +157,14 @@ export class Effects {
     // The first products also go to the chat as cards, whether or not the host can list them.
     if (command.cards?.length) this.showCard({ kind: "strip", cards: command.cards });
     // The ids let a host show exactly the agent's products when its own filters cannot.
-    const result = await this.host.showSearch(command.search, { product_ids: command.product_ids, total: command.total });
+    const extra = { product_ids: command.product_ids, total: command.total };
+    let result = await this.host.showSearch(command.search, extra);
+    // The category is the shop's slug; a host that keys categories by name gets the shop's name.
+    if (result?.error === "unknown_category" && command.category_name) {
+      result = await this.host.showSearch({ ...command.search, category: command.category_name }, extra);
+    }
+    // What the host could not list cannot be highlighted afterwards either (see highlight).
+    this.unlisted = new Set(command.product_ids.filter((id) => !result?.ok || !(result.product_ids || []).includes(id)));
     if (!result?.ok) return { status: "failed", detail: result?.error || "host refused" };
     const shown = new Set(result.product_ids || []);
     const matched = command.product_ids.filter((id) => shown.has(id)).length;
@@ -146,6 +175,7 @@ export class Effects {
    * address; others get the closest contract call. The page then frames what it opened. */
   async navigate(command) {
     this.clear();
+    this.unlisted = new Set(); // another page: the last listing no longer applies
     let result;
     if (this.host?.navigate) result = await this.host.navigate(command);
     else if (command.page === "product") result = await this.host.openProduct(command.product_id);
@@ -221,7 +251,10 @@ export class Effects {
       const element = await this.host.locate(id, { reveal: true });
       if (element) targets.push({ id, element });
     }
-    return this.drawRings(targets, reason, ids.length);
+    // Missing because the host did not list them: already reported by that listing's ack.
+    const unlisted = ids.filter((id) => this.unlisted.has(id) && !targets.some((t) => t.id === id));
+    if (unlisted.length === ids.length) return { status: "stale", detail: "not listed by the host" };
+    return this.drawRings(targets, reason, ids.length - unlisted.length);
   }
 
   /** Draw rings around located elements (scrolling the first into view). */
@@ -252,6 +285,7 @@ export class Effects {
       this.rings.push({ ring, element, saved });
     });
     this.highlighted = targets.map((t) => t.id);
+    this.ringAt = performance.now();
     this.follow();
     this.timer = setTimeout(() => this.clear(), RING_MS);
     return { status: targets.length === asked ? "done" : "failed", detail: `${targets.length}/${asked} located` };

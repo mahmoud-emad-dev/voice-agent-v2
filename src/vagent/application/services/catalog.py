@@ -166,6 +166,11 @@ class CatalogService:
                 slug = category.parent if category else None
         return [slug for slug in self._categories if slug in held]
 
+    def category_name(self, slug: str) -> str | None:
+        """The shop's own (English) name for a category slug, or None for an unknown slug."""
+        category = self._categories.get(slug)
+        return category.name.en if category else None
+
     def brand_name(self, slug: str) -> str:
         return next((b.name for b in self._catalog.brands if b.slug == slug), slug)
 

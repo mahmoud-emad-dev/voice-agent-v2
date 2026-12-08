@@ -171,7 +171,8 @@ class UIAck(BaseModel):
     seq: int = Field(ge=0, le=100)
     type: str = Field(max_length=40)
     # done: executed; failed: the host could not (e.g. product not on the page);
-    # rejected: unknown type or invalid; stale: a newer turn had already started.
+    # rejected: unknown type or invalid; stale: no longer applies (a newer turn started, the
+    # visitor moved the page, or the products were never listed by the host).
     status: Literal["done", "failed", "rejected", "stale"]
     detail: str | None = Field(default=None, max_length=120)
     ms: float | None = Field(default=None, ge=0)  # from receipt to done, in the browser

@@ -433,7 +433,7 @@ class CascadeSession:
         if result.ui:
             commands = [c.model_dump(mode="json") for c in result.ui]
             await self._client.message("ui", turn_id=result.turn_id, seq=0, commands=commands)
-        await self._client.message("said", text=result.reply)
+        await self._client.message("said", text=result.reply, turn_id=result.turn_id)
         try:
             await asyncio.wait({speaking})  # a takeover cancels it, not this turn
         finally:

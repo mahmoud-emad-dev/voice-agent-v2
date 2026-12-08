@@ -540,6 +540,45 @@ async def test_a_page_moved_during_voice_is_kept_and_a_late_or_replayed_one_is_n
     await w.stop()
 
 
+async def test_a_page_moved_mid_call_reaches_the_live_model_once_settled_and_between_turns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_page_references import BY_PRICE, listing
+    from vagent.application import voice as voice_module
+
+    monkeypatch.setattr(voice_module, "PAGE_SETTLE_S", 0.05)
+    monkeypatch.setattr(voice_module, "PAGE_POLL_S", 0.01)
+    w = World()
+    started = listing(BY_PRICE, rev=100)
+    session, conn = await w.start(page=started)
+    # The same list again (only highlights or the trail moved) is not news.
+    await session.page_changed(
+        started.model_copy(update={"rev": 150, "highlighted": [BY_PRICE[0]]})
+    )
+    # Re-sorted while the visitor is speaking: told only after that turn is over.
+    conn.emit(InputText("show the dearest first"))
+    await w.browser.wait("heard")
+    await session.page_changed(listing(BY_PRICE[:3], rev=200))
+    await session.page_changed(listing(BY_PRICE[::-1], rev=300))  # settles on this one
+    await asyncio.sleep(0.2)
+    assert conn.context == []  # a turn is under way: context now would cut the reply
+    assert conn.notes == []
+    conn.emit(*spoken([], ["Here they are."]))
+    await w.browser.wait("turn_done")
+    await asyncio.wait_for(conn.context_added.wait(), 2)
+    await asyncio.sleep(0.1)
+    assert len(conn.context) == 1  # the two quick moves are told once, as the last page
+    told = conn.context[0]
+    assert "<page_context>" in told and "Do not reply" in told
+    assert "1. NB-PH-008" in told  # the reversed order: "the first one" is the dearest now
+    assert conn.notes == []  # a note would make the model answer
+    # A page older than the one held (arrived late) is never told.
+    await session.page_changed(listing(BY_PRICE, rev=250))
+    await asyncio.sleep(0.2)
+    assert len(conn.context) == 1
+    await w.stop()
+
+
 # --- app-owned barge-in (P9 lane B) ------------------------------------------------------
 
 APP = VoiceProfile(interruption="app", barge_in_ms=400, barge_in_dbfs=-40)
@@ -795,3 +834,21 @@ async def test_a_running_call_is_kept_open_then_closed_by_its_last_reply() -> No
     assert (running["scheduling"], running["willContinue"]) == ("WHEN_IDLE", True)
     assert (closed["scheduling"], closed["willContinue"]) == ("SILENT", False)
     assert "scheduling" not in blocking and "willContinue" not in blocking
+
+
+async def test_added_context_is_a_user_turn_the_model_does_not_answer() -> None:
+    sent: list[dict[str, Any]] = []
+
+    class Socket:
+        async def send(self, text: str) -> None:
+            sent.append(json.loads(text))
+
+    await GeminiLiveConnection(cast(Any, Socket()), "BLOCKING").add_context("page")
+    assert sent == [
+        {
+            "clientContent": {
+                "turns": [{"role": "user", "parts": [{"text": "page"}]}],
+                "turnComplete": False,
+            }
+        }
+    ]

@@ -25,6 +25,18 @@
 // ones stored. A server that streams the visitor's words itself sends "partial" (the words so
 // far, each replacing the last); from the first one the browser's recognizer is stopped for
 // the session: one source of live words, and the same on every phone.
+//
+// What the visitor hears, per turn (`whenHeard`). The server sends a reply's audio faster than
+// it plays, and its words and page commands as they are made, so arrival is not hearing.
+// A turn counts as heard when the player starts playing its audio ("started" after the
+// server's "speaking" for that turn), or when its audio arrives while the player is still
+// playing the reply before (it plays right behind it). The page waits for that before it
+// shows the reply's words or highlights the products it names. A turn with no audio counts at
+// its "turn_done"; an interrupted one is "cut". This is the reply's start, not word timing:
+// nothing finer is measured, and nothing waits longer than HEARD_WAIT_MS.
+
+const HEARD_WAIT_MS = 4000; // the most anything waits for a turn to be heard (a stalled player)
+const TURNS_KEPT = 24; // how many turns' "heard" state is remembered (late ui messages)
 
 const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
@@ -48,6 +60,31 @@ export class VoiceLink {
     this.closedReason = null;
     this.reconnects = 0;
     this.captions = null;
+    this.audioTurn = null; // the turn whose audio arrived last
+    this.turnSound = new Map(); // turn id -> "heard" | "ended" | "cut"
+    this.heardWaits = []; // {turn, resolve}
+  }
+
+  /** Resolves when the visitor starts hearing this turn: "heard", "ended" (it had no audio) or
+   * "cut" (interrupted or voice closed first). Never waits more than HEARD_WAIT_MS. */
+  whenHeard(turn) {
+    if (!turn || !this.active) return Promise.resolve("ended");
+    const known = this.turnSound.get(turn);
+    if (known) return Promise.resolve(known);
+    return new Promise((resolve) => {
+      const wait = { turn, resolve };
+      this.heardWaits.push(wait);
+      setTimeout(() => this.markTurn(turn, "ended"), HEARD_WAIT_MS);
+    });
+  }
+
+  markTurn(turn, sound) {
+    if (!turn || this.turnSound.has(turn)) return;
+    this.turnSound.set(turn, sound);
+    if (this.turnSound.size > TURNS_KEPT) this.turnSound.delete(this.turnSound.keys().next().value);
+    const ready = this.heardWaits.filter((w) => w.turn === turn);
+    this.heardWaits = this.heardWaits.filter((w) => w.turn !== turn);
+    ready.forEach((w) => w.resolve(sound));
   }
 
   get active() {
@@ -148,7 +185,11 @@ export class VoiceLink {
         if (!this.captions && !this.serverPartials) this.startCaptions();
         break;
       case "state":
-        if (msg.state === "speaking") this.setState("speaking");
+        if (msg.state === "speaking") {
+          this.audioTurn = msg.turn_id || null;
+          if (this.playing) this.markTurn(this.audioTurn, "heard"); // right behind the last reply
+          this.setState("speaking");
+        }
         else if (msg.state === "reconnecting") this.setState("reconnecting");
         break;
       case "heard":
@@ -169,7 +210,7 @@ export class VoiceLink {
         this.on.greeting?.();
         break;
       case "said":
-        this.on.said?.(msg.text);
+        this.on.said?.(msg.text, msg.turn_id);
         break;
       case "tool":
         this.toolProgress(msg);
@@ -182,6 +223,7 @@ export class VoiceLink {
         this.on.execution?.(msg);
         break;
       case "interrupted":
+        this.markTurn(msg.turn_id, "cut");
         this.interrupted();
         this.on.interrupted?.(msg);
         break;
@@ -197,6 +239,8 @@ export class VoiceLink {
         this.player?.port.postMessage({ type: "end" }); // play the reply's tail without waiting
         this.endCue();
         this.report(msg.turn_id);
+        if (msg.interrupted) this.markTurn(msg.turn_id, "cut");
+        else if (msg.turn_id !== this.audioTurn) this.markTurn(msg.turn_id, "ended"); // no audio
         this.on.turn_done?.(msg);
         if (this.state === "speaking" && !this.playing) this.setState("listening");
         break;
@@ -243,6 +287,11 @@ export class VoiceLink {
     this.ctx = this.stream = this.source = this.mic = this.player = this.outMeter = null;
     this.micRms = 0;
     this.state = "off";
+    const waits = this.heardWaits;
+    this.heardWaits = [];
+    waits.forEach((w) => w.resolve("cut"));
+    this.turnSound.clear();
+    this.audioTurn = null;
     this.on.closed?.(reason);
   }
 
@@ -378,6 +427,7 @@ export class VoiceLink {
     if (!this.ctx) return;
     if (data.type === "started") {
       this.playing = true;
+      this.markTurn(this.audioTurn, "heard");
       const heard = this.heardAt(data.at);
       if (this.timing.speechEnd && this.timing.firstSound === undefined) {
         this.timing.firstSound = heard;

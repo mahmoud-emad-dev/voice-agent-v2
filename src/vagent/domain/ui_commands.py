@@ -45,6 +45,9 @@ class ShowProducts(_Command):
     search: SearchFilters
     product_ids: list[str]
     total: int
+    # The shop's own name for `search.category` (whose value is the slug): a host that keys
+    # its categories by name rather than slug is given this one instead.
+    category_name: str | None = None
     cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_CARDS)
 
 

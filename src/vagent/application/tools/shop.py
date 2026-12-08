@@ -34,7 +34,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from vagent.application import live
 from vagent.application.cart import MAX_QUANTITY, mirror_cart, options_in
 from vagent.application.retrieval.documents import policy_doc_id
-from vagent.application.retrieval.query import ProductFilters, extract_filters
+from vagent.application.retrieval.query import (
+    ProductFilters,
+    extract_filters,
+    missing_brand,
+    missing_product_terms,
+)
 from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
@@ -135,6 +140,7 @@ class SearchProductsResult(BaseModel):
     applied: dict[str, str | float | bool]  # the filters and order actually used
     total: int
     products: list[ProductBrief]  # the first `limit`, in this order
+    not_found: list[str] | None = None  # returned products are alternatives to these terms
     note: str | None = None
     # Commerce sites: false when the shop could not confirm prices and stock just now.
     terms_verified: bool | None = None
@@ -142,6 +148,10 @@ class SearchProductsResult(BaseModel):
 
 async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
     catalog = _catalog(ctx)
+    if args.brand and missing_brand(args.brand, catalog):
+        return ToolOutput(
+            SearchProductsResult(applied={}, total=0, products=[], not_found=[args.brand])
+        )
     args = _with_stated_constraints(args, ctx.message, catalog)
     request = ProductQuery(
         query=args.query,
@@ -194,6 +204,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
             applied=applied,
             total=total,
             products=[_brief(p, catalog, q) for p in products],
+            not_found=missing_product_terms(q.query or "", catalog) or None,
             note=_with_unverified(note, verified),
             terms_verified=verified,
         ),
@@ -254,6 +265,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied=applied,
             total=len(products),
             products=[_brief(p, catalog, q) for p in products],
+            not_found=missing_product_terms(request.query, catalog) or None,
             note=_with_unverified(note, verified),
             terms_verified=verified,
         ),
@@ -361,6 +373,11 @@ def _with_stated_constraints(
         said = extract_filters(message, catalog)
         category = args.category or first(lambda r: one(r.categories))
         if said.categories in ((), (category,)) or (category is None and one(said.categories)):
+            if category is None and args.query and (inferred := one(said.categories)):
+                # "Compare [named phones] on camera" names a feature, not a camera listing.
+                named = catalog.named_in(args.query)
+                if named and not any(catalog.in_category(p, inferred) for p in named):
+                    said = replace(said, categories=())
             readings.append(said)
     fill: dict[str, object] = {}
     if args.category is None:

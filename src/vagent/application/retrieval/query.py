@@ -16,6 +16,7 @@ stays in the text for ranking.
 import re
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from difflib import get_close_matches
 from typing import Literal
 
 from vagent.application.retrieval.text import (
@@ -262,6 +263,76 @@ def _phrase_in(name: str, text: str, words: set[str]) -> bool:
     if " " in name:
         return f" {name} " in f" {text} "
     return name in words or any(f"{p}{name}" in words for p in ("ال", "و", "ب", "ل", "وال", "بال"))
+
+
+# A family followed by a model code ("EOS R1"), or a designation explicitly called
+# "Model N". Bare numbers, specs and arbitrary out-of-vocabulary words are not evidence.
+_MODEL_PAIR = re.compile(r"\b(\w+)\s+(([a-z]+)-?\d[a-z0-9]*(?:-[a-z0-9]+)*\+?)(?![\w+-])")
+_NAMED_MODEL = re.compile(r"\bmodel\s+(\d+[a-z]?)\b")
+_MODEL_DIGITS = re.compile(r"\d+")
+
+
+def _product_names(catalog: CatalogService) -> list[str]:
+    return [
+        normalize(name)
+        for p in catalog.catalog.products
+        for name in (p.name.en, p.name.ar, *p.aliases)
+    ]
+
+
+def _brand_names(catalog: CatalogService) -> list[str]:
+    return [
+        normalize(name)
+        for b in catalog.catalog.brands
+        for name in (b.slug, b.name, *b.aliases, *b.lines)
+    ]
+
+
+def missing_brand(brand: str, catalog: CatalogService) -> bool:
+    """An unresolved explicit brand, not a catalog name, alias or a plausible typo."""
+    name = normalize(brand)
+    if not name or get_close_matches(name, _brand_names(catalog), n=1, cutoff=0.8):
+        return False
+    return not any(_phrase_in(name, title, set(tokens(title))) for title in _product_names(catalog))
+
+
+def missing_product_terms(raw: str, catalog: CatalogService) -> list[str]:
+    """Conservative catalog evidence for the tool response; never used to filter or rank."""
+    text = normalize(raw)
+    words = set(re.findall(r"\w+(?:-\w+)*", text))
+    if words & (_ACCESSORY_CUES - _BARE_FOR):
+        return []  # the named device may only be a compatibility requirement
+    brands = [
+        brand for brand in catalog.catalog.other_brands if _phrase_in(normalize(brand), text, words)
+    ]
+    models = _MODEL_PAIR.findall(text)
+    explicit = _NAMED_MODEL.findall(text)
+    if not (brands or models or explicit):
+        return []
+    names = _product_names(catalog)
+    category_names = [
+        name
+        for c in catalog.catalog.categories
+        for name in (c.slug, c.name.en, c.name.ar, *c.aliases)
+    ]
+    vocab = {t for name in [*names, *_brand_names(catalog), *category_names] for t in tokens(name)}
+    for p in catalog.catalog.products:
+        vocab.update(tokens(p.id))
+        for v in p.variants:
+            vocab.update(tokens(v.sku))
+    missing = [brand for brand in brands if missing_brand(brand, catalog)]
+    known_models = {number for name in names for number in _NAMED_MODEL.findall(name)}
+    missing.extend(f"model {number}" for number in explicit if number not in known_models)
+    known_pairs = {pair for name in names for pair in _MODEL_PAIR.findall(name)}
+    for family, code, prefix in models:
+        if code in vocab:
+            continue
+        peers = [c for f, c, p in known_pairs if f == family and p == prefix]
+        # A misspelled code with the same digits remains a possible catalog match.
+        digits = _MODEL_DIGITS.findall(code)
+        if peers and not any(_MODEL_DIGITS.findall(c) == digits for c in peers):
+            missing.append(code)
+    return list(dict.fromkeys(missing))
 
 
 def allowed(product: Product, filters: ProductFilters, catalog: CatalogService) -> bool:

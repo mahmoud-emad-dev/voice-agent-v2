@@ -109,6 +109,7 @@ class InteractionDispatcher:
                         search=event.search,
                         product_ids=event.product_ids,
                         total=event.total,
+                        category_name=self._category_name(event.search.category),
                         cards=[self._card(pid) for pid in event.product_ids[:MAX_CARDS]],
                     )
                 ]
@@ -168,6 +169,10 @@ class InteractionDispatcher:
                     )
                 ]
         return []
+
+    def _category_name(self, slug: str | None) -> str | None:
+        assert self.catalog is not None  # only catalog tools find products
+        return self.catalog.category_name(slug) if slug else None
 
     def _card(self, product_id: str) -> ProductCard:
         """A product's card facts, named in the language the visitor chose on the page."""

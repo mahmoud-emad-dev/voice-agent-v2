@@ -560,14 +560,23 @@ class TurnService:
             surface=surface,
         )
 
-    async def voice_page(self, start: VoiceStart, page: PageState) -> None:
+    async def voice_page(self, start: VoiceStart, page: PageState) -> str | None:
         """A page the visitor moved to during voice: kept as the session's page, unless it
-        is older than the one held (it arrived late)."""
+        is older than the one held (it arrived late). Returns the page as the model reads it
+        (the same rendering a typed turn gets), or None when it was not kept."""
         session = await self._sessions.get(start.session.key.scope, start.session.session_id)
         if session is not None and is_stale(page, session.page):
             logger.info("stale page ignored", rev=page.rev)
-            return
+            return None
         await self._sessions.set_page(start.session.key, page)
+        policy, site_id = self._page_policy, start.site.site_id
+        return render_page(
+            page,
+            self._catalogs.get(site_id),
+            policy.format,
+            policy.max_items,
+            prices=site_id not in self._commerce,
+        ).text
 
     def _voice_rules(self, site: Site, rules: str) -> str:
         if site.voice and site.voice.style:

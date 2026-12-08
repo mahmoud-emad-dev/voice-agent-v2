@@ -9,17 +9,21 @@ without them.
 """
 
 from collections.abc import Sequence
+from dataclasses import replace
 
 import pytest
 
 from vagent.adapters.outbound.commerce.fixture import FixtureCommerce
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cart import CartService
+from vagent.application.retrieval.profile import RetrievalProfile
+from vagent.application.retrieval.service import SiteRetrieval, product_retriever
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.application.tools.shop import (
     GetProductArgs,
     ProposeAddToCartArgs,
     SearchProductsArgs,
+    SearchProductsResult,
     get_product,
     propose_add_to_cart,
     search_products,
@@ -97,6 +101,21 @@ async def context(shop: object, message: str = "") -> tuple[ToolContext, CartSer
 
 
 # ---- answers --------------------------------------------------------------------------------
+
+
+async def test_arabic_comparison_finds_named_phones_when_asking_about_the_camera() -> None:
+    first, second = "Samsung Galaxy S23 Ultra", "Samsung Galaxy S22 Ultra"
+    message = f"قارن لي بين {first} و {second}، وش الفرق بينهم في الكاميرا؟"
+    ctx, _ = await context(FixtureCommerce(SHOP), message=message)
+    assert ctx.catalog is not None
+    profile = RetrievalProfile(name="products-lexical", version="v1", unit="product")
+    ctx = replace(ctx, lang="ar", retrieval=SiteRetrieval(product_retriever(ctx.catalog, profile)))
+
+    for query, product_id in ((first, "NB-PH-001"), (second, "NB-PH-002")):
+        result = (await search_products(SearchProductsArgs(query=query), ctx)).result
+        assert isinstance(result, SearchProductsResult)
+        assert result.terms_verified is True
+        assert result.products and result.products[0].id == product_id
 
 
 async def test_a_search_quotes_the_shops_price_not_the_copys() -> None:

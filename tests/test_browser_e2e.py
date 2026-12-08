@@ -175,6 +175,41 @@ def test_search_reflects_filters_and_sort_and_highlights_the_named_product(tmp_p
     ]
 
 
+# A host that keys categories by their names (KITRA's "Charger", not "power-carry-charger").
+NAME_KEYED_HOST = """() => { const host = window.AgentHost, own = host.showSearch.bind(host);
+  const slugs = { Smartwatches: "smartwatches" };
+  host.showSearch = (s, extra) => s.category in slugs
+    ? own({ ...s, category: slugs[s.category] }, extra)
+    : s.category ? Promise.resolve({ ok: false, error: "unknown_category" }) : own(s, extra); }"""
+
+
+def test_a_name_keyed_host_gets_the_category_name_and_unlisted_highlights_are_not_failures(
+    tmp_path: Path,
+) -> None:
+    reply = "The cheapest is the Samsung Galaxy Watch (46 mm) at 718 SAR."
+    phones = search(category="smartphones", brand="samsung", sort="price_asc")
+    scripts: list[list[Step]] = [
+        [search(category="smartwatches", sort="price_asc"), reply],
+        [phones, "The Galaxy S22 Ultra is the cheapest Samsung."],
+    ]
+    with shop(scripts, tmp_path) as (page, _):
+        page.evaluate(NAME_KEYED_HOST)
+        ask(page, "cheapest smartwatch?")
+        assert grid(page) == ["NB-SW-001", "NB-SW-002"]
+        assert rings(page) == ["NB-SW-001"]
+        # A host that cannot list the agent's products: the highlight that follows is not a
+        # second failure; the listing's own ack already says what went wrong.
+        page.evaluate("window.AgentHost.showSearch = async () => ({ ok: false, error: 'busy' })")
+        ask(page, "and Samsung phones?")
+        assert rings(page) == []
+    assert [(a["type"], a["status"], a["detail"]) for a in acks(tmp_path)] == [
+        ("show_products", "done", "2/2 shown"),
+        ("highlight_products", "done", "1/1 located"),
+        ("show_products", "failed", "busy"),
+        ("highlight_products", "stale", "not listed by the host"),
+    ]
+
+
 def test_the_second_one_is_sent_by_position_and_framed_on_the_page(tmp_path: Path) -> None:
     lookup = [ToolCall("c1", "get_product", {"product_id": "NB-PH-001"})]
     with shop([[lookup, "Its battery is 5000 mAh."]], tmp_path) as (page, model):
@@ -239,10 +274,10 @@ def test_at_the_daily_cap_the_widget_says_the_demo_is_resting(tmp_path: Path) ->
         assert ask(page, "hello") == "Hello!"
         page.locator("agent-widget textarea").fill("one more")
         page.keyboard.press("Enter")
-        error = page.locator("agent-widget .msg.error")
-        error.wait_for()
-        assert "resting" in error.inner_text()
-        assert error.locator("button").count() == 0  # no retry offered today
+        # Said once in a note under the message (the redesign's notes replaced error bubbles).
+        note = page.locator("agent-widget .msg.note")
+        playwright.expect(note).to_contain_text("resting")
+        assert note.locator("button").count() == 0  # no retry offered today
         assert len(model.calls) == 1
 
 
@@ -252,11 +287,16 @@ def test_delete_my_data_forgets_the_visitor_and_starts_over(tmp_path: Path) -> N
         key = "vagent:demo-electronics:visitor"
         before = page.evaluate(f"localStorage.getItem('{key}')")
         forget = page.locator("agent-widget .forget")
+        privacy = page.locator("agent-widget .privacy")
+        forget.click()  # one click only asks: Keep or Delete
+        playwright.expect(privacy).to_be_visible()
+        privacy.locator(".keep").click()
+        playwright.expect(privacy).to_be_hidden()
+        assert page.evaluate(f"localStorage.getItem('{key}')") == before  # kept
         forget.click()
-        playwright.expect(forget).to_contain_text("Click again")  # one click is not enough
-        forget.click()
+        privacy.locator(".delete").click()
         playwright.expect(page.locator("agent-widget .status")).to_contain_text("Deleted")
-        assert page.locator("agent-widget .msg").count() == 0
+        assert page.locator("agent-widget .msg.user, agent-widget .msg.assistant").count() == 0
         assert ask(page, "hi") == "Welcome."
         after = page.evaluate(f"localStorage.getItem('{key}')")
     # A new visitor in a new conversation: nothing of the first one reached the model.
@@ -284,7 +324,8 @@ def test_the_panel_moves_off_a_highlighted_card_it_would_cover(tmp_path: Path) -
         assert rings(page) == [covered]
         # The panel moves to the other side, away from the card.
         assert page.locator("agent-widget").get_attribute("data-dock") == "flip"
-        assert page.locator("agent-widget .msg.user").first.get_attribute("dir") == "auto"
+        # A bubble's direction is set from its own text (not "auto"): English here.
+        assert page.locator("agent-widget .msg.user").first.get_attribute("dir") == "ltr"
 
 
 def test_a_cart_offer_adds_only_on_the_visitors_click_and_only_once(tmp_path: Path) -> None:
@@ -476,8 +517,10 @@ def test_voice_turns_show_words_change_the_page_and_stop_at_once_on_barge_in(
 
 def test_the_orb_look_is_the_microphone_and_another_look_can_be_chosen(tmp_path: Path) -> None:
     voice = ScriptedVoice()
-    with shop([], tmp_path, voice=voice) as (page, _):
+    start = "/test-host/index.html?catalog=/fixture/catalog.json&api={base}&vagent_look=orb"
+    with shop([], tmp_path, voice=voice, start=start) as (page, _):
         widget = page.locator("agent-widget")
+        # "studio" became the default look in the redesign; the orb is still one to choose.
         playwright.expect(widget).to_have_attribute("data-look", "orb")
         orb = page.locator("agent-widget .stage-orb")
         playwright.expect(orb).to_be_visible()  # in view before voice starts: it invites a tap
@@ -506,7 +549,7 @@ def test_the_orb_look_is_the_microphone_and_another_look_can_be_chosen(tmp_path:
         playwright.expect(widget).to_have_attribute("data-voice", "speaking", timeout=10000)
         mic.click()  # stop
         playwright.expect(mic).to_have_attribute("aria-pressed", "false")
-        page.goto(page.url + "&vagent_look=classic")
+        page.goto(page.url.replace("vagent_look=orb", "vagent_look=classic"))
         playwright.expect(widget).to_have_attribute("data-look", "classic")
         page.locator("agent-widget .launcher").click()
         playwright.expect(orb).to_be_hidden()  # shown there only while voice is on
@@ -769,13 +812,13 @@ def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> N
         assert touch == "none"  # the drag never fights the page's scrolling
         drag(page, ".handle", (195, 10))
         playwright.expect(widget).to_have_attribute("data-sheet", "full")
-        settled(page)
+        page.wait_for_timeout(400)
         assert box(page, ".panel")["height"] == 844
         drag(page, "h2", (195, 420))  # the header drags too
         playwright.expect(widget).to_have_attribute("data-sheet", "half")
         drag(page, ".handle", (195, 830))  # below the half sheet: the peek bar
         playwright.expect(page.locator("agent-widget .pill")).to_be_visible()
-        assert box(page, ".pill")["height"] == 76
+        assert box(page, ".pill")["height"] == 64  # the default (studio) look's peek bar
         shot(page, "phone-peek")
         drag(page, ".pill", (195, 500))
         playwright.expect(page.locator("agent-widget .panel")).to_be_visible()
@@ -798,26 +841,30 @@ def test_on_a_phone_a_page_wider_than_the_screen_does_not_push_the_sheet_off_it(
         assert launcher["x"] >= 0 and launcher["x"] + launcher["width"] <= seen + 1
 
 
-def test_the_panel_moves_by_its_header_stays_on_screen_and_is_kept(tmp_path: Path) -> None:
+def test_the_panel_moves_sideways_by_its_header_stays_on_screen_and_is_kept(
+    tmp_path: Path,
+) -> None:
+    # The redesign docks the panel above the bottom edge: a drag moves it sideways only.
     key = "vagent:demo-electronics:pos"
     with shop([], tmp_path) as (page, _):
         settled(page)
-        drag(page, "h2", (-400, -400))  # far off the top left: kept inside
+        docked = box(page, ".panel")["y"]
+        drag(page, "h2", (-400, -400))  # far off the left: kept inside, height unchanged
         panel = box(page, ".panel")
-        assert (panel["x"], panel["y"]) == (8, 8)
-        assert json.loads(page.evaluate(f"localStorage.getItem('{key}')")) == {"x": 8, "y": 8}
+        assert (panel["x"], panel["y"]) == (8, docked)
+        assert json.loads(page.evaluate(f"localStorage.getItem('{key}')"))["x"] == 8
         page.locator("agent-widget .forget").focus()
         page.keyboard.press("Alt+ArrowRight")
         assert box(page, ".panel")["x"] == 32
         page.reload()  # kept for this site
         page.locator("agent-widget .launcher").click()
-        settled(page)
-        assert (box(page, ".panel")["x"], box(page, ".panel")["y"]) == (32, 8)
+        page.wait_for_timeout(600)
+        assert box(page, ".panel")["x"] == 32
         drag(page, "h2", (3000, 3000))
         page.set_viewport_size({"width": 900, "height": 700})  # a smaller window: still inside
         page.wait_for_function("innerWidth === 900")  # its resize event has run by then
         panel = box(page, ".panel")
-        assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] == 692
+        assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] <= 700
         page.locator("agent-widget h2").dblclick()  # back to its corner
         panel = box(page, ".panel")
         assert panel["x"] + panel["width"] == 900 - 20
@@ -851,12 +898,8 @@ def test_the_servers_live_words_replace_the_browsers_recognizer(tmp_path: Path) 
         page.locator("agent-widget .launcher").click()
         start_voice(page)
         page.wait_for_function("window.__rec.starts === 1")
-        # Every text the stage caption shows (the fake microphone's tone starts "speech"
-        # now and then, which clears it for the next words).
-        page.evaluate(f"""() => {{ const c = {WIDGET}.shadowRoot.querySelector('.stage-caption');
-            window.__captions = [];
-            new MutationObserver(() => window.__captions.push(c.textContent))
-              .observe(c, {{ childList: true, characterData: true, subtree: true }}); }}""")
+        # The words show in the visitor's bubble only: the caption under the orb was removed
+        # on purpose, so it is no longer checked here.
         browser = sockets[0]
         browser.send(json.dumps({"type": "partial", "text": "show me"}))
         interim = page.locator("agent-widget .msg.user.interim")
@@ -865,8 +908,6 @@ def test_the_servers_live_words_replace_the_browsers_recognizer(tmp_path: Path) 
         browser.send(json.dumps({"type": "partial", "text": "show me smart watches"}))
         playwright.expect(interim).to_have_text("show me smart watches")  # replaced, not added
         playwright.expect(interim).to_have_count(1)
-        page.wait_for_timeout(300)
-        assert "show me smart watches" in page.evaluate("window.__captions")
         # Stopped once, and not started again for this session.
         assert page.evaluate("window.__rec") == {"starts": 1, "aborts": 1}
         page.locator("agent-widget .mic").click()

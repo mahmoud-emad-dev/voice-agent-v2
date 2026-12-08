@@ -8,6 +8,8 @@ Protocol (Live API v1beta BidiGenerateContent, checked 2026-11-13, see docs/adr/
 - An application session's earlier turns go in once as `clientContent` without
   `turnComplete`, so the model has the conversation but does not answer it. A resumed
   provider session already has them and gets nothing.
+- A page the visitor moves to mid-call goes in the same way (`clientContent`, one user turn,
+  no `turnComplete`), between turns: client content interrupts a reply being generated.
 - Visitor audio goes as `realtimeInput.audio` (base64 16 kHz PCM); `audioStreamEnd` when the
   microphone pauses. The provider detects speech and ends turns itself.
 - Server messages: `serverContent` (model audio in `modelTurn.parts[].inlineData`, the two
@@ -191,6 +193,13 @@ class GeminiLiveConnection:
 
     async def send_note(self, text: str) -> None:
         await self._send({"realtimeInput": {"text": text}})
+
+    async def add_context(self, text: str) -> None:
+        # The same message the history goes in with at open: a user turn without
+        # turnComplete is kept in the context and not answered. Client content cuts a reply
+        # being generated, so the application sends it between turns.
+        turn = {"role": "user", "parts": [{"text": text}]}
+        await self._send({"clientContent": {"turns": [turn], "turnComplete": False}})
 
     async def events(self) -> AsyncIterator[RealtimeEvent]:
         try:

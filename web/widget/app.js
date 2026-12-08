@@ -4,7 +4,7 @@
 // through host.js, and to the agent only through stream.js. All text is set with
 // textContent; nothing from the server or the page is ever parsed as HTML.
 
-import { Effects } from "./effects.js";
+import { Effects, PACED } from "./effects.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
 import { Placement } from "./placement.js";
@@ -958,6 +958,7 @@ class AgentWidget extends HTMLElement {
       return interim;
     };
     let chain = Promise.resolve();
+    let words = Promise.resolve(); // the reply's words, each shown when its turn is heard
     const bubble = (role, current, text) => {
       const item = current ?? this.addBubble(role, "", false);
       item.textContent += text;
@@ -968,7 +969,7 @@ class AgentWidget extends HTMLElement {
       state: (state, info = {}) => {
         this.toggleAttribute("data-muted", !!info.muted);
         if (state !== "off") this.hideGreeting(); // the conversation is under way
-        if (state === "reconnecting") finish();
+        if (state === "reconnecting") words = words.then(finish);
         this.ui.mic.setAttribute("aria-pressed", String(state !== "off"));
         this.ui.mic.setAttribute("aria-label", state === "off" ? this.t.voice.start : this.t.voice.stop);
         this.dataset.voice = state;
@@ -1034,11 +1035,16 @@ class AgentWidget extends HTMLElement {
       },
       level: () => {}, // --va-level follows the active speaker instead (speakerTimer)
       greeting: () => { greetingTurn = true; },
-      said: (text) => {
+      // The reply's words appear once the visitor hears that reply start (voice.whenHeard),
+      // never ahead of its audio; in order, and before the turn is saved. Words of a turn cut
+      // before its audio began still show: they are what the model said and is stored.
+      said: (text, turn) => {
         // The spoken greeting is the welcome card's: it plays, its words are not repeated.
         if (greetingTurn) { this.welcomeCard(true, null, true); return; }
-        said = bubble("assistant", said, text);
-        this.stageCaption("assistant", said.textContent);
+        words = words.then(() => this.voice?.whenHeard(turn)).then(() => {
+          said = bubble("assistant", said, text);
+          this.stageCaption("assistant", said.textContent);
+        });
       },
       tool: (msg) => { if (msg.status === "started") this.setStatus(this.t.tools[msg.name] || this.t.thinking, "busy"); },
       ui: (msg) => {
@@ -1049,6 +1055,9 @@ class AgentWidget extends HTMLElement {
           const ticket = this.effects.ticket();
           chain = chain.then(async () => {
             const where = { turn: msg.turn_id, seq: msg.seq + i, ticket };
+            // A highlight points at what is being said: it waits until this reply is heard.
+            // Page changes (results, navigation) run at once: the reply speaks about them.
+            if (PACED.has(command.type)) await this.voice?.whenHeard(msg.turn_id);
             // A newer turn (spoken or typed) owns the page now.
             const outcome = msg.turn_id === this.turnId ? await this.effects.run(command, where) : { status: "stale" };
             this.feedback(command, outcome);
@@ -1059,8 +1068,9 @@ class AgentWidget extends HTMLElement {
         // Delivery is not execution: the server learns what the page actually did.
         chain = chain.then(() => this.api.ack(msg.turn_id, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck))).catch(() => {});
       },
-      interrupted: () => {
-        if (said) said.textContent += " …";
+      interrupted: (msg) => {
+        this.effects.dropTurn(msg?.turn_id);
+        words = words.then(() => { if (said) said.textContent += " …"; });
         // A short visible beat: the visitor sees the agent stopped for them.
         clearTimeout(this.interruptTimer);
         this.interruptTimer = setTimeout(() => { this.interruptTimer = null; this.refresh(); }, INTERRUPT_BEAT_MS);
@@ -1068,7 +1078,7 @@ class AgentWidget extends HTMLElement {
       },
       turn_done: () => {
         if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
-        finish();
+        words = words.then(finish);
         delete this.dataset.thinking;
         this.refresh();
       },
@@ -1076,7 +1086,7 @@ class AgentWidget extends HTMLElement {
         if (code !== "transport_failed") this.setStatus(this.t.voice.error[code] || this.t.failed, "error");
       },
       closed: (reason) => {
-        heard = said = null;
+        words = words.then(() => { heard = said = null; }); // after words already on their way
         if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
         dropInterim();
         this.stageCaption("user", "");

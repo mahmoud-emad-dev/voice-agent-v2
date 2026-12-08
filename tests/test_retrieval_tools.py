@@ -172,6 +172,51 @@ def test_an_unsold_kind_of_product_returns_nothing_with_the_reason() -> None:
     assert trace is not None and trace["evidence"]["abstained"]
 
 
+@pytest.mark.parametrize(
+    ("query", "term"),
+    [
+        ("Samsung Galaxy S93 Ultra", "s93"),
+        ("Tesla Model 3", "model 3"),
+    ],
+)
+def test_search_flags_unsold_models_without_removing_ranked_alternatives(
+    query: str, term: str
+) -> None:
+    catalog = fresh_catalog()
+    result, trace = run_search(context(catalog, lexical(catalog)), query=query)
+
+    assert result["not_found"] == [term]
+    assert trace is not None
+    alternatives = [p["id"] for p in result["products"]]
+    assert alternatives and alternatives == [i["id"] for i in trace["evidence"]["items"]]
+
+
+def test_free_text_can_name_an_unsold_brand() -> None:
+    catalog = fresh_catalog()
+    result, _ = run_search(context(catalog, lexical(catalog)), query="Lenovo laptop")
+    assert result["not_found"] == ["Lenovo"]
+
+
+@pytest.mark.parametrize(
+    ("query", "product_id"),
+    [
+        ("Samsung Galaxy S23 Ultra", "NB-PH-001"),
+        ("سامسونغ جالكسي S23", "NB-PH-001"),
+        ("Samsong Galaxy S23", "NB-PH-001"),
+        ("Sony WH-1000XMM3", "NB-HP-002"),
+        ("case for Samsung Galaxy S93 Ultra", "NB-CS-005"),
+    ],
+)
+def test_search_does_not_flag_recognized_items_or_compatibility_requests(
+    query: str, product_id: str
+) -> None:
+    catalog = fresh_catalog()
+    result, _ = run_search(context(catalog, lexical(catalog)), query=query)
+
+    assert "not_found" not in result
+    assert product_id in [p["id"] for p in result["products"]]
+
+
 def test_without_retrieval_or_with_a_sort_the_storefront_search_answers() -> None:
     catalog = fresh_catalog()
     sorted_result, trace = run_search(

@@ -49,6 +49,7 @@ from typing import Any, Literal
 
 import structlog
 
+from vagent.application.context import page_update
 from vagent.application.delegation import TOOL_NAME, Delegations, Job, Repeat, declaration
 from vagent.application.grounding import unsupported_numbers
 from vagent.application.interaction import InteractionDispatcher
@@ -159,6 +160,26 @@ SPEAKING_TAIL_S = 1.2
 SPEAKING_MAX_S = 6.0
 # A result that finds the provider connection down waits this long for the next one.
 RECONNECT_WAIT_S = 15.0
+# A page the visitor moved to mid-call reaches the live model once it has settled this long
+# (filters clicked in a row are told once), and only between turns: the provider cuts a
+# reply that context arrives during. Checked every PAGE_POLL_S while a turn is under way.
+PAGE_SETTLE_S = 0.6
+PAGE_POLL_S = 0.2
+# What makes a page change worth telling: where the visitor is and what the list holds.
+# Highlights, the recent trail, the language and the read time do not change what "the
+# second one" points at.
+_PAGE_GIST = {
+    "view",
+    "route",
+    "category",
+    "query",
+    "filters",
+    "sort",
+    "total",
+    "visible",
+    "product",
+    "cart_count",
+}
 # Card outcomes that took effect: what is true of them now, and who can still change them.
 _DONE = {
     "sent_to_the_shop": "it already went through and only the shop can change it",
@@ -346,6 +367,11 @@ class VoiceSession:
         self._paused_s = 0.0  # how long the playing turn's audio was paused before
         self._queued: asyncio.Task[None] | None = None  # the last finished turn not yet queued
         self._silenced = asyncio.Event()  # the agent's audio was stopped or ended early
+        # The page the live model knows (its gist) and a newer one waiting to be told.
+        self._page_known = _gist(request.page)
+        self._page_news: str | None = None
+        self._page_moved_at = 0.0
+        self._page_teller: asyncio.Task[None] | None = None
         self.stats: dict[str, Any] = {
             "turns": 0,
             "stored": 0,
@@ -517,9 +543,35 @@ class VoiceSession:
 
     async def page_changed(self, page: PageState) -> None:
         """The visitor's page moved during the conversation: the next turn's page commands
-        are planned against it (the stored session page, as for a typed turn)."""
-        if self._start is not None:
-            await self._service.voice_page(self._start, page)
+        are planned against it (the stored session page, as for a typed turn), and the live
+        model is told once the page settles, between turns. Its system prompt keeps the
+        page the call started on, so without this "the second one" would point into an old
+        list until a reconnect."""
+        if self._start is None:
+            return
+        shown = await self._service.voice_page(self._start, page)
+        gist = _gist(page)
+        if shown is None or gist == self._page_known:
+            return
+        self._page_known, self._page_news = gist, shown
+        self._page_moved_at = time.monotonic()
+        if self._page_teller is None or self._page_teller.done():
+            self._page_teller = asyncio.create_task(self._tell_page())
+            self._jobs.add(self._page_teller)
+            self._page_teller.add_done_callback(self._jobs.discard)
+
+    async def _tell_page(self) -> None:
+        while self._page_news is not None:
+            settled = self._page_moved_at + PAGE_SETTLE_S - time.monotonic()
+            if settled > 0:
+                await asyncio.sleep(settled)
+                continue
+            if self._conn is None or self._turn is not None:  # down, or a turn under way
+                await asyncio.sleep(PAGE_POLL_S)
+                continue
+            news, self._page_news = self._page_news, None
+            with contextlib.suppress(ModelError):
+                await self._conn.add_context(page_update(news))
 
     def played_out(self) -> None:
         """The browser heard the agent's audio drain (the last of what was sent played)."""
@@ -809,8 +861,10 @@ class VoiceSession:
                             self._delegations.heard(self._turn.user_text, self._turn.turn_id)
                     await self._client.message("heard", text=text)
                 case OutputText(text=text):
-                    self._current().said.append(text)
-                    await self._client.message("said", text=text)
+                    turn = self._current()
+                    turn.said.append(text)
+                    # With its turn: the browser shows the words once that turn is heard.
+                    await self._client.message("said", text=text, turn_id=turn.turn_id)
                 case ToolCalls(calls=calls):
                     turn = self._current()
                     turn.tool_called = turn.tool_called or time.monotonic()
@@ -1279,6 +1333,10 @@ class VoiceSession:
 async def _close_words(stream: SttStream) -> None:
     with contextlib.suppress(ModelError):
         await stream.close()
+
+
+def _gist(page: PageState | None) -> str | None:
+    return page.model_dump_json(include=_PAGE_GIST) if page is not None else None
 
 
 def _ms(start: float | None, end: float | None) -> float | None:

@@ -133,14 +133,14 @@ async def test_missing_required_argument() -> None:
     assert "product_id: Field required" in content["hint"]
 
 
-async def test_service_refusals_carry_a_hint() -> None:
+async def test_unknown_brand_and_unknown_product_are_reported() -> None:
     t = tools()
     brand = await call(t, "search_products", {"brand": "Lenovo"}, "c1")
     product = await call(t, "get_product", {"product_id": "NB-XX-999"}, "c2")
 
-    assert brand["error"] == "unknown_brand" and "Samsung" in brand["hint"]
+    assert brand["not_found"] == ["Lenovo"] and brand["products"] == []
     assert product["error"] == "unknown_product"
-    assert [e.status for e in t.executions] == ["rejected", "not_found"]
+    assert [e.status for e in t.executions] == ["ok", "not_found"]
 
 
 async def test_unknown_tool() -> None:

@@ -24,6 +24,8 @@ class FakeConnection:
         self.replies: list[ToolReply] = []
         self.replied = asyncio.Event()
         self.notes: list[str] = []
+        self.context: list[str] = []  # added without a reply (add_context)
+        self.context_added = asyncio.Event()
         self.closed = False
         self._events: asyncio.Queue[RealtimeEvent | ModelError | None] = asyncio.Queue()
 
@@ -51,6 +53,10 @@ class FakeConnection:
     async def send_note(self, text: str) -> None:
         self.notes.append(text)
         self.replied.set()
+
+    async def add_context(self, text: str) -> None:
+        self.context.append(text)
+        self.context_added.set()
 
     async def events(self) -> AsyncIterator[RealtimeEvent]:
         while (event := await self._events.get()) is not None:

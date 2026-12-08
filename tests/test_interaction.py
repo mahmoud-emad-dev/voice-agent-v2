@@ -45,6 +45,20 @@ def test_a_search_is_shown_with_its_filters_and_order() -> None:
     assert d.on_events([ProductsFound(search=SEARCH, product_ids=[], total=0)]) == []
 
 
+def test_a_category_search_also_carries_the_shops_name_for_it() -> None:
+    # The category is the shop's slug; hosts that key categories by name (KITRA: "Charger"
+    # for "power-carry-charger") are given the name instead of refusing the slug.
+    found = ProductsFound(search=SEARCH, product_ids=["NB-PH-003"], total=1)
+    (shown,) = dispatcher().on_events([found])
+    (any_kind,) = dispatcher().on_events(
+        [ProductsFound(search=SearchFilters(query="phone"), product_ids=["NB-PH-003"], total=1)]
+    )
+
+    assert isinstance(shown, ShowProducts) and isinstance(any_kind, ShowProducts)
+    assert (shown.search.category, shown.category_name) == ("smartphones", "Smartphones")
+    assert any_kind.category_name is None
+
+
 def test_a_search_brings_its_first_three_products_as_chat_cards() -> None:
     ids = ["NB-PH-003", "NB-PH-001", "NB-PH-002", "NB-PH-009"]
     english = PHONES.model_copy(update={"lang": "en"})
