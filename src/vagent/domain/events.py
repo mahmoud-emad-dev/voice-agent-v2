@@ -77,6 +77,28 @@ class CartViewed(_Event):
     count: int
 
 
+class CartEdited(_Event):
+    """The agent changed a line of the shopper's shop cart (quantity, removal, variant)."""
+
+    kind: Literal["cart_edited"] = "cart_edited"
+    action: Literal["set_quantity", "remove", "swap_variant"]
+    name: str
+    quantity: int
+
+
+class OrderReviewRequested(_Event):
+    """The agent asked the visitor to review and place the order; nothing is placed."""
+
+    kind: Literal["order_review_requested"] = "order_review_requested"
+
+
+class OrderPlaced(_Event):
+    """The shop confirmed an order the visitor confirmed out loud (WooCommerce's id)."""
+
+    kind: Literal["order_placed"] = "order_placed"
+    order_id: str
+
+
 class PolicyViewed(_Event):
     kind: Literal["policy_viewed"] = "policy_viewed"
     topic: str
@@ -172,6 +194,9 @@ DomainEvent = Annotated[
     ProductsFound
     | ProductViewed
     | CartViewed
+    | CartEdited
+    | OrderReviewRequested
+    | OrderPlaced
     | PolicyViewed
     | CartLineProposed
     | ReturnProposed

@@ -10,7 +10,7 @@ Authority classes (docs/AUTHORITY.md):
 - proposal: prepares an exact offer (a cart line) the visitor must confirm by a click.
 - memory: stores or deletes one of the visitor's own preferences (application/memory: only
   what the visitor's message states counts as stated; nothing on the page or in the shop).
-There is no "effect" tool: an effect happens only from a verified visitor event.
+- edit: changes the shopper's own cart, or places the order the visitor's own words confirmed.
 
 The schema the model sees is flat and small, built here from the argument model: optional
 fields are simply not required (no null unions), bounded fields are enums, and some enums
@@ -27,6 +27,7 @@ from typing import Annotated, Any, Literal, Union, get_args, get_origin
 from pydantic import BaseModel
 
 from vagent.application.cart import CartService
+from vagent.application.checkout import CheckoutService
 from vagent.application.memory import VisitorMemory
 from vagent.application.ports import (
     CommercePort,
@@ -41,7 +42,9 @@ from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import DomainEvent
 from vagent.domain.sessions import Session
 
-Authority = Literal["read", "ui", "proposal", "memory"]
+# edit: a reversible change to the shopper's own shop cart; also confirm_order, which places an
+# order only when the visitor's own words confirm it.
+Authority = Literal["read", "ui", "proposal", "edit", "memory"]
 Group = Literal["catalog", "policy", "cart", "navigation", "memory", "docs"]
 # visitor_memory: a known visitor and a memory store (not for evaluations without one).
 # docs: the site's own help pages (a documentation site).
@@ -71,6 +74,8 @@ class ToolContext:
     docs: DocsService | None = None  # the site's help pages
     returns: WorkflowPort | None = None  # return requests, when the site takes them
     storefront: StorefrontDataPort | None = None  # the shop's published JSON (comparisons)
+    checkout: CheckoutService | None = None  # the guided checkout: a spoken order confirmation
+    asr_confidence: float | None = None  # speech recognition's confidence in `message`, if known
 
     def has(self, data: SiteData) -> bool:
         present = {

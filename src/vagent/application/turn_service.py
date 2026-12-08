@@ -28,6 +28,7 @@ from typing import Any, Literal
 import structlog
 
 from vagent.application.cart import CartService, Confirmation
+from vagent.application.checkout import CheckoutService
 from vagent.application.context import (
     TOKEN_ESTIMATE_METHOD,
     AssembledContext,
@@ -270,6 +271,7 @@ class TurnService:
         router: Router | None = None,
         returns: Mapping[str, WorkflowPort] | None = None,
         storefront: Mapping[str, StorefrontDataPort] | None = None,
+        checkout: CheckoutService | None = None,
         strong: tuple[TextModelPort, ModelProfile] | None = None,
         fallback: tuple[TextModelPort, ModelProfile] | None = None,
         execution: ExecutionPolicy | None = None,
@@ -306,6 +308,7 @@ class TurnService:
         # Commerce sites' backends: live terms for tools, the cart effect on confirm.
         self._commerce = commerce or {}
         self._storefront = storefront or {}  # shops' published JSON (comparisons)
+        self._checkout = checkout
         self._docs = docs or {}  # help sites' pages
         self._returns = returns or {}  # sites that take return requests: their workflows
         self._cart = cart or CartService(sessions)
@@ -1036,6 +1039,7 @@ class TurnService:
             docs=self._docs.get(site.site_id),
             returns=self._returns.get(site.site_id),
             storefront=self._storefront.get(site.site_id),
+            checkout=self._checkout,
         )
         tools = self._tools.for_turn(
             context, site_vocab(catalog, policies), allowed, max_rounds, patience_s

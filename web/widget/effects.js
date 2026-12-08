@@ -333,7 +333,7 @@ export class Effects {
   async navigate(command, timed) {
     this.clear();
     this.unlisted = new Set(); // another page: the last listing no longer applies
-    if (command.page === "guided_checkout") return this.onCheckout ? (this.onCheckout(), { status: "done" }) : { status: "rejected", detail: "no guided checkout" };
+    if (command.page === "guided_checkout") return this.onCheckout ? (this.onCheckout(command.step, command.order_id), { status: "done" }) : { status: "rejected", detail: "no guided checkout" };
     let result;
     if (this.host?.navigate) result = await this.host.navigate(command);
     else if (command.page === "product") result = await this.host.openProduct(command.product_id);

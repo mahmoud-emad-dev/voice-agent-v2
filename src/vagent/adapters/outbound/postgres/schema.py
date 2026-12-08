@@ -447,3 +447,17 @@ webhook_inbox = Table(
     # Retention: old deliveries are deleted.
     Index("ix_webhook_inbox_received_at", "received_at"),
 )
+
+# Guided-checkout order claims (migration 0011, application/checkout.py): one per site, cart
+# digest and confirmation key, so a restart cannot let a repeat send an order again.
+checkout_orders = Table(
+    "checkout_orders",
+    metadata,
+    Column("tenant_id", Text, primary_key=True),
+    Column("site_id", Text, primary_key=True),
+    Column("cart", Text, primary_key=True),
+    Column("idempotency_key", Text, primary_key=True),
+    Column("status", Text, nullable=False),
+    Column("claim", JSONB, nullable=False),
+    _created_at(),
+)

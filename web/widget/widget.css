@@ -340,8 +340,7 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
 .face:empty { display: none; }
 
 /* ---- conversation ---------------------------------------------------------------------------- */
-.log { list-style: none; margin: 0; padding: 14px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
-  scrollbar-width: thin; }
+.log { list-style: none; margin: 0; padding: 14px; flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 85%; padding: 10px 13px; border-radius: 18px; line-height: 1.5; font-size: 14px; white-space: pre-wrap;
   overflow-wrap: anywhere; animation: rise var(--va-motion-fast) ease-out; }
 .msg.user { align-self: flex-end; background: var(--va-gradient); color: var(--va-accent-contrast);
@@ -401,7 +400,7 @@ h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: 0.1px; white-
 .card .price s { color: var(--va-muted); font-weight: 400; font-size: 12px; }
 /* A search's first products: a row that scrolls inside the chat, never the page. */
 .strip { display: flex; gap: 8px; flex-shrink: 0; min-width: 0; overflow-x: auto; padding-block-end: 4px;
-  scroll-snap-type: x proximity; scrollbar-width: thin; }
+  scroll-snap-type: x proximity; }
 .card.mini { flex: 0 0 136px; flex-direction: column; gap: 6px; padding: 8px; scroll-snap-align: start; }
 .card.mini img { width: 100%; height: 76px; }
 .card.mini div { flex: 1; font-size: 12px; }
@@ -791,4 +790,57 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
 .va-checkout-open { margin-block-start: 4px; }
 @media (max-width: 600px) {
   dialog.va-checkout { inset: auto 0 0 0; width: 100vw; max-height: 86dvh; border-radius: 18px 18px 0 0; }
+}
+/* The agent asked to place the order: the button is ready and marked; the visitor presses it. */
+.va-checkout .va-place.va-armed { box-shadow: 0 0 0 3px var(--va-accent, #1f6feb), 0 0 0 7px color-mix(in srgb, var(--va-accent, #1f6feb) 25%, transparent); animation: va-arm 1.6s ease-in-out 2; }
+@keyframes va-arm { 50% { transform: scale(1.03); } }
+@media (prefers-reduced-motion: reduce) { .va-checkout .va-place.va-armed { animation: none; } }
+
+/* No browser defaults leaking through widget-owned UI. */
+:host, dialog.va-comparison, dialog.va-checkout { -webkit-tap-highlight-color: transparent; }
+/* Chrome draws arrow buttons once scrollbar-width/-color are set, so those are for other engines only. */
+@supports not selector(::-webkit-scrollbar) {
+  .log, .strip, .debug, .va-comparison-scroll, .va-checkout-body {
+    scrollbar-width: thin; scrollbar-color: color-mix(in srgb, currentColor 22%, transparent) transparent; } }
+.log::-webkit-scrollbar, .strip::-webkit-scrollbar, .debug::-webkit-scrollbar,
+.va-comparison-scroll::-webkit-scrollbar, .va-checkout-body::-webkit-scrollbar { width: 6px; height: 6px; }
+.log::-webkit-scrollbar-thumb, .strip::-webkit-scrollbar-thumb, .debug::-webkit-scrollbar-thumb,
+.va-comparison-scroll::-webkit-scrollbar-thumb, .va-checkout-body::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, currentColor 22%, transparent); border-radius: 3px; }
+.log::-webkit-scrollbar-button, .strip::-webkit-scrollbar-button, .debug::-webkit-scrollbar-button,
+.va-comparison-scroll::-webkit-scrollbar-button, .va-checkout-body::-webkit-scrollbar-button { display: none; }
+.log::-webkit-scrollbar-track, .strip::-webkit-scrollbar-track, .va-comparison-scroll::-webkit-scrollbar-track,
+.va-checkout-body::-webkit-scrollbar-track { background: transparent; margin-block: 10px; }
+/* Checkout close: the comparison's 36 px round button on the header padding, legible on any head. */
+.va-checkout .va-checkout-x { width: 36px; height: 36px; padding: 0 !important; display: grid; place-items: center;
+  border-radius: 50%; font-size: 22px; color: currentColor !important; background: color-mix(in srgb, currentColor 10%, transparent) !important; }
+.va-checkout .va-checkout-x:hover { background: color-mix(in srgb, currentColor 18%, transparent) !important; }
+.va-checkout-head { padding: 12px 18px; }
+/* Desktop: below the store's own header (its height is measured when the sheet opens). */
+@media (min-width: 601px) {
+  dialog.va-checkout { inset-block-start: calc(var(--va-site-top, 0px) + 16px);
+    max-height: calc(100dvh - var(--va-site-top, 0px) - 32px); } }
+.va-done-items { list-style: none; margin: 12px auto; padding: 0; max-width: 320px; text-align: start; }
+.va-done-items li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-block-end: 1px solid #f0f1f4; }
+.va-done-items img { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; }
+.va-done-items span { flex: 1; min-width: 0; }
+.va-done-items small { color: #6b717b; }
+.va-comparison button:focus-visible, .va-comparison a:focus-visible, .va-checkout button:focus-visible,
+.va-checkout input:focus-visible { outline: 2px solid var(--va-ring); outline-offset: 2px; }
+.va-comparison :focus:not(:focus-visible), .va-checkout :focus:not(:focus-visible) { outline: none; }
+.va-checkout input { appearance: none; background: #fff; color: inherit; }
+.va-checkout input:-webkit-autofill { -webkit-box-shadow: 0 0 0 40px #fff inset; -webkit-text-fill-color: #14161a; }
+.va-checkout input:focus { border-color: var(--va-accent); }
+/* Comparison grid: one 24/16 rhythm; header actions side by side; close on the header padding. */
+.va-comparison-header, .va-comparison-toolbar, .va-comparison-footer { padding-inline: 24px; }
+.va-comparison-header { padding-block: 18px 14px; }
+.va-comparison-footer { padding-block: 14px; }
+.va-comparison-table th, .va-comparison-table td { padding: 12px 16px; border-bottom-color: #eef0f3; }
+.va-comparison-table tr > :first-child { padding-inline-start: 24px; }
+.va-comparison-card { gap: 6px; }
+.va-comparison-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 2px; }
+.va-comparison [data-comparison-action="close"] { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; border-radius: 50%; }
+@media (max-width: 520px) {
+  .va-comparison-header, .va-comparison-toolbar, .va-comparison-footer { padding-inline: 16px; }
+  .va-comparison-table tr > :first-child { padding-inline-start: 16px; }
 }

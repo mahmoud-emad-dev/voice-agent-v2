@@ -10,6 +10,7 @@ makes the confirmation stale.
 import base64
 import hashlib
 import json
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -100,6 +101,7 @@ class PlacedOrder(_Frozen):
     currency: str | None = None
     payment_method: str | None = None
     detail: str | None = None
+    at: datetime | None = None  # when the claim was made
 
 
 def cart_id(token: str) -> str:

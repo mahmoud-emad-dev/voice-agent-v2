@@ -1,16 +1,21 @@
 """The guided checkout: an order only for the revision the visitor confirmed, at most once."""
 
 import asyncio
+import hashlib
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from vagent.adapters.outbound.commerce.woocommerce import checkout_view
-from vagent.application.checkout import CheckoutService, PlaceResult
-from vagent.domain.checkout import Address, CartOp, CheckoutView
+from vagent.application.checkout import CheckoutService, InMemoryOrderClaims, PlaceResult
+from vagent.domain.checkout import Address, CartOp, CheckoutView, PlacedOrder, cart_id
 from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
+from vagent.domain.sessions import Scope
 
 pytestmark = pytest.mark.anyio
+
+SCOPE = Scope(tenant_id="t1", site_id="kitra")
 
 ADDRESS = Address(
     first_name="Sara",
@@ -108,6 +113,7 @@ async def place(
     return await service.place(
         shop,
         "cart-token",
+        scope=SCOPE,
         revision=revision,
         idempotency_key=key,
         payment_method="cod",
@@ -173,6 +179,7 @@ async def test_incomplete_details_or_unoffered_payment_place_nothing() -> None:
     result = await service.place(
         shop,
         "t",
+        scope=SCOPE,
         revision=revision,
         idempotency_key="key-00000001",
         payment_method="card",
@@ -189,3 +196,21 @@ async def test_cart_edits_validate_quantity_and_report_invalid_coupons() -> None
         await service.change(shop, "t", "apply_coupon", "BOGUS", 0)
     view = await service.change(shop, "t", "apply_coupon", "SAVE50", 0)
     assert view.totals.discount == 50
+
+
+async def test_claims_outlive_a_restart_and_a_cut_off_send_never_resends() -> None:
+    shop, claims = FakeShop(), InMemoryOrderClaims()  # the durable store, shared by both
+    revision = checkout_view(shop.cart).revision("cod")
+    assert (await place(CheckoutService(claims), shop, revision)).status == "placed"
+    restarted = CheckoutService(claims)
+    assert (await place(restarted, shop, revision)).status == "placed" and shop.orders == 1
+    # A send cut off by a restart left a pending claim: its key answers "unknown" ...
+
+    cart = hashlib.sha256(cart_id("cart-token").encode()).hexdigest()[:16]
+    old = datetime.now(UTC) - timedelta(minutes=5)
+    cut = PlacedOrder(idempotency_key="key-cut-0001", revision=revision, status="pending", at=old)
+    await claims.put(SCOPE, cart, cut)
+    assert (await place(restarted, shop, revision, "key-cut-0001")).status == "unknown"
+    # ... and, once settled, no longer blocks a new confirmation (revalidated as usual).
+    assert (await place(restarted, shop, revision, "key-new-0001")).status == "placed"
+    assert shop.orders == 2

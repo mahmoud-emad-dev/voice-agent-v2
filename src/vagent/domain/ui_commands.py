@@ -154,6 +154,10 @@ class Navigate(_Command):
     options: dict[str, str] = Field(default_factory=dict)
     category: str | None = None
     topic: str | None = None
+    # guided_checkout only: open at the cart (after an agent edit) or at the review, with the
+    # Place order button focused (the visitor still presses it).
+    step: Literal["cart", "review", "placed"] | None = None
+    order_id: str | None = None  # step "placed": the shop's order number, once it confirmed
 
 
 class QuickViewTarget(_Command):

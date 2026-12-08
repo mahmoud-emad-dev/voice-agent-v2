@@ -1,4 +1,5 @@
 // The comparison surface presents only resolved data, in canonical SKU and criterion order.
+import { formatMoney } from "./render.js";
 export const COMPARISON = new Set(["show_comparison", "focus_criterion", "next_comparison_criterion", "close_comparison"]);
 
 const COPY = {
@@ -308,12 +309,13 @@ export class Comparison {
       card.append(name);
       let price = t.priceUnknown;
       // The store's own card format ("1,799 SAR"), as in the widget's product cards.
-      if (Number.isFinite(p.price) && p.currency) price = `${p.price.toLocaleString("en")} ${p.currency}`;
+      if (Number.isFinite(p.price) && p.currency) price = formatMoney(p.price, p.currency);
       card.append(node("b", "", price));
       const state = p.stock_status ?? (p.in_stock === true ? "instock" : p.in_stock === false ? "outofstock" : null);
       const stock = node("small", "", { instock: t.inStock, outofstock: t.outOfStock, onbackorder: t.backorder }[state] || t.stockUnknown);
       stock.dataset.stock = state || "unknown";
       card.append(stock);
+      const actions = node("div", "va-comparison-actions");
       if (this.canQuickView()) {
         const quick = button("quick-view", t.preview, async () => {
           this.revision += 1;
@@ -324,11 +326,12 @@ export class Comparison {
         });
         quick.dataset.productId = p.product_id;
         quick.setAttribute("aria-label", `${t.preview}: ${name.textContent}`);
-        card.append(quick);
+        actions.append(quick);
       }
       const product = button("product", t.product, () => this.openProduct(p.product_id));
       product.setAttribute("aria-label", `${t.product}: ${name.textContent}`);
-      card.append(product);
+      actions.append(product);
+      card.append(actions);
       th.append(card);
       productRow.append(th);
       this.productElements.set(p.product_id, th);

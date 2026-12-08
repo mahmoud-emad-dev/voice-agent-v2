@@ -11,7 +11,7 @@ import { HighlightCues, textPacing, textQuickCues } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
 import { Placement, importantRegions } from "./placement.js";
-import { Reveal, textDirection } from "./render.js";
+import { Reveal, formatMoney, textDirection } from "./render.js";
 import { Failure, Outbox, Status, fromError, fromStreamError, recover } from "./runtime.js";
 import { AgentApi } from "./stream.js";
 import { Toasts } from "./toast.js";
@@ -340,7 +340,7 @@ class AgentWidget extends HTMLElement {
       changed: () => this.refresh(),
       openNative: () => this.effects.run({ type: "navigate", page: "checkout" }, {}),
     });
-    this.effects.onCheckout = () => this.checkout.show();
+    this.effects.onCheckout = (step, orderId) => this.checkout.show(step, orderId);
     this.ui.launcher.addEventListener("click", () => {
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
@@ -1838,10 +1838,10 @@ class AgentWidget extends HTMLElement {
     name.textContent = card.name;
     const price = document.createElement("span");
     price.className = "price";
-    price.textContent = `${amount.toLocaleString("en")} ${card.currency}`;
+    price.textContent = formatMoney(amount, card.currency);
     if (card.regular_price) {
       const was = document.createElement("s");
-      was.textContent = `${card.regular_price.toLocaleString("en")} ${card.currency}`;
+      was.textContent = formatMoney(card.regular_price, card.currency);
       price.append(" ", was);
     }
     body.append(name, price);

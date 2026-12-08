@@ -11,12 +11,19 @@ the order is the one consequential effect:
 3. the key is claimed under a per-cart lock, so retries, double clicks and reconnects with the
    same key get the first outcome, and a second key while one is pending gets "in_progress";
 4. the order is sent once and never retried. The shop empties the cart when it places an
-   order, so even a lost claim (a restart) cannot place the same cart twice.
+   order, so even a lost claim cannot place the same cart twice.
+
+Claims are kept in an OrderClaims store (PostgreSQL on a deployment), so a restart keeps
+them: a repeat of a key whose send was cut off by the restart answers "unknown", never a
+second send. A pending claim older than SETTLE no longer blocks other keys (the revision
+check then sees the cart the shop left).
 """
 
 import asyncio
 import hashlib
+import secrets
 from collections import OrderedDict
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Protocol
 
 import structlog
@@ -24,10 +31,50 @@ from pydantic import BaseModel
 
 from vagent.domain.checkout import Address, CartOp, CheckoutView, PlacedOrder, cart_id
 from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
+from vagent.domain.sessions import Scope
+from vagent.domain.spoken_confirmation import ReadOut, check_answer
 
 logger = structlog.stdlib.get_logger("vagent.checkout")
 
-MAX_REMEMBERED = 500  # placed-order outcomes kept for repeats (oldest dropped first)
+MAX_REMEMBERED = 500  # in-memory claims kept for repeats (oldest dropped first)
+SETTLE = timedelta(seconds=90)  # above the shop's longest request (see application/cart.py)
+
+
+class OrderClaims(Protocol):
+    """One order claim per (site, cart, confirmation key), kept across restarts."""
+
+    async def get(self, scope: Scope, cart: str, key: str) -> PlacedOrder | None: ...
+    async def busy(self, scope: Scope, cart: str, since: datetime) -> bool:
+        """A pending claim on this cart made after `since`."""
+        ...
+
+    async def put(self, scope: Scope, cart: str, order: PlacedOrder) -> None: ...
+    async def drop(self, scope: Scope, cart: str, key: str) -> None: ...
+
+
+class InMemoryOrderClaims:
+    """Claims in this process (development and tests)."""
+
+    def __init__(self) -> None:
+        self._orders: OrderedDict[tuple[str, str, str], PlacedOrder] = OrderedDict()
+
+    async def get(self, scope: Scope, cart: str, key: str) -> PlacedOrder | None:
+        return self._orders.get((scope.site_id, cart, key))
+
+    async def busy(self, scope: Scope, cart: str, since: datetime) -> bool:
+        return any(
+            o.status == "pending" and (o.at is None or o.at > since)
+            for (site, c, _), o in self._orders.items()
+            if (site, c) == (scope.site_id, cart)
+        )
+
+    async def put(self, scope: Scope, cart: str, order: PlacedOrder) -> None:
+        self._orders[(scope.site_id, cart, order.idempotency_key)] = order
+        while len(self._orders) > MAX_REMEMBERED:
+            self._orders.popitem(last=False)
+
+    async def drop(self, scope: Scope, cart: str, key: str) -> None:
+        self._orders.pop((scope.site_id, cart, key), None)
 
 
 class CheckoutShop(Protocol):
@@ -42,7 +89,9 @@ class CheckoutShop(Protocol):
     ) -> dict[str, Any]: ...
 
 
-PlaceStatus = Literal["placed", "stale", "in_progress", "refused", "unknown", "incomplete"]
+PlaceStatus = Literal[
+    "placed", "stale", "in_progress", "refused", "unknown", "incomplete", "not_confirmed"
+]
 
 
 class PlaceResult(BaseModel):
@@ -54,9 +103,80 @@ class PlaceResult(BaseModel):
 
 
 class CheckoutService:
-    def __init__(self) -> None:
+    def __init__(self, claims: OrderClaims | None = None) -> None:
         self._locks: dict[str, asyncio.Lock] = {}
-        self._orders: OrderedDict[tuple[str, str], PlacedOrder] = OrderedDict()
+        self._claims = claims or InMemoryOrderClaims()
+        # Per cart: the payment method the visitor last chose in the checkout (it lives in
+        # the widget, not the shop), and the summary the agent last read out loud.
+        self._payments: OrderedDict[str, str] = OrderedDict()
+        self._readouts: OrderedDict[str, ReadOut] = OrderedDict()
+
+    def note_payment(self, handle: str, payment_method: str) -> None:
+        if payment_method:
+            _bounded(self._payments, _digest(handle), payment_method)
+
+    def payment(self, handle: str) -> str | None:
+        return self._payments.get(_digest(handle))
+
+    def readout(self, handle: str) -> ReadOut | None:
+        return self._readouts.get(_digest(handle))
+
+    def read_out(self, handle: str, view: CheckoutView, asked_in: str) -> ReadOut | None:
+        """Record the summary the agent reads and the question it asks; None when the order
+        cannot be placed yet (no payment chosen, details missing, empty cart)."""
+        payment = self.payment(handle)
+        if not view.lines or not view.address.complete or payment not in view.payment_methods:
+            return None
+        assert payment is not None
+        revision = view.revision(payment)
+        readout = ReadOut(
+            revision=revision,
+            payment_method=payment,
+            total=view.totals.total,
+            currency=view.totals.currency,
+            asked_at=datetime.now(UTC),
+            asked_in=asked_in,
+            key=f"voice-{revision}-{secrets.token_hex(6)}",
+        )
+        _bounded(self._readouts, _digest(handle), readout)
+        return readout
+
+    async def place_spoken(
+        self,
+        shop: CheckoutShop,
+        handle: str,
+        *,
+        scope: Scope,
+        words: str,
+        asr_confidence: float | None,
+        later_visitor_turns: list[str],
+    ) -> PlaceResult:
+        """Place the order the agent read out, if the visitor's next turn confirms it. A
+        refusal consumes nothing but the question: the agent reads the summary again."""
+        cart = _digest(handle)
+        readout = self._readouts.get(cart)
+        if readout is not None and (seen := await self._claims.get(scope, cart, readout.key)):
+            # A repeat of a confirmation already acted on: its first outcome, nothing new.
+            return PlaceResult(
+                status="placed" if seen.status == "placed" else "unknown", order=seen
+            )
+        why = check_answer(readout, words, asr_confidence, datetime.now(UTC), later_visitor_turns)
+        if readout is not None and why is None and self.payment(handle) != readout.payment_method:
+            why = "changed"  # the payment was switched after the read-out
+        if why is not None or readout is None:
+            if why not in ("no_question", "same_turn"):
+                self._readouts.pop(cart, None)  # only a fresh read-out can be confirmed now
+            logger.info("checkout.spoken_not_confirmed", reason=why)
+            return PlaceResult(status="not_confirmed", detail=why)
+        return await self.place(
+            shop,
+            handle,
+            scope=scope,
+            revision=readout.revision,
+            idempotency_key=readout.key,
+            payment_method=readout.payment_method,
+            address=None,  # the one on the cart, which the read-out's revision covers
+        )
 
     async def view(self, shop: CheckoutShop, handle: str) -> CheckoutView:
         return await shop.checkout_view(handle)
@@ -75,23 +195,26 @@ class CheckoutService:
         shop: CheckoutShop,
         handle: str,
         *,
+        scope: Scope,
         revision: str,
         idempotency_key: str,
         payment_method: str,
-        address: Address,
+        address: Address | None,
     ) -> PlaceResult:
+        """`address`: the visitor's details to set first; None: the cart's own."""
         cart = _digest(handle)
         async with self._locks.setdefault(cart, asyncio.Lock()):
-            seen = self._orders.get((cart, idempotency_key))
+            seen = await self._claims.get(scope, cart, idempotency_key)
             if seen is not None:  # a repeat of this confirmation: its first outcome
                 return PlaceResult(
                     status="placed" if seen.status == "placed" else "unknown", order=seen
                 )
-            if any(o.status == "pending" for (c, _), o in self._orders.items() if c == cart):
+            if await self._claims.busy(scope, cart, datetime.now(UTC) - SETTLE):
                 return PlaceResult(status="in_progress")
-            if address.email:
+            if address is not None and address.email:
                 await shop.set_customer(handle, address)
             view = await shop.checkout_view(handle)
+            address = address or view.address
             now = view.revision(payment_method)
             if now != revision:
                 logger.info("checkout.stale_confirmation")
@@ -99,19 +222,22 @@ class CheckoutService:
             if not view.lines or not address.complete or payment_method not in view.payment_methods:
                 return PlaceResult(status="incomplete", view=view, revision=now)
             pending = PlacedOrder(
-                idempotency_key=idempotency_key, revision=revision, status="pending"
+                idempotency_key=idempotency_key,
+                revision=revision,
+                status="pending",
+                at=datetime.now(UTC),
             )
-            self._remember(cart, pending)
+            await self._claims.put(scope, cart, pending)
         try:  # outside the lock: a repeat meanwhile answers from the pending claim
             reply = await shop.place_order(handle, address, payment_method)
         except EffectOutcomeUnknown as error:
-            self._remember(
-                cart, pending.model_copy(update={"status": "failed", "detail": "unknown"})
+            await self._claims.put(
+                scope, cart, pending.model_copy(update={"status": "failed", "detail": "unknown"})
             )
             logger.warning("checkout.order_unknown", error=str(error))
             return PlaceResult(status="unknown", detail="check your orders before trying again")
         except CommerceError as error:
-            self._orders.pop((cart, idempotency_key), None)  # nothing placed: may try again
+            await self._claims.drop(scope, cart, idempotency_key)  # nothing placed: may retry
             logger.info("checkout.order_refused", kind=error.kind, code=error.detail)
             return PlaceResult(status="refused", detail=error.detail)
         order = pending.model_copy(
@@ -123,7 +249,7 @@ class CheckoutService:
                 "payment_method": payment_method,
             }
         )
-        self._remember(cart, order)
+        await self._claims.put(scope, cart, order)
         logger.info(
             "checkout.order_placed",
             order_id=order.order_id,
@@ -132,12 +258,14 @@ class CheckoutService:
         )
         return PlaceResult(status="placed", order=order)
 
-    def _remember(self, cart: str, order: PlacedOrder) -> None:
-        self._orders[(cart, order.idempotency_key)] = order
-        while len(self._orders) > MAX_REMEMBERED:
-            self._orders.popitem(last=False)
-
 
 def _digest(handle: str) -> str:
     """Which cart, without keeping the token itself."""
     return hashlib.sha256(cart_id(handle).encode()).hexdigest()[:16]
+
+
+def _bounded[T](table: OrderedDict[str, T], key: str, value: T, limit: int = 10_000) -> None:
+    table[key] = value
+    table.move_to_end(key)
+    while len(table) > limit:
+        table.popitem(last=False)

@@ -1,0 +1,155 @@
+"""Agent cart edits and the order review: the shop's cart changes, an order never does."""
+
+from typing import Any
+
+import pytest
+
+from tests.test_tools import CATALOG, VOCAB, call, session
+from vagent.adapters.outbound.commerce.woocommerce import checkout_view
+from vagent.application.interaction import InteractionDispatcher
+from vagent.application.services.catalog import CatalogService
+from vagent.application.tools.runner import ToolRunner, TurnTools
+from vagent.application.tools.shop import SHOP_TOOLS
+from vagent.application.tools.spec import ToolContext
+from vagent.domain.checkout import CartOp, CheckoutView
+from vagent.domain.commerce import CommerceError, ItemRef
+from vagent.domain.ui_commands import Navigate
+
+pytestmark = pytest.mark.anyio
+
+PHONE = "NB-PH-001"  # Galaxy S23 Ultra: storage 256 / 512 / 1024
+
+
+def _catalog() -> CatalogService:
+    """The demo catalog with shop ids on the phone (500; its storage options 501-503)."""
+    products = []
+    for p in CATALOG.catalog.products:
+        if p.id == PHONE:
+            variants = tuple(
+                v.model_copy(update={"external_id": str(501 + i)}) for i, v in enumerate(p.variants)
+            )
+            p = p.model_copy(update={"external_id": "500", "variants": variants})
+        products.append(p)
+    return CatalogService(CATALOG.catalog.model_copy(update={"products": tuple(products)}))
+
+
+def _item(key: str, pid: int, name: str, quantity: int, price: int) -> dict[str, Any]:
+    return {
+        "key": key,
+        "id": pid,
+        "name": name,
+        "quantity": quantity,
+        "variation": [],
+        "prices": {"price": str(price * 100), "currency_minor_unit": 2},
+        "totals": {"line_total": str(price * quantity * 100), "currency_minor_unit": 2},
+        "images": [],
+    }
+
+
+class FakeShop:
+    """The shop's cart, as the Store API answers it."""
+
+    def __init__(self) -> None:
+        self.items = [
+            _item("k1", 501, "Samsung Galaxy S23 Ultra", 1, 4000),
+            _item("k2", 9, "Sony WH-1000XM5", 1, 1200),
+        ]
+        self.refuse = False
+
+    def view(self) -> CheckoutView:
+        total = sum(int(i["totals"]["line_total"]) for i in self.items)
+        return checkout_view(
+            {
+                "items": self.items,
+                "coupons": [],
+                "totals": {
+                    "total_items": str(total),
+                    "total_discount": "0",
+                    "total_shipping": None,
+                    "total_tax": "0",
+                    "total_price": str(total),
+                    "currency_code": "SAR",
+                    "currency_minor_unit": 2,
+                },
+                "shipping_rates": [],
+                "payment_methods": ["cod"],
+                "shipping_address": {},
+                "billing_address": {},
+                "needs_shipping": True,
+            }
+        )
+
+    async def checkout_view(self, handle: str) -> CheckoutView:
+        return self.view()
+
+    async def change_cart(
+        self, handle: str, op: CartOp, value: str, quantity: int = 0
+    ) -> CheckoutView:
+        if self.refuse:
+            raise CommerceError("rejected", "woocommerce_rest_cart_invalid_key")
+        for item in self.items:
+            if item["key"] == value:
+                if op == "remove":
+                    self.items.remove(item)
+                else:
+                    price = int(item["prices"]["price"]) // 100
+                    self.items[self.items.index(item)] = _item(
+                        value, item["id"], item["name"], quantity, price
+                    )
+        return self.view()
+
+    async def add_to_cart(self, handle: str, ref: ItemRef, quantity: int) -> None:
+        name = "Samsung Galaxy S23 Ultra"
+        self.items.append(_item("k3", int(ref.variation or ref.product), name, quantity, 4500))
+
+
+def tools(shop: FakeShop) -> TurnTools:
+    ctx = ToolContext(
+        site_id="demo-electronics",
+        session=session(),
+        lang="en",
+        catalog=_catalog(),
+        commerce=shop,  # type: ignore[arg-type]
+        shop_cart="cart-token-1",
+    )
+    return ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+
+
+async def test_make_it_three_by_name_and_remove_by_line_number() -> None:
+    shop = FakeShop()
+    t = tools(shop)
+    reply = await call(t, "edit_cart", {"action": "set_quantity", "line": "galaxy", "quantity": 3})
+    assert [ln["quantity"] for ln in reply["lines"]] == [3, 1] and reply["total"] == 13200
+    reply = await call(t, "edit_cart", {"action": "remove", "line": "2"}, "c2")
+    assert [ln["name"] for ln in reply["lines"]] == ["Samsung Galaxy S23 Ultra"]
+    (navigate,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
+    assert navigate == Navigate(page="guided_checkout", step="cart")
+
+
+async def test_swap_to_another_available_option_keeps_the_quantity() -> None:
+    shop = FakeShop()
+    reply = await call(
+        tools(shop), "edit_cart", {"action": "swap_variant", "line": "1", "variant": "512"}
+    )
+    assert [i["id"] for i in shop.items] == [9, 502] and "error" not in reply
+
+
+async def test_an_unclear_line_or_a_refused_edit_changes_nothing() -> None:
+    shop = FakeShop()
+    t = tools(shop)
+    unclear = await call(t, "edit_cart", {"action": "remove", "line": "laptop"})
+    assert unclear["error"] == "unknown_product" and len(shop.items) == 2
+    assert "1. Samsung Galaxy S23 Ultra" in unclear["hint"]
+    shop.refuse = True
+    refused = await call(t, "edit_cart", {"action": "remove", "line": "sony"}, "c2")
+    assert refused["error"] == "shop_unavailable" and len(shop.items) == 2
+    bad = await call(t, "edit_cart", {"action": "set_quantity", "line": "1", "quantity": 0}, "c3")
+    assert bad["error"] == "invalid_arguments"
+
+
+async def test_review_reads_the_order_back_and_never_places_it() -> None:
+    t = tools(FakeShop())
+    reply = await call(t, "review_order", {})
+    assert reply["placed"] is False and reply["total"] == 5200 and len(reply["lines"]) == 2
+    (navigate,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
+    assert navigate == Navigate(page="guided_checkout", step="review")

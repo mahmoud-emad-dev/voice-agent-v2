@@ -1,6 +1,8 @@
 // The guided checkout: the shop's own cart, edited and ordered beside the assistant.
 // The server owns prices, discounts, delivery, payment options and the order; this only shows
-// its answers. An order is placed only by the Place order click, against the revision shown.
+// its answers. An order is placed by the Place order
+// click, or by the visitor's own spoken or typed confirmation, which the server checks.
+import { formatMoney } from "./render.js";
 
 const COPY = {
   en: {
@@ -75,8 +77,19 @@ export class GuidedCheckout {
   get open() { return this.dialog.open; }
   get t() { return COPY[this.language() === "ar" ? "ar" : "en"]; }
 
-  async show() {
+  /** step: "cart" after the agent edited the cart, "review" when it asked to place the order:
+   * the Place order button is then focused and marked, never pressed (only the visitor does). */
+  async show(step, orderId) {
+    const siteHead = document.querySelector("header, .site-header, #masthead")?.getBoundingClientRect();
+    this.dialog.style.setProperty("--va-site-top", `${siteHead && siteHead.bottom > 0 ? Math.round(siteHead.bottom) : 0}px`);
     if (!this.dialog.open) this.dialog.show(); // non-modal: the assistant stays usable beside it
+    if (step === "placed") { // a spoken confirmation the shop accepted: the same thank-you
+      Object.assign(this, { order: { order_id: orderId, lines: this.view?.lines || [] }, step: 0, armed: false, busy: "", message: "" });
+      sessionStorage.removeItem(KEY);
+      window.jQuery?.(document.body).trigger("wc_fragment_refresh");
+      this.changed?.();
+      return this.render();
+    }
     this.events.started ||= performance.now();
     this.order = null;
     this.busy = this.t.loading;
@@ -85,7 +98,17 @@ export class GuidedCheckout {
     // Resume: skip steps already valid (details complete, a delivery option chosen).
     if (!this.resumed && this.step === 0 && sessionStorage.getItem(KEY)) this.step = this.firstOpenStep();
     this.resumed = true;
+    this.armed = false;
+    if (step === "cart") {
+      this.step = 0;
+      window.jQuery?.(document.body).trigger("wc_fragment_refresh"); // the shop's own cart drawer
+      this.changed?.();
+    } else if (step === "review") {
+      this.step = this.firstOpenStep();
+      this.armed = this.step === 4;
+    }
     this.render();
+    if (this.armed) this.dialog.querySelector(".va-place")?.focus();
   }
 
   close() {
@@ -141,11 +164,7 @@ export class GuidedCheckout {
 
   money(amount) {
     const currency = this.view?.totals.currency || "SAR";
-    try {
-      return new Intl.NumberFormat(this.language() === "ar" ? "ar-SA" : "en-SA", { style: "currency", currency }).format(amount);
-    } catch {
-      return `${amount} ${currency}`;
-    }
+    return formatMoney(amount, currency);
   }
 
   render() {
@@ -199,7 +218,8 @@ export class GuidedCheckout {
     for (const line of this.view.lines) {
       const li = el("li", "va-line");
       li.dataset.key = line.key;
-      if (line.image) { const img = el("img"); img.src = line.image; img.alt = ""; li.append(img); }
+      if (line.image) { // an image that fails to load is dropped, never shown broken
+        const img = el("img"); img.alt = ""; img.loading = "lazy"; img.addEventListener("error", () => img.remove()); img.src = line.image; li.append(img); }
       const info = el("div", "va-line-info");
       info.append(el("strong", null, line.name));
       const opts = Object.values(line.options).join(" · ");
@@ -304,6 +324,7 @@ export class GuidedCheckout {
     body.append(el("p", null, `${t.payWith}: ${t.pay[this.payment] || this.payment}`));
     const place = button("va-primary va-place", this.busy || t.place, () => this.place());
     place.disabled = !!this.busy || !this.payment;
+    place.classList.toggle("va-armed", !!this.armed);
     body.append(place);
   }
 
@@ -320,11 +341,24 @@ export class GuidedCheckout {
     return dl;
   }
 
+  /** What was ordered, so the thank-you reads like a real receipt. */
+  doneItems() {
+    const list = el("ul", "va-done-items");
+    for (const line of this.order.lines || []) {
+      const li = el("li");
+      if (line.image) { // an image that fails to load is dropped, never shown broken
+        const img = el("img"); img.alt = ""; img.loading = "lazy"; img.addEventListener("error", () => img.remove()); img.src = line.image; li.append(img); }
+      li.append(el("span", null, line.name), el("small", null, `× ${line.quantity}`));
+      list.append(li);
+    }
+    return list;
+  }
+
   renderDone(d) {
     const t = this.t;
     const box = el("div", "va-checkout-done");
-    box.append(el("p", "va-done-mark", "✓"), el("h3", null, t.done), el("p", null, t.orderNo(this.order.order_id)),
-               el("p", null, this.money(this.order.total)), el("p", "va-checkout-note", t.nextSteps),
+    box.append(el("p", "va-done-mark", "✓"), el("h3", null, t.done), el("p", null, t.orderNo(this.order.order_id)), this.doneItems(),
+               ...(this.order.total == null ? [] : [el("p", null, this.money(this.order.total))]), el("p", "va-checkout-note", t.nextSteps),
                button("va-primary", t.keepShopping, () => this.close()));
     d.append(box);
   }
@@ -351,6 +385,7 @@ export class GuidedCheckout {
   }
 
   async place() {
+    this.armed = false;
     const t = this.t;
     this.busy = t.placing;
     this.render();
@@ -362,7 +397,7 @@ export class GuidedCheckout {
     this.busy = "";
     const status = r.ok ? r.data.status : "error";
     if (status === "placed") {
-      this.order = r.data.order;
+      this.order = { ...r.data.order, lines: this.view.lines };
       this.placeKey = null;
       this.step = 0;
       sessionStorage.removeItem(KEY);

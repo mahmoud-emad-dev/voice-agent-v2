@@ -35,6 +35,7 @@ from vagent.application.services.catalog import CatalogService, normalize
 from vagent.domain.catalog import Product
 from vagent.domain.events import (
     MAX_CUE_PRODUCTS,
+    CartEdited,
     CartLineProposed,
     CartViewed,
     ComparisonFocused,
@@ -42,6 +43,8 @@ from vagent.domain.events import (
     ComparisonShown,
     DocsSectionShown,
     DomainEvent,
+    OrderPlaced,
+    OrderReviewRequested,
     PageRequested,
     PolicyViewed,
     ProductCue,
@@ -243,6 +246,12 @@ class InteractionDispatcher:
                 return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
                 return [OpenCart()]
+            case CartEdited():
+                return [Navigate(page="guided_checkout", step="cart")]
+            case OrderReviewRequested():
+                return [Navigate(page="guided_checkout", step="review")]
+            case OrderPlaced(order_id=order_id):
+                return [Navigate(page="guided_checkout", step="placed", order_id=order_id)]
             case PolicyViewed(topic=topic):
                 # The answer is in the reply; the shop's own page for it, if it has one, is
                 # opened beside it (the host knows its pages; one without simply declines).

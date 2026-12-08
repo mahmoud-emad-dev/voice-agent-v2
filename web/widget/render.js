@@ -198,3 +198,11 @@ export class Reveal {
     this.resolve();
   }
 }
+
+/** One price format across the widget (cards, comparison, checkout), as the store prints it:
+ * Western digits, no forced ",00" decimals, the currency code after the amount. */
+export function formatMoney(amount, currency = "SAR") {
+  const n = Number(amount);
+  if (!Number.isFinite(n)) return `${amount} ${currency}`;
+  return `${n.toLocaleString("en", { maximumFractionDigits: 2 })} ${currency}`;
+}

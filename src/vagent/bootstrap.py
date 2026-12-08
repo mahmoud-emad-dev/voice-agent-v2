@@ -23,6 +23,7 @@ from vagent.adapters.outbound.postgres.returns_workflow import PostgresReturnWor
 from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
 from vagent.adapters.outbound.storefront_data import StorefrontData
 from vagent.application.cart import CartService
+from vagent.application.checkout import CheckoutService
 from vagent.application.context import ContextBudget
 from vagent.application.execution import ExecutionPolicy
 from vagent.application.memory import MemoryPolicy
@@ -431,6 +432,7 @@ def build_turn_service(
     commerce: Mapping[str, CommercePort] | None = None,
     docs: Mapping[str, DocsService] | None = None,
     returns: Mapping[str, WorkflowPort] | None = None,
+    checkout: CheckoutService | None = None,
 ) -> TurnService:
     """`summary_model` defaults to the turn model; `sessions` to a new in-memory store (the
     app passes the PostgreSQL store when a database is configured);
@@ -484,6 +486,7 @@ def build_turn_service(
         docs=docs if docs is not None else load_docs(sites, settings),
         router=build_router(settings, model),
         returns=returns,
+        checkout=checkout,
         storefront={
             site_id: StorefrontData(site.comparison_data_url)
             for site_id, site in sites.items()

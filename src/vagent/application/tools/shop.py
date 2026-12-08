@@ -27,12 +27,13 @@ S Pen under 3500" must not list watches and earbuds as matches.
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.application import live
-from vagent.application.cart import MAX_QUANTITY, mirror_cart, options_in
+from vagent.application.cart import MAX_QUANTITY, mirror_cart, options_in, resolve_line
+from vagent.application.checkout import CheckoutShop
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import (
     ProductFilters,
@@ -49,10 +50,20 @@ from vagent.application.services.catalog import (
 )
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
-from vagent.domain.commerce import CommerceError, OrderProof, ReturnReason
+from vagent.domain.checkout import CheckoutLine
+from vagent.domain.commerce import (
+    CommerceError,
+    EffectOutcomeUnknown,
+    ItemRef,
+    OrderProof,
+    ReturnReason,
+)
 from vagent.domain.events import (
+    CartEdited,
     CartLineProposed,
     CartViewed,
+    OrderPlaced,
+    OrderReviewRequested,
     PageRequested,
     PolicyViewed,
     ProductsFound,
@@ -784,6 +795,251 @@ async def open_page(args: OpenPageArgs, ctx: ToolContext) -> ToolOutput:
     )
 
 
+# ---- edit_cart / review_order ---------------------------------------------------------
+
+
+class EditCartArgs(_Args):
+    action: Literal["set_quantity", "remove", "swap_variant"]
+    line: str = Field(
+        min_length=1,
+        max_length=80,
+        description=(
+            'The cart line: its number in the cart ("1", "2") or words of its product name '
+            "(from get_cart)."
+        ),
+    )
+    quantity: int | None = Field(
+        default=None, ge=1, le=99, description="For set_quantity: the new quantity."
+    )
+    variant: str | None = Field(
+        default=None,
+        max_length=60,
+        description='For swap_variant: the option values wanted, e.g. "white" or "512".',
+    )
+
+
+class CartLineNow(BaseModel):
+    name: str
+    options: dict[str, str] | None = None
+    quantity: int
+    line_total: float
+
+
+class EditCartResult(BaseModel):
+    lines: list[CartLineNow]
+    total: float
+    currency: str | None
+    note: str = "Changed in the visitor's cart; their checkout shows it now. Nothing was ordered."
+
+
+def _shop(ctx: ToolContext) -> tuple[CheckoutShop, str]:
+    if ctx.shop_cart is None:
+        raise CatalogError("shop_unavailable", "the visitor's shop cart was not sent")
+    # The shop backend (WooCommerce) serves the checkout too; a shop without it cannot edit.
+    if not hasattr(ctx.commerce, "change_cart"):
+        raise CatalogError("shop_unavailable", "this shop's cart cannot be edited here")
+    return cast(CheckoutShop, ctx.commerce), ctx.shop_cart
+
+
+def _pick(lines: Sequence[CheckoutLine], wanted: str) -> CheckoutLine:
+    """One line by its number or by the words of its name; anything else is asked back."""
+    text = wanted.strip().lower()
+    if text.isdigit() and 1 <= int(text) <= len(lines):
+        return lines[int(text) - 1]
+    words = text.split()
+    found = [ln for ln in lines if all(w in ln.name.lower() for w in words)]
+    if len(found) == 1:
+        return found[0]
+    names = "; ".join(f"{i}. {ln.name}" for i, ln in enumerate(lines, 1)) or "the cart is empty"
+    raise CatalogError("unknown_product", f"ask which line they mean: {names}")
+
+
+def _swap_ref(line: CheckoutLine, variant: str, catalog: CatalogService) -> ItemRef:
+    """The shop item of the same product with the options asked for, if it is sold now."""
+    for product in catalog.catalog.products:
+        ids = {product.external_id, *(v.external_id for v in product.variants)}
+        if line.product_id in {str(i) for i in ids if i is not None}:
+            wanted = resolve_line(
+                catalog, product.id, line.quantity, options_in(product, variant, catalog)
+            )
+            chosen = next(v for v in product.variants if v.options == wanted.options)
+            ref = live.ref_for(product, chosen)
+            if ref is not None:
+                return ref
+    raise CatalogError("unknown_option", "this line has no such option to switch to")
+
+
+async def edit_cart(args: EditCartArgs, ctx: ToolContext) -> ToolOutput:
+    """A routine, reversible edit of the visitor's own shop cart (no confirmation needed:
+    no dialog on reversible changes); the shop's cart after it is the result."""
+    shop, token = _shop(ctx)
+    try:
+        line = _pick((await shop.checkout_view(token)).lines, args.line)
+        if args.action == "set_quantity":
+            if args.quantity is None:
+                raise CatalogError("unknown_option", "say the new quantity")
+            view = await shop.change_cart(token, "set_quantity", line.key, args.quantity)
+        elif args.action == "remove":
+            view = await shop.change_cart(token, "remove", line.key)
+        else:
+            ref = _swap_ref(line, args.variant or "", _catalog(ctx))
+            assert ctx.commerce is not None
+            await ctx.commerce.add_to_cart(token, ref, line.quantity)
+            view = await shop.change_cart(token, "remove", line.key)
+    except (CommerceError, EffectOutcomeUnknown) as error:
+        raise CatalogError("shop_unavailable", "the shop did not take the change") from error
+    quantity = 0 if args.action == "remove" else (args.quantity or line.quantity)
+    return ToolOutput(
+        EditCartResult(
+            lines=[
+                CartLineNow(
+                    name=ln.name,
+                    options=ln.options or None,
+                    quantity=ln.quantity,
+                    line_total=ln.line_total,
+                )
+                for ln in view.lines
+            ],
+            total=view.totals.total,
+            currency=view.totals.currency,
+        ),
+        (CartEdited(action=args.action, name=line.name, quantity=quantity),),
+    )
+
+
+class ReviewOrderArgs(_Args):
+    pass
+
+
+class ReviewResult(BaseModel):
+    lines: list[CartLineNow]
+    discount: float
+    delivery: float | None
+    payment_method: str | None
+    total: float
+    currency: str | None
+    placed: Literal[False] = False
+    # Set when the order can be placed: the one question to ask, word for word.
+    ask: str | None = None
+    note: str
+
+
+async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
+    """The order as it stands, for the agent to read back; the checkout opens at its review.
+    When it is complete, the read-out is recorded: the visitor's next turn may confirm it."""
+    shop, token = _shop(ctx)
+    try:
+        view = await shop.checkout_view(token)
+    except CommerceError as error:
+        raise CatalogError("shop_unavailable", "the shop cart could not be read") from error
+    lines = [
+        CartLineNow(
+            name=ln.name, options=ln.options or None, quantity=ln.quantity, line_total=ln.line_total
+        )
+        for ln in view.lines
+    ]
+    totals = view.totals
+    readout = ctx.checkout.read_out(token, view, ctx.message) if ctx.checkout else None
+    if readout is None:
+        ask, note = (
+            None,
+            (
+                "NOT placed and not ready to place (details, delivery or payment missing in the "
+                "checkout). Read the summary briefly and ask them to finish the checkout steps."
+            ),
+        )
+    else:
+        money = f"{totals.total:g} {'ريال' if ctx.lang == 'ar' else totals.currency or ''}"
+        ask = (
+            f"أأكد الطلب بإجمالي {money}؟"
+            if ctx.lang == "ar"
+            else f"Shall I place the order for {money.strip()}?"
+        )
+        note = (
+            "NOT placed. Read the items with quantities, delivery, payment method and the "
+            "total, then ask exactly `ask`. If their next message answers it, call "
+            "confirm_order; the Place order button also works."
+        )
+    return ToolOutput(
+        ReviewResult(
+            lines=lines,
+            discount=totals.discount,
+            delivery=totals.shipping,
+            payment_method=readout.payment_method if readout else None,
+            total=totals.total,
+            currency=totals.currency,
+            ask=ask,
+            note=note,
+        ),
+        (OrderReviewRequested(),),
+    )
+
+
+class ConfirmOrderArgs(_Args):
+    pass
+
+
+class ConfirmOrderResult(BaseModel):
+    placed: bool
+    order_id: str | None = None
+    total: float | None = None
+    currency: str | None = None
+    reason: str | None = None
+    note: str
+
+
+async def confirm_order(args: ConfirmOrderArgs, ctx: ToolContext) -> ToolOutput:
+    """Place the order read out by review_order, only if the visitor's own words of this turn
+    confirm it (domain/spoken_confirmation.py decides; the model's call is not the consent)."""
+    shop, token = _shop(ctx)
+    if ctx.checkout is None:
+        raise CatalogError("shop_unavailable", "this shop cannot take a spoken confirmation")
+    asked = ctx.checkout.readout(token)
+    later = [
+        m.content
+        for m in ctx.session.messages
+        if m.role == "user" and asked is not None and m.at > asked.asked_at
+    ]
+    try:
+        done = await ctx.checkout.place_spoken(
+            shop,
+            token,
+            scope=Scope(
+                tenant_id=ctx.session.tenant_id,
+                site_id=ctx.session.site_id,
+                visitor_id=ctx.session.visitor_id,
+            ),
+            words=ctx.message,
+            asr_confidence=ctx.asr_confidence,
+            later_visitor_turns=later,
+        )
+    except CommerceError as error:
+        raise CatalogError("shop_unavailable", "the shop did not take the order") from error
+    if done.status == "placed" and done.order is not None and done.order.order_id:
+        order = done.order
+        return ToolOutput(
+            ConfirmOrderResult(
+                placed=True,
+                order_id=order.order_id,
+                total=order.total,
+                currency=order.currency,
+                note="The shop confirmed this order. Tell them its number and the total.",
+            ),
+            (OrderPlaced(order_id=order.order_id),),
+        )
+    if done.status in ("unknown", "in_progress"):
+        note = "Not confirmed by the shop yet: never say it was placed; ask them to check email."
+    else:
+        note = (
+            "NOT placed. Call review_order to read the summary again and ask once more; "
+            "they can also press Place order."
+        )
+    return ToolOutput(
+        ConfirmOrderResult(placed=False, reason=done.detail or done.status, note=note),
+        (OrderReviewRequested(),),  # the Place order button, focused: the manual path
+    )
+
+
 # ---- lookup_order -----------------------------------------------------------------------
 
 # Failed lookups a conversation may make: the proof is not guessable, but a model talked
@@ -1053,6 +1309,49 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=propose_add_to_cart,
             requires=frozenset({"catalog", "cart"}),
+        ),
+        ToolSpec(
+            name="edit_cart",
+            description=(
+                "Change a line already in the visitor's cart: set its quantity ('make it "
+                "three'), remove it, or switch it to another option of the same product "
+                "(swap_variant). Name the line by its number or product name. It changes their "
+                "cart now (routine, reversible) and shows them the checkout cart; it never "
+                "orders. To add a new product use propose_add_to_cart."
+            ),
+            args=EditCartArgs,
+            authority="edit",
+            group="cart",
+            handler=edit_cart,
+            requires=frozenset({"catalog", "shop"}),
+        ),
+        ToolSpec(
+            name="review_order",
+            description=(
+                "When the visitor wants to finish or place the order: returns the order "
+                "summary and opens the checkout at its review with the Place order button "
+                "ready. It never places the order. Read the summary and ask its `ask` "
+                "question; call it again after any change, so the summary is read again."
+            ),
+            args=ReviewOrderArgs,
+            authority="read",
+            group="cart",
+            handler=review_order,
+            requires=frozenset({"shop"}),
+        ),
+        ToolSpec(
+            name="confirm_order",
+            description=(
+                "Call only in the visitor's turn right after review_order asked its question, "
+                "when they answer it. The server checks their own words: an explicit "
+                "confirmation places the order; anything unclear, late or changed does not. "
+                "Say the order is placed only when the result says placed: true."
+            ),
+            args=ConfirmOrderArgs,
+            authority="edit",
+            group="cart",
+            handler=confirm_order,
+            requires=frozenset({"shop"}),
         ),
         ToolSpec(
             name="open_page",

@@ -28,6 +28,7 @@ from vagent.adapters.inbound.http.voice import VoiceTickets
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog
 from vagent.adapters.outbound.otlp import TraceExporter
 from vagent.adapters.outbound.postgres.catalog_store import PostgresCatalogStore
+from vagent.adapters.outbound.postgres.checkout_orders import PostgresOrderClaims
 from vagent.adapters.outbound.postgres.database import check_schema, create_engine
 from vagent.adapters.outbound.postgres.preference_store import PostgresPreferenceStore
 from vagent.adapters.outbound.postgres.session_store import PostgresSessionStore
@@ -192,7 +193,9 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 refresher = asyncio.create_task(site_catalogs.run(settings.commerce.refresh_s))
         app.state.inbox = inbox
         commerce = app.state.commerce = build_commerce(sites, settings.commerce)
-        app.state.checkout = CheckoutService()
+        checkout = app.state.checkout = CheckoutService(
+            PostgresOrderClaims(engine) if engine else None
+        )
         # Return requests are durable workflows: only with the database.
         returns = app.state.returns = (
             build_returns(settings, sites, commerce, engine) if engine else {}
@@ -219,6 +222,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             retrieval=retrieval,
             commerce=commerce,
             returns=returns,
+            checkout=checkout,
         )
         app.state.voice_port = _voice_port(settings)
         # The cascade lane starts only with both; speech-to-text alone still serves the

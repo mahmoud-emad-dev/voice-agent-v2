@@ -5,8 +5,9 @@ POST /api/v1/checkout/cart       a cart edit (quantity, remove, coupon) on the v
 POST /api/v1/checkout/details    address and delivery option
 POST /api/v1/checkout/place      the visitor's explicit confirmation of one revision
 
-Every call carries the visitor token and the storefront's cart token (never logged). Only
-the visitor's own click reaches `place`; the agent can open the checkout but never order.
+Every call carries the visitor token and the storefront's cart token (never logged). The
+visitor's click reaches `place`; a spoken confirmation goes through the same service
+(CheckoutService.place_spoken), never on the model's word alone.
 """
 
 from typing import Annotated, Any
@@ -83,6 +84,7 @@ async def read(
         view = await service.view(shop, cart)
     except CommerceError as error:
         raise _failed(error) from error
+    service.note_payment(cart, payment_method)
     return Checkout(view=view, revision=view.revision(payment_method))
 
 
@@ -95,6 +97,7 @@ async def change(
         view = await service.change(shop, cart, body.op, body.value, body.quantity)
     except (CommerceError, EffectOutcomeUnknown) as error:
         raise _failed(error) from error
+    service.note_payment(cart, body.payment_method)
     return Checkout(view=view, revision=view.revision(body.payment_method))
 
 
@@ -113,6 +116,7 @@ async def details(
             view = await shop.select_rate(cart, body.package_id, body.rate_id)
     except (CommerceError, EffectOutcomeUnknown) as error:
         raise _failed(error) from error
+    service.note_payment(cart, body.payment_method)
     return Checkout(view=view, revision=view.revision(body.payment_method))
 
 
@@ -123,6 +127,7 @@ async def place(body: Place, scope: VisitorScope, request: Request, cart: CartTo
         return await service.place(
             shop,
             cart,
+            scope=scope,
             revision=body.revision,
             idempotency_key=body.idempotency_key,
             payment_method=body.payment_method,
