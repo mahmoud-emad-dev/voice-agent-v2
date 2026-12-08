@@ -92,9 +92,9 @@ def test_opening_the_second_product_frames_it_or_navigates_to_it() -> None:
     d = InteractionDispatcher(catalog=service(), currency="SAR", page=page)
 
     # Looked up: the card is on screen, so it is framed, not previewed elsewhere.
-    assert d.on_events([ProductViewed(product_id="NB-PH-003")]) == [
-        HighlightProducts(product_ids=["NB-PH-003"], reason="referenced")
-    ]
+    (cue,) = d.on_events([ProductViewed(product_id="NB-PH-003")])
+    assert isinstance(cue, HighlightProducts)
+    assert cue.product_ids == ["NB-PH-003"] and cue.reason == "referenced"
     # Asked to open it: the store's own product page.
     (nav,) = d.on_events([PageRequested(page="product", product_id="NB-PH-003")])
     assert isinstance(nav, Navigate) and nav.product_id == "NB-PH-003"

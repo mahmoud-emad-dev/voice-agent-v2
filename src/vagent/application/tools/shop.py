@@ -41,7 +41,12 @@ from vagent.application.retrieval.query import (
     missing_product_terms,
 )
 from vagent.application.retrieval.service import RetrievalResult, evidence
-from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
+from vagent.application.services.catalog import (
+    CatalogError,
+    CatalogService,
+    ProductQuery,
+    normalize,
+)
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
 from vagent.domain.commerce import CommerceError, OrderProof, ReturnReason
@@ -152,6 +157,8 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         return ToolOutput(
             SearchProductsResult(applied={}, total=0, products=[], not_found=[args.brand])
         )
+    if args.query and (category := catalog.category_query(args.query, args.category)):
+        args = args.model_copy(update={"category": args.category or category, "query": None})
     args = _with_stated_constraints(args, ctx.message, catalog)
     request = ProductQuery(
         query=args.query,
@@ -194,11 +201,24 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         note = "no product matched every word of the query; these match all but one"
     elif not total:
         note = "nothing matches: say so; do not suggest products that were not returned"
-    found = ProductsFound(
-        search=SearchFilters.model_validate(applied),
-        product_ids=[p.id for p in products],
-        total=total,
+    browse = bool(
+        q.category
+        and not q.query
+        and not any(
+            v is not None
+            for v in (
+                q.brand,
+                q.color,
+                q.min_price,
+                q.max_price,
+                q.storage_gb,
+                q.tag,
+                q.in_stock,
+                args.sort,
+            )
+        )
     )
+    found = _search_event(ctx, applied, products, total, browse=browse)
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
@@ -255,11 +275,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     if result.trace.abstained and not named:
         reason = result.trace.abstain_reason
         note = f"{reason}: say so; do not suggest products that were not returned"
-    found = ProductsFound(
-        search=SearchFilters.model_validate(applied),
-        product_ids=[p.id for p in products],
-        total=len(products),
-    )
+    found = _search_event(ctx, applied, products, len(products))
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
@@ -271,6 +287,36 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
         ),
         (found,),
         trace=retrieval_trace(result),
+    )
+
+
+def _search_event(
+    ctx: ToolContext,
+    applied: dict[str, str | float | bool],
+    products: list[Product],
+    total: int,
+    *,
+    browse: bool = False,
+) -> ProductsFound:
+    catalog = _catalog(ctx)
+    search = SearchFilters.model_validate(applied)
+    cues = [] if browse else [catalog.product_cue(p) for p in products]
+    if search.query:
+        # Retrieval can interpret model paraphrases, but a storefront's literal q field
+        # must contain only terms grounded in the visitor's words or returned products.
+        grounded = set(normalize(ctx.message).split())
+        for cue, p in zip(cues, products, strict=True):
+            facts = [cue.product_id, cue.name, cue.name_ar or "", cue.brand, cue.model, *p.aliases]
+            grounded.update(normalize(" ".join(facts)).split())
+        words = set(normalize(search.query).split())
+        if not words or not words <= grounded:
+            search = search.model_copy(update={"query": None})
+    return ProductsFound(
+        search=search,
+        product_ids=[p.id for p in products],
+        total=total,
+        browse=browse,
+        products=cues,
     )
 
 
@@ -475,7 +521,7 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             terms_verified=verified,
             note=_with_unverified(None, verified),
         ),
-        (ProductViewed(product_id=p.id),),
+        (ProductViewed(product_id=p.id, product=catalog.product_cue(p)),),
     )
 
 

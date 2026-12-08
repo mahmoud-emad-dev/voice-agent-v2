@@ -83,6 +83,8 @@ class VisitorToken(BaseModel):
     greeting: Greeting | None = None
     returning: bool = False
     site_name: str = ""  # shown on the widget's welcome card
+    # The widget's language until the visitor picks one with its switch (the site's own).
+    language: Literal["ar", "en"] = "ar"
     theme: WidgetTheme | None = None  # the site's colours, type and side for the widget
 
 
@@ -127,6 +129,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         greeting=site.greeting,
         returning=returning,
         site_name=site.name,
+        language=site.primary_language,
         theme=site.theme,
     )
 

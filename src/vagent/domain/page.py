@@ -15,7 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 PageView = Literal[
     "home", "listing", "search", "product", "compare", "cart", "policy", "faq", "other"
 ]
-# A SKU, e.g. "NB-PH-001".
+# How the widget is shown (its data-view): closed, ambient and compact show no products in
+# the widget, standard shows two or three small cards under a reply, expanded is the full
+# agent space. The agent must not point the visitor at products the widget does not show.
+WidgetMode = Literal["closed", "ambient", "compact", "standard", "expanded"]
 # A SKU, e.g. "NB-PH-001".
 ProductId = Annotated[str, Field(min_length=1, max_length=40, pattern=r"^[A-Za-z0-9_-]+$")]
 ShortText = Annotated[str, Field(max_length=80)]
@@ -67,6 +70,7 @@ class PageState(BaseModel):
     # The last few things the visitor did on the page, already compressed by the widget
     # ("category smartphones", "sort price_asc", "opened NB-PH-001").
     recent: list[ShortText] = Field(default=[], max_length=6)
+    widget: WidgetMode | None = None
     # When the widget read the page (its clock, ms). Only orders this browser's own snapshots:
     # a late or replayed one (a voice reconnect resending the page it started on) is stale.
     rev: int | None = Field(default=None, ge=0)

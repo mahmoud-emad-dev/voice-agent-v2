@@ -80,6 +80,8 @@ class Player extends AudioWorkletProcessor {
     this.flushAsked = null;
     this.held = false;
     this.port.onmessage = ({ data }) => {
+      if (data.timed) this.replies ??= [];
+      if (this.replies) return this.timedMessage(data);
       if (data.type === "pcm") {
         const chunk = this.resample(new Int16Array(data.pcm), data.rate);
         this.chunks.push(chunk);
@@ -122,6 +124,7 @@ class Player extends AudioWorkletProcessor {
 
   process(_inputs, outputs) {
     const out = outputs[0][0];
+    if (this.replies) return this.playReplies(out);
     let written = 0;
     while (!this.held && !this.waiting && written < out.length && this.chunks.length) {
       const chunk = this.chunks[0];
@@ -159,6 +162,85 @@ class Player extends AudioWorkletProcessor {
     if (now !== this.playing) {
       this.playing = now;
       this.port.postMessage({ type: now ? "started" : "drained", at: currentTime });
+    }
+    return true;
+  }
+
+  timedMessage(data) {
+    if (data.type === "pcm") {
+      let reply = this.replies.at(-1);
+      if (reply?.turn !== data.turn || !reply) {
+        reply = { turn: data.turn, chunks: [], queued: 0, offset: 0, played: 0, waiting: true };
+        this.replies.push(reply);
+      }
+      const pcm = new Int16Array(data.pcm);
+      const frames = this.resample(pcm, data.rate);
+      if (frames.length) reply.chunks.push({ frames, start: data.start, samples: pcm.length });
+      reply.queued += frames.length;
+      if (reply.queued >= this.lead * sampleRate) reply.waiting = false;
+    } else if (data.type === "end") {
+      const reply = this.replies.find((r) => r.turn === data.turn);
+      if (reply) reply.ended = true;
+    } else if (data.type === "hold" || data.type === "flush") {
+      this.held = data.type === "hold";
+      if (!this.held) this.replies.length = 0;
+      else if (this.replies[0]?.started) this.replies[0].resuming = true;
+      this.flushAsked = data.at;
+    } else if (data.type === "release") {
+      this.held = false;
+    }
+  }
+
+  playReplies(out) {
+    out.fill(0);
+    if (this.flushAsked !== null) {
+      this.port.postMessage({ type: "flushed", asked: this.flushAsked, at: currentTime });
+      this.flushAsked = null;
+    }
+    if (this.held) return true;
+    let written = 0;
+    while (written < out.length && this.replies.length) {
+      const r = this.replies[0];
+      if (r.waiting && !r.ended && (r.waitSince === undefined || currentTime - r.waitSince < STALL_S)) break;
+      const at = () => currentTime + written / sampleRate;
+      if (r.chunks.length) {
+        if (!r.started) {
+          r.started = true;
+          this.port.postMessage({ type: "started", turn: r.turn, at: at(), played: 0 });
+        } else if (r.resuming) {
+          r.resuming = false;
+          this.port.postMessage({ type: "resumed", turn: r.turn, at: at() });
+        }
+        const { frames, start, samples } = r.chunks[0];
+        const take = Math.min(out.length - written, frames.length - r.offset);
+        out.set(frames.subarray(r.offset, r.offset + take), written);
+        written += take;
+        r.offset += take;
+        r.queued -= take;
+        // Convert device frames to source samples without accumulating resampling roundoff.
+        r.played = start + Math.floor(r.offset * samples / frames.length);
+        if (r.offset === frames.length) {
+          r.chunks.shift();
+          r.offset = 0;
+        }
+        if (!r.chunks.length || at() >= (r.reportAt ?? 0)) {
+          this.port.postMessage({ type: "position", turn: r.turn, at: at(), played: r.played,
+                                  final: r.ended && !r.chunks.length });
+          r.reportAt = at() + 0.02;
+        }
+      }
+      if (!r.chunks.length) {
+        if (r.ended || r.waiting) {
+          this.replies.shift();
+          this.port.postMessage({ type: "drained", turn: r.turn, at: at(), played: r.played });
+        } else {
+          r.waiting = r.resuming = true;
+          r.waitSince = at();
+          this.lead = Math.min(MAX_LEAD_S, this.lead + LEAD_STEP_S);
+          this.port.postMessage({ type: "underrun", lead: this.lead, at: at() });
+          break;
+        }
+      }
     }
     return true;
   }

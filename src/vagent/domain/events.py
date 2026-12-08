@@ -7,7 +7,7 @@ agent causes traces back to one of these.
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 
 class _Event(BaseModel):
@@ -31,16 +31,39 @@ class SearchFilters(BaseModel):
     sort: str | None = None
 
 
+MAX_CUE_PRODUCTS = 10  # search_products limit
+MAX_CUE_ALIASES = 8
+_CueText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+
+
+class ProductCue(_Event):
+    """Names of one verified result, for matching speech, not for rendering cards."""
+
+    product_id: _CueText
+    name: _CueText  # English display name, independent of chat language
+    brand: _CueText
+    model: _CueText
+    name_ar: _CueText | None = None
+    # Other spellings from the site's vocabulary, so a voice that says "آيفون 18 برو" or
+    # "سوني" still matches: the model with its line spelled another way ("ايفون 18 Pro"),
+    # those line spellings alone, and the brand's own other spellings.
+    aliases: tuple[_CueText, ...] = Field(default=(), max_length=MAX_CUE_ALIASES)
+    brand_aliases: tuple[_CueText, ...] = Field(default=(), max_length=MAX_CUE_ALIASES)
+
+
 class ProductsFound(_Event):
     kind: Literal["products_found"] = "products_found"
     search: SearchFilters
     product_ids: list[str]  # the returned products, in result order
     total: int
+    browse: bool = False
+    products: list[ProductCue] = Field(default_factory=list, max_length=MAX_CUE_PRODUCTS)
 
 
 class ProductViewed(_Event):
     kind: Literal["product_viewed"] = "product_viewed"
     product_id: str
+    product: ProductCue | None = None
 
 
 class CartViewed(_Event):

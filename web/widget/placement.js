@@ -1,22 +1,11 @@
 // Where the panel sits.
 //
-// A phone: a bottom sheet, half or full height, dragged by its handle or its header; dragged
-// low it drops to the peek bar (the widget's minimised state), and the peek bar dragged up
-// brings it back. It stays above the on-screen keyboard (visualViewport).
-// Wider screens: the panel is dragged by its header (not its buttons) or moved with Alt +
-// arrow keys, always kept inside the viewport; the spot is kept per site, and a double click
-// on the header puts it back in its corner. Until the visitor moves it, the widget may still
-// dock it away from highlighted products.
-//
-// The launcher is dragged sideways to the other edge of the screen: launcher, bar and panel
-// all sit on that side (data-side, physical: switching Arabic/English never moves them).
-// The side and the panel's spot are kept per site, not per language.
-//
-// Only the launcher, the handle, the header and the peek bar take pointer drags (touch-action: none on
-// them), so the page's own scrolling and the conversation's never compete with a drag.
+// The launcher, panel and compact bar share one physical horizontal anchor per site.
+// CSS clamps each box around it using its current size and the visible viewport.
+// On phones a vertical gesture on the handle/header still sizes the sheet or drops it to
+// the compact bar, independently of horizontal placement; dragging the bar up restores it.
 
 const STEP = 24; // px per Alt + arrow
-const MARGIN = 8; // px kept between the panel and the viewport's edge
 const PHONE = matchMedia("(max-width: 640px)");
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
@@ -25,121 +14,102 @@ export class Placement {
   constructor(widget, storeKey) {
     this.w = widget;
     this.storeKey = storeKey;
-    const { panel, header, handle, pill } = widget.ui;
+    const { panel, header, handle, pill, launcher } = widget.ui;
     this.panel = panel;
+    this.x = null;
+    try {
+      const { center } = JSON.parse(localStorage.getItem(storeKey)) ?? {};
+      if (Number.isFinite(center)) this.x = center;
+    } catch { /* storage unavailable */ }
     widget.dataset.sheet = "half";
     for (const part of [header, handle]) part.addEventListener("pointerdown", (e) => this.grab(e));
     pill.addEventListener("pointerdown", (e) => this.grabPill(e));
-    widget.ui.launcher.addEventListener("pointerdown", (e) => this.grabLauncher(e));
+    launcher.addEventListener("pointerdown", (e) => this.track(e, launcher));
+    for (const part of [launcher, pill]) part.addEventListener("click", (e) => {
+      if (this.suppressClick !== part || !e.detail) return;
+      this.suppressClick = null;
+      e.stopImmediatePropagation();
+    }, true);
     header.addEventListener("dblclick", (e) => {
       if (this.movable && !e.target.closest("button")) this.reset();
     });
     panel.addEventListener("keydown", (e) => this.nudge(e));
-    addEventListener("resize", () => this.apply());
-    PHONE.addEventListener("change", () => this.apply());
     if (globalThis.visualViewport) {
       for (const type of ["resize", "scroll"]) visualViewport.addEventListener(type, () => this.keyboard());
       this.keyboard();
     }
+    this.apply();
   }
 
   get movable() {
     return !PHONE.matches;
   }
 
-  get saved() {
-    try {
-      const pos = JSON.parse(localStorage.getItem(this.storeKey));
-      return Number.isFinite(pos?.x) && Number.isFinite(pos?.y) ? pos : null;
-    } catch {
-      return null;
-    }
-  }
-
-  /** The visitor placed the panel themselves (then nothing moves it for them). */
+  /** After a manual move, automatic product docking must leave placement alone. */
   get moved() {
-    return this.movable && !!this.saved;
-  }
-
-  /** Called when the panel opens: its saved spot (clamped to this viewport) or its corner. */
-  restore() {
-    this.apply();
+    return this.x !== null;
   }
 
   apply() {
-    if (PHONE.matches) this.w.ui.pill.style.inset = "";
-    const pos = this.moved ? this.saved : null;
-    this.w.toggleAttribute("data-moved", !!pos);
-    if (!pos) this.panel.style.inset = "";
-    else this.place(pos.x);
+    this.w.toggleAttribute("data-moved", this.moved);
+    if (this.moved) this.w.style.setProperty("--va-x", `${this.x}px`);
+    else this.w.style.removeProperty("--va-x");
   }
 
-  /** Wider screens: the panel moves only sideways; it stays docked above the bottom edge
-   * (CSS sets its bottom) and is anchored on the widget's side, so it grows away from that
-   * edge (expanding on the right grows leftwards). y is kept in storage only for old spots. */
+  /** Save a position in physical layout coordinates. The CSS clamp is non-destructive
+   * on resize: a temporarily narrow viewport does not overwrite the visitor's spot. */
   place(x) {
-    const r = this.panel.getBoundingClientRect();
-    if (!r.width) return; // hidden: placed when it opens
-    const left = clamp(x, MARGIN, innerWidth - r.width - MARGIN);
-    const s = this.panel.style;
-    s.inset = "";
-    if (this.w.dataset.side === "left") s.left = `${Math.round(left)}px`;
-    else s.right = `${Math.round(innerWidth - left - r.width)}px`;
+    this.x = this.inViewport(x);
+    this.apply();
+  }
+
+  inViewport(x) {
+    const vv = globalThis.visualViewport;
+    const visible = PHONE.matches && vv && Math.abs(vv.scale - 1) <= 0.01;
+    const left = visible ? vv.offsetLeft : 0;
+    const width = visible ? vv.width : document.documentElement.clientWidth;
+    return clamp(x, left, left + width);
   }
 
   save() {
-    const r = this.panel.getBoundingClientRect();
-    localStorage.setItem(this.storeKey, JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) }));
-    this.w.toggleAttribute("data-moved", true);
+    try { localStorage.setItem(this.storeKey, JSON.stringify({ center: this.x })); }
+    catch { /* placement still works for this page */ }
   }
 
   reset() {
-    localStorage.removeItem(this.storeKey);
-    localStorage.removeItem(`${this.storeKey}:side`);
+    this.x = null;
+    try { localStorage.removeItem(this.storeKey); } catch { /* storage unavailable */ }
     this.apply();
   }
 
   nudge(e) {
-    const step = { ArrowLeft: [-STEP, 0], ArrowRight: [STEP, 0] }[e.key];
+    const step = { ArrowLeft: -STEP, ArrowRight: STEP }[e.key];
     // In the text field Alt + arrows belong to the caret (word moves on a Mac).
     if (!e.altKey || !step || !this.movable || e.target.localName === "textarea") return;
     e.preventDefault();
-    const r = this.panel.getBoundingClientRect();
-    this.place(r.left + step[0]);
+    this.place(this.center(this.panel) + step);
     this.save();
   }
 
-  /** A drag on the handle or the header: the sheet's height on a phone, else the panel. */
+  center(box) {
+    // Layout geometry ignores the launcher's hover transform and the panel's opening motion.
+    return box.offsetLeft + box.offsetWidth / 2;
+  }
+
+  /** A horizontal drag moves the panel; a vertical drag on a phone sizes the sheet. */
   grab(e) {
-    if (e.button !== 0 || e.target.closest("button")) return;
-    const part = e.currentTarget;
-    const start = { x: e.clientX, y: e.clientY };
-    const r = this.panel.getBoundingClientRect();
-    const phone = PHONE.matches;
-    let dragged = false;
-    part.setPointerCapture(e.pointerId);
-    const move = (m) => {
-      const dx = m.clientX - start.x;
-      const dy = m.clientY - start.y;
-      if (!dragged && Math.hypot(dx, dy) < 5) return; // a tap, not a drag
-      dragged = true;
-      this.w.dataset.dragging = "";
-      if (phone) this.panel.style.height = `${Math.max(0, r.height - dy)}px`;
-      else this.place(r.left + dx);
-    };
-    const up = (u) => {
-      part.removeEventListener("pointermove", move);
-      part.removeEventListener("pointerup", up);
-      part.removeEventListener("pointercancel", up);
-      delete this.w.dataset.dragging;
-      if (!phone) return dragged && this.save();
-      this.panel.style.height = "";
-      if (dragged) this.snap(r.height - (u.clientY - start.y));
-      else if (part === this.w.ui.handle) this.w.dataset.sheet = this.w.dataset.sheet === "full" ? "half" : "full";
-    };
-    part.addEventListener("pointermove", move);
-    part.addEventListener("pointerup", up);
-    part.addEventListener("pointercancel", up);
+    const height = this.panel.offsetHeight;
+    this.track(e, this.panel, {
+      vertical: PHONE.matches,
+      slide: (dy) => { this.panel.style.height = `${Math.max(0, height - dy)}px`; },
+      finish: (axis, dy, cancelled, part) => {
+        this.panel.style.height = "";
+        if (cancelled) return;
+        if (axis === "y") this.snap(height - dy);
+        else if (!axis && part === this.w.ui.handle)
+          this.w.dataset.sheet = this.w.dataset.sheet === "full" ? "half" : "full";
+      },
+    });
   }
 
   /** The sheet settles at the nearest size: full, half, or the peek bar (minimised). */
@@ -151,78 +121,72 @@ export class Placement {
 
   /** The peek bar dragged up opens the sheet again (a tap does too: its click). */
   grabPill(e) {
-    if (!PHONE.matches || e.button !== 0) return;
-    const pill = e.currentTarget;
-    const startY = e.clientY;
-    pill.setPointerCapture(e.pointerId);
-    const up = (u) => {
-      pill.removeEventListener("pointerup", up);
-      pill.removeEventListener("pointercancel", up);
-      if (startY - u.clientY > 40) {
-        this.w.dataset.sheet = startY - u.clientY > innerHeight * 0.6 ? "full" : "half";
+    this.track(e, this.w.ui.pill, {
+      vertical: PHONE.matches,
+      finish: (axis, dy, cancelled) => {
+        if (cancelled || axis !== "y" || dy >= -40) return;
+        this.w.dataset.sheet = -dy > innerHeight * 0.6 ? "full" : "half";
         this.w.minimise(false);
-      }
-    };
-    pill.addEventListener("pointerup", up);
-    pill.addEventListener("pointercancel", up);
-  }
-
-  /** The pill sits at the panel's lower corner on the widget's side (a phone: the CSS peek bar). */
-  pinPill(pill) {
-    if (PHONE.matches) return void (pill.style.inset = "");
-    const r = this.panel.getBoundingClientRect();
-    const bottom = `${Math.round(innerHeight - r.bottom)}px`;
-    pill.style.inset = this.w.dataset.side === "left"
-      ? `auto auto ${bottom} ${Math.round(r.left)}px`
-      : `auto ${Math.round(innerWidth - r.right)}px ${bottom} auto`;
+      },
+    });
   }
 
   /** The side the widget sits on: the visitor's choice, else the site's, else the page's
    * reading side (a right-to-left page: left). */
   side(siteSide) {
-    const kept = localStorage.getItem(`${this.storeKey}:side`);
+    let kept;
+    try { kept = localStorage.getItem(`${this.storeKey}:side`); } catch { /* storage unavailable */ }
     if (kept === "left" || kept === "right") return kept;
     if (siteSide === "left" || siteSide === "right") return siteSide;
     return document.documentElement.dir === "rtl" ? "left" : "right";
   }
 
-  /** True once after a drag, so the click that ends it does not open the panel. */
-  dragged() {
-    const was = this.wasDragged;
-    this.wasDragged = false;
-    return was;
-  }
-
-  /** The launcher follows a sideways drag; let go, it settles on the nearer edge. */
-  grabLauncher(e) {
-    if (e.button !== 0) return;
-    const launcher = e.currentTarget;
-    const startX = e.clientX;
-    let moved = false;
-    launcher.setPointerCapture(e.pointerId);
+  track(e, box, { vertical = false, slide, finish } = {}) {
+    if (e.button !== 0 || !e.isPrimary || this.tracking) return;
+    const part = e.currentTarget;
+    this.suppressClick = null;
+    if (part !== this.w.ui.launcher && e.target.closest("button:not(.pill-open)")) return;
+    // A wider, edge-clamped panel must not re-anchor the launcher on the first move.
+    // The launcher itself starts at its visible center so it always follows the grab.
+    const anchor = box === this.w.ui.launcher || !this.moved ? this.center(box) : this.inViewport(this.x);
+    const start = { x: e.clientX, y: e.clientY, anchor, saved: this.x };
+    const pointer = e.pointerId;
+    let axis;
+    this.tracking = true;
+    // Keep a compact tap aimed at its open button; capture still bubbles moves to the bar.
+    const capture = e.target.closest(".pill-open") || part;
+    capture.setPointerCapture(pointer);
     const move = (m) => {
-      const dx = m.clientX - startX;
-      if (!moved && Math.abs(dx) < 8) return;
-      moved = true;
-      launcher.style.transform = `translateX(${dx}px)`;
-      launcher.style.transition = "none";
+      if (m.pointerId !== pointer) return;
+      const dx = m.clientX - start.x;
+      const dy = m.clientY - start.y;
+      if (!axis) {
+        if ((vertical ? Math.max(Math.abs(dx), Math.abs(dy)) : Math.abs(dx)) < 6) return;
+        axis = vertical && Math.abs(dy) > Math.abs(dx) ? "y" : "x";
+        this.w.dataset.dragging = "";
+      }
+      if (axis === "x") this.place(start.anchor + dx);
+      else slide?.(dy);
     };
     const up = (u) => {
-      launcher.removeEventListener("pointermove", move);
-      launcher.removeEventListener("pointerup", up);
-      launcher.removeEventListener("pointercancel", up);
-      launcher.style.transform = launcher.style.transition = "";
-      if (!moved) return;
-      this.wasDragged = true;
-      const side = u.clientX < innerWidth / 2 ? "left" : "right";
-      localStorage.setItem(`${this.storeKey}:side`, side);
-      if (side !== this.w.dataset.side) localStorage.removeItem(this.storeKey); // the old spot was on the other side
-      this.w.dataset.side = side;
-      this.apply();
+      if (u.pointerId !== pointer) return;
+      const cancelled = u.type !== "pointerup";
+      if (!cancelled) move(u);
+      part.removeEventListener("pointermove", move);
+      for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) part.removeEventListener(type, up);
+      this.tracking = false;
+      delete this.w.dataset.dragging;
+      if (axis && !cancelled) this.suppressClick = part;
+      if (axis === "x") {
+        if (cancelled) {
+          this.x = start.saved;
+          this.apply();
+        } else this.save();
+      }
+      finish?.(axis, u.clientY - start.y, cancelled, part);
     };
-    launcher.addEventListener("pointermove", move);
-    launcher.addEventListener("pointerup", up);
-    launcher.addEventListener("pointercancel", up);
+    part.addEventListener("pointermove", move);
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) part.addEventListener(type, up);
   }
 
   /** Fit the phone sheet to what the visitor actually sees (the visual viewport): the on-screen

@@ -499,9 +499,9 @@ async def test_verified_events_drive_the_page_and_are_traced() -> None:
     assert [c.type for c in result.ui] == ["show_products", "highlight_products"]
     show, highlight = result.ui
     assert show.model_dump()["product_ids"] == ["NB-SW-001", "NB-SW-002"]
-    assert highlight.model_dump() == {
-        "type": "highlight_products", "product_ids": ["NB-SW-001"], "reason": "recommended"
-    }  # fmt: skip
+    cue = highlight.model_dump()
+    assert cue["product_ids"] == ["NB-SW-001"] and cue["reason"] == "recommended"
+    assert cue["products"] == show.model_dump()["products"][:1]  # Cue facts now travel with ids.
     (record,) = records
     assert [e.kind for e in record.events] == ["products_found"]
     assert [(c.type, c.product_ids, c.source) for c in record.ui_commands] == [

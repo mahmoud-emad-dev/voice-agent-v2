@@ -12,9 +12,9 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
   visitor is on that page already;
 - a page the visitor asked for (PageRequested) is shown: product, quick view, category,
   cart, checkout or home (`navigate`);
-- after the reply (`on_reply`): the products the reply actually names, among the products
-  verified in this turn or visible on the page, are highlighted as recommended. Highlights
-  therefore follow what the agent said and never point at a product from an older page.
+- Gemini Live receives recommendation candidates with the search. Only the widget can
+  align them to playback. Text turns use reply names, else this turn's search results in
+  order (a reply that names none still shows them); never on category browse.
 
 Nothing here knows selectors, scrolling or timing; the widget owns presentation.
 """
@@ -32,6 +32,7 @@ from vagent.domain.events import (
     DomainEvent,
     PageRequested,
     PolicyViewed,
+    ProductCue,
     ProductsFound,
     ProductViewed,
     ReturnProposed,
@@ -39,6 +40,7 @@ from vagent.domain.events import (
 from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
     MAX_CARDS,
+    MAX_HIGHLIGHT,
     GoToPage,
     HighlightProducts,
     HighlightSection,
@@ -52,7 +54,6 @@ from vagent.domain.ui_commands import (
     UICommand,
 )
 
-MAX_HIGHLIGHT = 4
 _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 
@@ -62,6 +63,7 @@ class InteractionDispatcher:
     catalog: CatalogService | None  # None: a site without products (a help centre)
     currency: str
     page: PageState | None
+    live_cues: bool = False
     commands: list[UICommand] = field(default_factory=list)
     # Why each command was sent, aligned with `commands`: "event" (a verified DomainEvent)
     # or "reply_names" (the reply named verified or visible products: highlight only).
@@ -69,6 +71,9 @@ class InteractionDispatcher:
     _shown: list[str] = field(default_factory=list)  # ids on the listing after this turn
     _found: list[str] = field(default_factory=list)  # ids verified by tools in this turn
     _highlighted: list[str] = field(default_factory=list)
+    _results: list[str] = field(default_factory=list)  # this turn's last non-browse search
+    _cues: dict[str, ProductCue] = field(default_factory=dict)
+    _browse: bool = False
 
     def __post_init__(self) -> None:
         if self.page and self.page.view != "product":
@@ -83,44 +88,81 @@ class InteractionDispatcher:
         self.sources += ["event"] * len(out)
         return out
 
-    def on_reply(self, reply: str) -> list[UICommand]:
-        """Highlight the verified or visible products the reply names."""
-        if self.catalog is None:
+    def on_reply(self, reply: str, final: bool = False) -> list[UICommand]:
+        """Highlight the verified or visible products the reply names; when it names none,
+        the products this turn's search listed, in result order. Only the `final` reply
+        falls back: a streamed prefix may name them later."""
+        if self.catalog is None or self._browse or self.live_cues:
             return []
         candidates = list(dict.fromkeys([*self._found, *self._shown]))
         named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
+        if final and not named and not self._highlighted:
+            named = self._results[:MAX_HIGHLIGHT]
         if not named or named == self._highlighted:
             return []
         self._highlighted = named
-        out: list[UICommand] = [HighlightProducts(product_ids=named, reason="recommended")]
+        out: list[UICommand] = [
+            HighlightProducts(
+                product_ids=named, products=[self._cue(pid) for pid in named], reason="recommended"
+            )
+        ]
         self.commands += out
         self.sources.append("reply_names")
         return out
 
     def _for_event(self, event: DomainEvent) -> list[UICommand]:
         match event:
-            case ProductsFound(total=0):
-                return []  # an empty result leaves the page as it is
             case ProductsFound():
+                self._browse = event.browse
+                self._results = [] if event.browse else list(event.product_ids)
+                if event.total == 0:
+                    return []  # an empty result leaves the page as it is
                 self._found += event.product_ids
                 self._shown = list(event.product_ids)
-                return [
+                self._cues.update((p.product_id, p) for p in event.products)
+                products = [] if event.browse else [self._cue(pid) for pid in event.product_ids]
+                out: list[UICommand] = [
                     ShowProducts(
                         search=event.search,
                         product_ids=event.product_ids,
                         total=event.total,
                         category_name=self._category_name(event.search.category),
-                        cards=[self._card(pid) for pid in event.product_ids[:MAX_CARDS]],
+                        brand_name=self._brand_name(event.search.brand),
+                        browse=event.browse,
+                        cards=[]
+                        if event.browse
+                        else [self._card(pid) for pid in event.product_ids[:MAX_CARDS]],
+                        products=products,
                     )
                 ]
+                if self.live_cues and products:
+                    candidates = products[:MAX_HIGHLIGHT]
+                    out.append(
+                        HighlightProducts(
+                            product_ids=[p.product_id for p in candidates],
+                            products=candidates,
+                            reason="recommended",
+                        )
+                    )
+                return out
             case ProductViewed(product_id=pid):
+                if event.product:
+                    self._cues[pid] = event.product
                 self._found.append(pid)
+                if self._browse:
+                    return []
                 if self.page and self.page.product and self.page.product.id == pid:
                     return []  # the visitor is on its page already
                 if pid in self._shown:
                     referenced = list(dict.fromkeys([*self._highlighted, pid]))[-MAX_HIGHLIGHT:]
                     self._highlighted = referenced
-                    return [HighlightProducts(product_ids=referenced, reason="referenced")]
+                    return [
+                        HighlightProducts(
+                            product_ids=referenced,
+                            products=[self._cue(i) for i in referenced],
+                            reason="referenced",
+                        )
+                    ]
                 return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
                 return [OpenCart()]
@@ -133,6 +175,8 @@ class InteractionDispatcher:
                     return [HighlightSection(section=section)] if section else []
                 return [GoToPage(path=path, section=section)]
             case PageRequested():
+                if event.page == "category":
+                    self._browse = True
                 if event.page == "product" and event.product_id:
                     self._found.append(event.product_id)
                 return [
@@ -173,6 +217,16 @@ class InteractionDispatcher:
     def _category_name(self, slug: str | None) -> str | None:
         assert self.catalog is not None  # only catalog tools find products
         return self.catalog.category_name(slug) if slug else None
+
+    def _brand_name(self, slug: str | None) -> str | None:
+        assert self.catalog is not None  # only catalog tools find products
+        return self.catalog.brand_name(slug) if slug else None
+
+    def _cue(self, product_id: str) -> ProductCue:
+        if product_id in self._cues:
+            return self._cues[product_id]
+        assert self.catalog is not None
+        return self.catalog.product_cue(self.catalog.get(product_id))
 
     def _card(self, product_id: str) -> ProductCard:
         """A product's card facts, named in the language the visitor chose on the page."""

@@ -26,14 +26,8 @@
 // far, each replacing the last); from the first one the browser's recognizer is stopped for
 // the session: one source of live words, and the same on every phone.
 //
-// What the visitor hears, per turn (`whenHeard`). The server sends a reply's audio faster than
-// it plays, and its words and page commands as they are made, so arrival is not hearing.
-// A turn counts as heard when the player starts playing its audio ("started" after the
-// server's "speaking" for that turn), or when its audio arrives while the player is still
-// playing the reply before (it plays right behind it). The page waits for that before it
-// shows the reply's words or highlights the products it names. A turn with no audio counts at
-// its "turn_done"; an interrupted one is "cut". This is the reply's start, not word timing:
-// nothing finer is measured, and nothing waits longer than HEARD_WAIT_MS.
+// On native Live over the socket, PCM, transcript anchors and worklet positions share
+// a turn-scoped source-sample clock. Other transports retain the start-only gate.
 
 const HEARD_WAIT_MS = 4000; // the most anything waits for a turn to be heard (a stalled player)
 const TURNS_KEPT = 24; // how many turns' "heard" state is remembered (late ui messages)
@@ -63,6 +57,9 @@ export class VoiceLink {
     this.audioTurn = null; // the turn whose audio arrived last
     this.turnSound = new Map(); // turn id -> "heard" | "ended" | "cut"
     this.heardWaits = []; // {turn, resolve}
+    this.replies = new Map();
+    this.clockEvents = [];
+    this.timedReplies = false;
   }
 
   /** Resolves when the visitor starts hearing this turn: "heard", "ended" (it had no audio) or
@@ -74,7 +71,12 @@ export class VoiceLink {
     return new Promise((resolve) => {
       const wait = { turn, resolve };
       this.heardWaits.push(wait);
-      setTimeout(() => this.markTurn(turn, "ended"), HEARD_WAIT_MS);
+      setTimeout(() => {
+        if (!this.heardWaits.includes(wait)) return;
+        this.heardWaits = this.heardWaits.filter((w) => w !== wait);
+        resolve(this.timedReplies ? "timeout" : "ended");
+        if (!this.timedReplies) this.markTurn(turn, "ended");
+      }, HEARD_WAIT_MS);
     });
   }
 
@@ -162,6 +164,10 @@ export class VoiceLink {
       if (socket !== this.socket || !this.active) return;
       // The socket dropped without "closed": open a new one on the same conversation.
       if (!this.closedReason && this.sessionId && this.reconnects < 2) {
+        if (this.timedReplies) {
+          this.cutPlayback();
+          this.interrupted();
+        }
         this.reconnects += 1;
         this.setState("reconnecting");
         setTimeout(() => this.connect(this.sessionId), 400 * this.reconnects);
@@ -179,6 +185,8 @@ export class VoiceLink {
         this.inputRate = msg.input_rate;
         this.outputRate = msg.output_rate;
         this.waitCueMs = msg.wait_cue_ms ?? 900;
+        // The native session advertises the tool-wait cue; cascade does not.
+        this.timedReplies = !!this.socket && msg.wait_cue_ms != null;
         this.reconnects = 0;
         this.on.ready?.(msg);
         this.setState("listening");
@@ -187,7 +195,8 @@ export class VoiceLink {
       case "state":
         if (msg.state === "speaking") {
           this.audioTurn = msg.turn_id || null;
-          if (this.playing) this.markTurn(this.audioTurn, "heard"); // right behind the last reply
+          if (this.timedReplies) this.reply(this.audioTurn);
+          else if (this.playing) this.markTurn(this.audioTurn, "heard"); // right behind the last reply
           this.setState("speaking");
         }
         else if (msg.state === "reconnecting") this.setState("reconnecting");
@@ -210,13 +219,19 @@ export class VoiceLink {
         this.on.greeting?.();
         break;
       case "said":
-        this.on.said?.(msg.text, msg.turn_id);
+        if (this.timedReplies) {
+          const r = this.reply(msg.turn_id);
+          r.words.push({ text: msg.text, anchor: r.received });
+          this.on.anchored?.(msg.turn_id, msg.text, r.received);
+          this.reveal(r);
+        } else this.on.said?.(msg.text, msg.turn_id);
         break;
       case "tool":
         this.toolProgress(msg);
         this.on.tool?.(msg);
         break;
       case "ui":
+        if (this.timedReplies) this.reply(msg.turn_id);
         this.on.ui?.(msg);
         break;
       case "execution": // demonstration deployments only
@@ -224,6 +239,7 @@ export class VoiceLink {
         break;
       case "interrupted":
         this.markTurn(msg.turn_id, "cut");
+        if (this.timedReplies) this.cutPlayback(msg.turn_id);
         this.interrupted();
         this.on.interrupted?.(msg);
         break;
@@ -236,6 +252,23 @@ export class VoiceLink {
         this.player?.port.postMessage({ type: "release" });
         break;
       case "turn_done":
+        if (this.timedReplies) {
+          const r = this.reply(msg.turn_id);
+          r.done = true;
+          if (msg.interrupted && !r.cut) {
+            this.cutPlayback(msg.turn_id);
+            this.interrupted();
+          }
+          if (r.received && !r.cut) this.player?.port.postMessage({ type: "end", turn: r.turn, timed: true });
+          else this.markTurn(r.turn, r.cut ? "cut" : "ended");
+          if (!r.cut) this.on.anchoredEnd?.(r.turn, r.received);
+          this.endCue();
+          this.report(r.turn);
+          this.on.turn_done?.(msg);
+          this.reveal(r);
+          this.finishReply(r);
+          break;
+        }
         this.player?.port.postMessage({ type: "end" }); // play the reply's tail without waiting
         this.endCue();
         this.report(msg.turn_id);
@@ -277,6 +310,7 @@ export class VoiceLink {
   shutdown(reason) {
     if (!this.active) return;
     this.endCue();
+    if (this.timedReplies) this.cutPlayback();
     this.stopCaptions();
     const socket = this.socket;
     this.socket = null;
@@ -292,6 +326,8 @@ export class VoiceLink {
     waits.forEach((w) => w.resolve("cut"));
     this.turnSound.clear();
     this.audioTurn = null;
+    this.latestReply = null;
+    this.replies.clear();
     this.on.closed?.(reason);
   }
 
@@ -407,7 +443,80 @@ export class VoiceLink {
 
   play(buffer) {
     this.endCue();
-    this.player?.port.postMessage({ type: "pcm", pcm: buffer, rate: this.outputRate || 24000 }, [buffer]);
+    const data = { type: "pcm", pcm: buffer, rate: this.outputRate || 24000 };
+    if (this.timedReplies) {
+      const r = this.reply(this.audioTurn);
+      if (r.cut || r.drained) return;
+      Object.assign(data, { turn: r.turn, start: r.received, timed: true });
+      r.received += Math.floor(buffer.byteLength / 2);
+    }
+    this.player?.port.postMessage(data, [buffer]);
+  }
+
+  reply(turn) {
+    if (!this.replies.has(turn)) {
+      this.replies.set(turn, { turn, received: 0, played: -1, words: [] });
+      this.latestReply = turn;
+      this.on.replyStart?.(turn);
+      for (const [id, r] of this.replies) {
+        if (this.replies.size <= TURNS_KEPT) break;
+        if (id !== turn && r.finished) this.replies.delete(id);
+      }
+    }
+    return this.replies.get(turn);
+  }
+
+  reveal(r) {
+    if (r.cut) return;
+    const position = r.done && (!r.received || r.drained) ? Infinity : r.played;
+    while (r.words.length && r.words[0].anchor <= position) {
+      this.on.said?.(r.words.shift().text, r.turn, true);
+    }
+  }
+
+  finishReply(r) {
+    if (r.finished || !r.done || !(r.drained || r.cut || !r.received)) return;
+    r.finished = true;
+    this.on.replyFinished?.(r.turn);
+  }
+
+  cutPlayback(turn) {
+    clearTimeout(this.clockTimer);
+    this.clockEvents.length = 0;
+    for (const r of this.replies.values()) {
+      if (r.finished) continue;
+      // Keep the interrupted reply in chat, but never send unreached deltas to live captions.
+      if (r.turn === turn) {
+        for (const { text } of r.words) this.on.said?.(text, r.turn, true, false);
+      }
+      r.cut = true;
+      r.words.length = 0;
+      this.markTurn(r.turn, "cut");
+    }
+    this.markTurn(turn, "cut");
+  }
+
+  schedulePosition(data, at) {
+    const last = this.clockEvents.at(-1)?.at ?? at;
+    this.clockEvents.push({ data, at: Math.max(at, last) });
+    if (this.clockEvents.length === 1) this.advanceClock();
+  }
+
+  advanceClock() {
+    while (this.clockEvents[0]?.at <= performance.now()) {
+      const { data } = this.clockEvents.shift();
+      const r = this.replies.get(data.turn);
+      if (!r || r.cut || r.drained) continue;
+      r.played = data.played;
+      if (data.type === "started") this.markTurn(r.turn, "heard");
+      if (data.type === "drained") r.drained = true;
+      this.reveal(r);
+      this.on.playback?.(r.turn, r.played, data.type === "drained", !!data.final);
+      this.finishReply(r);
+    }
+    if (this.clockEvents.length) {
+      this.clockTimer = setTimeout(() => this.advanceClock(), this.clockEvents[0].at - performance.now());
+    }
   }
 
   interrupted() {
@@ -425,9 +534,11 @@ export class VoiceLink {
 
   playerEvent(data) {
     if (!this.ctx) return;
-    if (data.type === "started") {
+    const timed = this.timedReplies && ["started", "position", "drained"].includes(data.type);
+    if (timed) this.schedulePosition(data, this.heardAt(data.at));
+    if (data.type === "started" || data.type === "resumed") {
       this.playing = true;
-      this.markTurn(this.audioTurn, "heard");
+      if (!timed && data.type === "started") this.markTurn(this.audioTurn, "heard");
       const heard = this.heardAt(data.at);
       if (this.timing.speechEnd && this.timing.firstSound === undefined) {
         this.timing.firstSound = heard;
@@ -447,7 +558,8 @@ export class VoiceLink {
       // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.
       if (this.timing.silentAt === undefined) this.timing.silentAt = this.heardAt(data.at);
       this.playing = false;
-      this.setState("listening");
+      // A reconnect also flushes the old audio; its confirmation must not stop ticket retries.
+      if (this.state !== "reconnecting") this.setState("listening");
       if (this.pendingReport) this.flushReport();
     }
   }

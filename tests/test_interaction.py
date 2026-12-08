@@ -1,7 +1,17 @@
 """InteractionDispatcher: the same verified events give the same page commands."""
 
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+import pytest
+
 from vagent.application.interaction import InteractionDispatcher, mentioned
+from vagent.application.services.catalog import CatalogService
+from vagent.application.tools.shop import SearchProductsArgs, SearchProductsResult, search_products
+from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import load_catalogs, load_sites
+from vagent.domain.catalog import Catalog
 from vagent.domain.events import (
     CartViewed,
     PageRequested,
@@ -11,7 +21,9 @@ from vagent.domain.events import (
     SearchFilters,
 )
 from vagent.domain.page import OpenProduct, PageState, VisibleItem
+from vagent.domain.sessions import Session
 from vagent.domain.ui_commands import (
+    MAX_HIGHLIGHT,
     HighlightProducts,
     Navigate,
     OpenCart,
@@ -33,6 +45,14 @@ SEARCH = SearchFilters(category="smartphones", brand="samsung", sort="price_asc"
 
 def dispatcher(page: PageState | None = PHONES) -> InteractionDispatcher:
     return InteractionDispatcher(catalog=CATALOG, currency="SAR", page=page)
+
+
+def highlight(*ids: str, reason: Literal["recommended", "referenced"]) -> HighlightProducts:
+    return HighlightProducts(
+        product_ids=list(ids),
+        products=[CATALOG.product_cue(CATALOG.get(i)) for i in ids],
+        reason=reason,
+    )
 
 
 def test_a_search_is_shown_with_its_filters_and_order() -> None:
@@ -93,10 +113,8 @@ def test_a_product_lookup_highlights_it_if_visible_else_previews_it() -> None:
     second = d.on_events([ProductViewed(product_id="NB-PH-009")])
     hidden = d.on_events([ProductViewed(product_id="NB-LP-002")])
 
-    assert visible == [HighlightProducts(product_ids=["NB-PH-001"], reason="referenced")]
-    assert second == [
-        HighlightProducts(product_ids=["NB-PH-001", "NB-PH-009"], reason="referenced")
-    ]
+    assert visible == [highlight("NB-PH-001", reason="referenced")]
+    assert second == [highlight("NB-PH-001", "NB-PH-009", reason="referenced")]
     (preview,) = hidden
     assert isinstance(preview, ShowProductPreview) and preview.product_id == "NB-LP-002"
     assert (preview.price, preview.currency, preview.in_stock) == (4999, "SAR", True)
@@ -126,12 +144,34 @@ def test_the_reply_highlights_the_products_it_names_in_order() -> None:
         "أنصحك بـ Galaxy S22 Ultra بسعر 2902، أو Samsung Galaxy Z Flip3 5G الأرخص."
     )
 
-    assert commands == [
-        HighlightProducts(product_ids=["NB-PH-002", "NB-PH-003"], reason="recommended")
-    ]
-    assert d.on_reply("Galaxy S22 Ultra again") == [
-        HighlightProducts(product_ids=["NB-PH-002"], reason="recommended")
-    ]
+    assert commands == [highlight("NB-PH-002", "NB-PH-003", reason="recommended")]
+    assert d.on_reply("Galaxy S22 Ultra again") == [highlight("NB-PH-002", reason="recommended")]
+
+
+def test_a_reply_naming_no_product_lights_the_search_results_in_order() -> None:
+    ids = [p.id for p in CATALOG.catalog.products][:MAX_HIGHLIGHT]
+    d = dispatcher()
+    d.on_events([ProductsFound(search=SEARCH, product_ids=ids, total=40)])
+
+    assert d.on_reply("Here are a few") == []  # a streamed prefix does not fall back
+    (command,) = d.on_reply("Here are a few good options.", final=True)
+
+    # The whole listing (search limit = MAX_HIGHLIGHT = 10), in the search's own order.
+    assert command == highlight(*ids, reason="recommended")
+    assert MAX_HIGHLIGHT == 10
+
+
+def test_no_result_order_fallback_without_a_search_or_after_a_referenced_highlight() -> None:
+    assert dispatcher().on_reply("Our return window is 14 days.", final=True) == []
+    d = dispatcher()
+    d.on_events([ProductsFound(search=SEARCH, product_ids=["NB-PH-003", "NB-PH-002"], total=2)])
+    d.on_events([ProductViewed(product_id="NB-PH-002")])
+    assert d.on_reply("That one is in stock.", final=True) == []
+    browse = dispatcher()
+    browse.on_events(
+        [ProductsFound(search=SEARCH, product_ids=["NB-PH-003"], total=1, browse=True)]
+    )
+    assert browse.on_reply("Here is the category.", final=True) == []
 
 
 def test_names_inside_longer_names_and_products_not_on_screen_are_not_highlighted() -> None:
@@ -139,7 +179,7 @@ def test_names_inside_longer_names_and_products_not_on_screen_are_not_highlighte
 
     # Pixel 8 Pro contains "Pixel 8"; the iPhone 15 (NB-PH-008) is not visible or found.
     assert d.on_reply("The Google Pixel 8 Pro is 3999 SAR; the iPhone 15 is not here.") == [
-        HighlightProducts(product_ids=["NB-PH-005"], reason="recommended")
+        highlight("NB-PH-005", reason="recommended")
     ]
     assert d.on_reply("Nothing to show.") == []
 
@@ -169,7 +209,7 @@ def test_an_arabic_name_counts_and_sources_are_kept() -> None:
 
     d.on_reply("أنصحك بـ جوال Google Pixel 8 Pro")
 
-    assert d.commands[-1] == HighlightProducts(product_ids=["NB-PH-005"], reason="recommended")
+    assert d.commands[-1] == highlight("NB-PH-005", reason="recommended")
     assert d.sources == ["event", "reply_names"]
 
 
@@ -187,7 +227,115 @@ def test_a_page_the_visitor_asked_for_is_shown() -> None:
         Navigate(page="product", product_id="NB-PH-001", options={"storage": "512"}),
         Navigate(page="category", category="laptops"),
     ]
-    # The product opened counts as verified: the reply naming it may highlight it later.
-    assert d.on_reply("Here is the Samsung Galaxy S23 Ultra.") == [
-        HighlightProducts(product_ids=["NB-PH-001"], reason="recommended")
-    ]
+    # Category navigation is browse-only even if the answer mentions a verified product.
+    assert d.on_reply("Here is the Samsung Galaxy S23 Ultra.") == []
+    assert d.on_events([ProductViewed(product_id="NB-PH-001")]) == []
+
+
+@pytest.fixture(scope="module")
+def kitra() -> CatalogService:
+    fixture = Path(__file__).resolve().parents[2] / "catalog-snapshot/catalog.json"
+    if not fixture.is_file():
+        pytest.skip("no catalog snapshot")
+    return CatalogService(Catalog.model_validate_json(fixture.read_text()))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "query", [None, "smart-phones", "smartphones", "smartphnoes", "جوالات", "الجوالات"]
+)
+async def test_category_only_search_filters_without_cues(
+    kitra: CatalogService, query: str | None
+) -> None:
+    ctx = ToolContext(
+        "kitra",
+        Session(
+            session_id="s" * 16, tenant_id="test", site_id="kitra", created_at=datetime.now(UTC)
+        ),
+        "en",
+        catalog=kitra,
+    )
+    output = await search_products(
+        SearchProductsArgs(query=query, category=None if query else "phones-smartphone"), ctx
+    )
+    assert isinstance(output.result, SearchProductsResult)
+    assert output.result.applied["category"] == "phones-smartphone"
+    assert "query" not in output.result.applied and output.result.products
+    d = InteractionDispatcher(kitra, "SAR", None, live_cues=True)
+    (show,) = d.on_events(output.events)
+    assert isinstance(show, ShowProducts) and show.search.query is None
+    assert show.browse and not show.products and not show.cards
+    assert d.on_reply(output.result.products[0].name) == []
+
+
+@pytest.mark.anyio
+async def test_live_search_sends_verified_cues_at_tool_finish(kitra: CatalogService) -> None:
+    ctx = ToolContext(
+        "kitra",
+        Session(
+            session_id="s" * 16, tenant_id="test", site_id="kitra", created_at=datetime.now(UTC)
+        ),
+        "en",
+        catalog=kitra,
+    )
+    output = await search_products(SearchProductsArgs(query="iPhone 17e"), ctx)
+    d = InteractionDispatcher(kitra, "SAR", None, live_cues=True)
+    show, cues = d.on_events(output.events)
+    assert isinstance(show, ShowProducts) and isinstance(cues, HighlightProducts)
+    assert show.search.query == "iPhone 17e" and not show.browse
+    assert [p.product_id for p in show.products] == show.product_ids
+    assert cues.products == show.products[:MAX_HIGHLIGHT]
+    assert cues.product_ids == show.product_ids[:MAX_HIGHLIGHT]
+    apple = cues.products[0]
+    assert apple.brand == "Apple" and "iPhone 17e" in apple.model
+    assert apple.name == kitra.get(apple.product_id).name.en
+    assert apple.name_ar == (kitra.get(apple.product_id).name.ar or None)
+    assert d.on_reply(apple.name) == []
+
+    ungrounded = await search_products(SearchProductsArgs(query="iPhone 17e fictitious"), ctx)
+    (event,) = ungrounded.events
+    assert isinstance(event, ProductsFound) and event.product_ids
+    assert event.search.query is None and not event.browse
+
+
+def _kitra_ctx(kitra: CatalogService) -> ToolContext:
+    session = Session(
+        session_id="s" * 16, tenant_id="test", site_id="kitra", created_at=datetime.now(UTC)
+    )
+    return ToolContext("kitra", session, "en", catalog=kitra)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("brand", ["sony", "SONY", " Sony ", "سوني"])
+async def test_a_brand_reaches_the_page_as_the_shops_slug_and_name(
+    kitra: CatalogService, brand: str
+) -> None:
+    # Brand=sony and type Camera listed 0 on KITRA, whose filter wants "Sony"
+    # (5 cameras). However the brand was said, the page gets the slug and the shop's name.
+    args = SearchProductsArgs(category="creator-camera", brand=brand)
+    output = await search_products(args, _kitra_ctx(kitra))
+    assert isinstance(output.result, SearchProductsResult) and output.result.total == 5
+    (show, *_) = InteractionDispatcher(kitra, "SAR", None).on_events(output.events)
+    assert isinstance(show, ShowProducts) and len(show.product_ids) == 5
+    assert (show.search.brand, show.brand_name) == ("sony", "Sony")
+    assert (show.search.category, show.category_name) == ("creator-camera", "Camera")
+
+
+@pytest.mark.anyio
+async def test_an_unknown_brand_is_reported_and_never_filters_the_page(
+    kitra: CatalogService,
+) -> None:
+    output = await search_products(SearchProductsArgs(brand="Sonny Corp"), _kitra_ctx(kitra))
+    assert isinstance(output.result, SearchProductsResult)
+    assert output.result.not_found == ["Sonny Corp"] and not output.events
+
+
+def test_cue_facts_carry_the_vocabularys_spellings(kitra: CatalogService) -> None:
+    # A voice says "آيفون 18 برو" or "الجالكسي S26 الترا", not the shop's English title.
+    iphone = kitra.product_cue(kitra.get("KT-001"))
+    assert iphone.aliases == ("ايفون 18 Pro", "ايفون")  # "آيفون" is the same word to the matcher
+    assert iphone.brand_aliases == ("ابل", "آبل")
+    galaxy = kitra.product_cue(kitra.get("KT-008"))
+    assert "جالكسي S26 Ultra" in galaxy.aliases and "سامسونج" in galaxy.brand_aliases
+    fuji = kitra.product_cue(kitra.get("KT-158"))
+    assert fuji.aliases == () and fuji.brand_aliases == ("فوجي فيلم", "فوجي")

@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from vagent.domain.catalog import Catalog, Product, Variant
+from vagent.domain.events import MAX_CUE_ALIASES, ProductCue
 
 Sort = Literal["featured", "relevance", "price_asc", "price_desc", "rating", "newest"]
 CatalogErrorCode = Literal[
@@ -92,6 +93,11 @@ def _strip_al(word: str) -> str:
     return word[2:] if len(word) > 4 and word.startswith("ال") else word
 
 
+def _category_key(name: str) -> str:
+    # Treat differences in articles and word boundaries as spelling, not product terms.
+    return "".join(_strip_al(w) for w in re.findall(r"[^\W_]+", normalize(name)))
+
+
 _SORTS: dict[str, Callable[[Product], tuple[float, ...]]] = {
     "featured": lambda p: (-p.rank, -p.featured, -p.rating_count),
     "price_asc": lambda p: (p.price,),
@@ -116,6 +122,10 @@ class CatalogService:
             for c in catalog.categories
             for word in (c.slug, c.slug.replace("-", " "), c.name.en, c.name.ar, *c.aliases)
         }
+        self._category_spellings: dict[str, set[str]] = {}
+        for word, slug in self._category_words.items():
+            if key := _category_key(word):
+                self._category_spellings.setdefault(key, set()).add(slug)
         self._brands = {
             normalize(name): b.slug for b in catalog.brands for name in (b.slug, b.name, *b.aliases)
         }
@@ -165,6 +175,69 @@ class CatalogService:
                 category = self._categories.get(slug)
                 slug = category.parent if category else None
         return [slug for slug in self._categories if slug in held]
+
+    def category_query(self, query: str, category: str | None = None) -> str | None:
+        """Resolve only a whole category alias, never a category word inside a model search."""
+        words = normalize(query)
+        bare = " ".join(_strip_al(word) for word in words.split())
+        # Prefer the same alias with or without the Arabic article. A department's
+        # display name can otherwise shadow a more specific alias ("الجوالات").
+        if exact := self.category_slug(bare) or self.category_slug(words):
+            return exact
+        key = _category_key(query)
+        if not key:
+            return None
+        matches = self._category_spellings.get(key) or self._category_spellings.get(key + "s")
+        if (
+            not matches
+            and len(key) >= 5
+            and not any(c.isdigit() for c in key)
+            # A real model word such as "iPhone" is not a typo for "phone".
+            and not any(key in name.split() for name, _ in self._text.values())
+        ):
+            matches = {
+                slug
+                for alias, slugs in self._category_spellings.items()
+                if _one_edit(key, alias)
+                for slug in slugs
+            }
+        if matches and category in matches:
+            return category
+        return next(iter(matches)) if matches and len(matches) == 1 else None
+
+    def category_context(self) -> str:
+        """Bilingual labels and aliases, once per site prompt (the tool enums keep the slugs)."""
+        rows = []
+        for slug in self.category_slugs():
+            category = self._categories[slug]
+            labels = dict.fromkeys((category.name.en, category.name.ar, *category.aliases))
+            names = ",".join(label for label in labels if label and label != slug)
+            rows.append(f"{slug}={names}")
+        return "\nShop categories (slug=names/aliases):\n" + "\n".join(rows) if rows else ""
+
+    def product_cue(self, product: Product) -> ProductCue:
+        brand = self.brand_name(product.brand).strip() or product.brand
+        name = product.name.en.strip()
+        # Some catalogs have no separate model field: use the verified title minus its brand.
+        model = next(
+            (v.strip() for k, v in product.specs.items() if k.lower() == "model" and v.strip()), ""
+        )
+        if not model:
+            model = (
+                name[len(brand) :].strip() if name.lower().startswith(brand.lower() + " ") else name
+            )
+        info = next((b for b in self._catalog.brands if b.slug == product.brand), None)
+        return ProductCue(
+            product_id=product.id,
+            name=name[:200],
+            brand=brand[:200],
+            model=model[:200],
+            name_ar=product.name.ar.strip()[:200] or None,
+            aliases=_line_aliases(info.lines if info else [], name, model)[:MAX_CUE_ALIASES],
+            brand_aliases=tuple(
+                dict.fromkeys(a.strip()[:200] for a in (info.aliases if info else []) if a.strip())
+            )[:MAX_CUE_ALIASES],
+        )
 
     def category_name(self, slug: str) -> str | None:
         """The shop's own (English) name for a category slug, or None for an unknown slug."""
@@ -344,3 +417,47 @@ def size_gb(value: str) -> int | None:
     if not match:
         return None
     return int(match[1]) * (1024 if match[2] == "tb" else 1)
+
+
+def _line_aliases(lines: list[str], name: str, model: str) -> tuple[str, ...]:
+    """Other spellings of the product line its name contains, alone and inside the model.
+
+    A brand's `lines` list each line's Latin name followed by its other spellings
+    ("iphone", "ايفون", "آيفون", "ipad", ...).
+    """
+    groups: list[list[str]] = []
+    for line in (w.strip() for w in lines):
+        if re.search("[a-z]", line.lower()):
+            groups.append([line])
+        elif line and groups:
+            groups[-1].append(line)
+    aliases: list[str] = []
+    for head, *spellings in groups:
+        if f" {normalize(head)} " not in f" {normalize(name)} ":
+            continue
+        pattern = re.compile(rf"\b{re.escape(head)}\b", re.IGNORECASE)
+        for spelling in spellings:
+            aliases += [pattern.sub(spelling, model, count=1), spelling]
+    # One per spelling as matched ("ايفون" and "آيفون" are the same word to the matcher).
+    unique: dict[str, str] = {}
+    for alias in aliases:
+        if key := normalize(alias):
+            unique.setdefault(key, alias.strip()[:200])
+    return tuple(unique.values())
+
+
+def _one_edit(a: str, b: str) -> bool:
+    if len(a) == len(b):
+        mismatches = [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
+        return len(mismatches) == 1 or (
+            len(mismatches) == 2
+            and mismatches[1] == mismatches[0] + 1
+            and a[mismatches[0]] == b[mismatches[1]]
+            and a[mismatches[1]] == b[mismatches[0]]
+        )
+    if len(b) < len(a):
+        a, b = b, a
+    if len(b) != len(a) + 1:
+        return False
+    at = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), len(a))
+    return a[at:] == b[at + 1 :]

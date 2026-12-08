@@ -118,3 +118,56 @@ async def test_the_page_is_sent_once_and_reused_from_the_session() -> None:
     assert records[0].page_ids == ["NB-PH-002", "NB-PH-004", "NB-ZZ-999"]
     assert records[0].page_tokens == records[1].page_tokens
     assert records[0].page_format == "lines_v1"
+
+
+@pytest.mark.parametrize(
+    ("mode", "shows"),
+    [
+        ("closed", "shows no products"),
+        ("ambient", "shows no products"),
+        ("compact", "shows no products"),
+        ("standard", "2-3 small product cards"),
+        ("expanded", "inside the chat"),
+    ],
+)
+def test_the_widget_mode_is_one_short_line_of_the_page_context(mode: str, shows: str) -> None:
+    from vagent.application.context import estimate_tokens
+
+    page = render_page(
+        LISTING.model_copy(update={"widget": mode}), service(), "lines_v1", max_items=8
+    )
+
+    line = page.text.splitlines()[-1]
+    assert line.startswith(f"Widget mode: {mode} — ") and shows in line
+    assert estimate_tokens(line) <= 40
+    # Without a mode (an older widget), no line: nothing is assumed about what it shows.
+    assert "Widget mode" not in render_page(LISTING, service(), "lines_v1", 8).text
+
+
+def test_an_unknown_widget_mode_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        PageState.model_validate({"view": "home", "route": "/", "widget": "fullscreen"})
+
+
+@pytest.mark.anyio
+async def test_the_widgets_language_decides_every_replys_language() -> None:
+    model, records = FakeTextModel(), list[TurnRecord]()
+    turns = make_service(model, records)
+    english = LISTING.model_copy(update={"lang": "en", "rev": 1})
+
+    # EN pressed, Arabic written: the reply is still in English, with the way to switch.
+    first = await turns.handle(
+        TurnRequest(site_id="demo-electronics", message="عندكم سماعات؟", page=english)
+    )
+    # ع pressed afterwards: the next turn's page carries the new choice.
+    arabic = LISTING.model_copy(update={"lang": "ar", "rev": 2})
+    await turns.handle(
+        TurnRequest(
+            site_id="demo-electronics", session_id=first.session_id, message="hi", page=arabic
+        )
+    )
+
+    systems = [call[0] for call in model.calls]
+    assert "chose English" in systems[0] and "If they write or speak Arabic" in systems[0]
+    assert "ع / EN" in systems[0]
+    assert "chose Arabic" in systems[1] and "If they write or speak English" in systems[1]

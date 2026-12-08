@@ -5,6 +5,7 @@
 // textContent; nothing from the server or the page is ever parsed as HTML.
 
 import { Effects, PACED } from "./effects.js";
+import { HighlightCues } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
 import { Placement } from "./placement.js";
@@ -24,6 +25,10 @@ let LOOK; // the host's choice of look (data-look on the loader), if any
 let AVATAR; // the host's face for the assistant (data-avatar on the loader), if any
 const MAX_LOG = 40;
 const INTERRUPT_BEAT_MS = 700;
+// A cart offer outside the panel (the chip by the launcher or the compact bar): unanswered
+// for this long it goes, as a "Not now"; its answer stays readable for a moment.
+const CHIP_MS = 20000;
+const CHIP_ANSWER_MS = 3500;
 // Static icons (inline SVG, currentColor): no emoji font differences between phones.
 const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
   stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>`;
@@ -49,7 +54,7 @@ const TEXT = {
   en: {
     title: "Shopping assistant", switchLang: "العربية", open: "Chat with the assistant", close: "Close", send: "Send",
     placeholder: "Ask about a product…", thinking: "Thinking…", ready: "Ask me anything about the shop",
-    greeting: "How can I help you today?",
+    greeting: "How can I help you today?", eyebrow: "SHOP BY VOICE",
     retry: "Try again", failed: "Something went wrong.",
     conn: { connecting: "Connecting…", reconnecting: "Reconnecting…", offline: "You're offline. We'll reconnect when you're back.",
             unavailable: "The assistant isn't reachable right now.", retry: "Try again", notSent: "Not sent",
@@ -93,7 +98,6 @@ const TEXT = {
     voice: { beta: "Beta", talk: "Talk to me", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
              speaking: "Speaking…", checking: "Checking…", reconnecting: "Reconnecting…", interrupted: "Go ahead…",
              unavailable: "Voice unavailable — type instead", retry: "Try voice again",
-             langLocked: "Stop voice to switch language",
              typing: "Voice is on: stop it to type",
              ended: { session_cap: "Voice ended after its time limit: press the microphone to go on, or type.",
                       provider_error: "Voice is not available right now: you can type instead.",
@@ -109,7 +113,7 @@ const TEXT = {
   ar: {
     title: "مساعد التسوق", switchLang: "English", open: "تحدث مع المساعد", close: "إغلاق", send: "إرسال",
     placeholder: "اسأل عن أي منتج…", thinking: "أفكر…", ready: "اسألني عن أي شيء في المتجر",
-    greeting: "كيف أقدر أساعدك اليوم؟",
+    greeting: "كيف أقدر أساعدك اليوم؟", eyebrow: "تسوّق بصوتك",
     retry: "حاول مرة أخرى", failed: "حدث خطأ.",
     conn: { connecting: "جارٍ الاتصال…", reconnecting: "جارٍ إعادة الاتصال…", offline: "أنت غير متصل. سنعيد الاتصال عند عودة الشبكة.",
             unavailable: "المساعد غير متاح الآن.", retry: "حاول مرة أخرى", notSent: "لم تُرسل",
@@ -153,7 +157,6 @@ const TEXT = {
     voice: { beta: "تجريبي", talk: "كلّمني بصوتك", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
              speaking: "أتحدث…", checking: "أراجع…", reconnecting: "أعيد الاتصال…", interrupted: "تفضل…",
              unavailable: "الصوت غير متاح — اكتب بدلًا منه", retry: "جرّب الصوت مرة أخرى",
-             langLocked: "أوقف الصوت لتغيير اللغة",
              typing: "الصوت يعمل: أوقفه لتكتب",
              ended: { session_cap: "انتهت مدة المحادثة الصوتية: اضغط الميكروفون للمتابعة، أو اكتب.",
                       provider_error: "الصوت غير متاح الآن: يمكنك الكتابة.",
@@ -176,11 +179,12 @@ class AgentWidget extends HTMLElement {
     this.sessionKey = `vagent:${SITE}:session`;
     this.logKey = `vagent:${SITE}:log`;
     this.langKey = `vagent:${SITE}:lang`;
-    // The visitor's own choice (the AR/EN switch), else the page's language. Compare the
-    // prefix only: WordPress and most CMSs send a region ("en-US", "en-GB").
+    // The visitor's own choice (the ع / EN switch), else the site's language (bootstrap
+    // `language`, kept from the last visit), else Arabic. The page's <html lang> does not
+    // decide: a shop's theme may say "en" on an Arabic shop.
     const saved = localStorage.getItem(this.langKey);
-    this.lang = saved === "en" || saved === "ar" ? saved
-      : document.documentElement.lang.toLowerCase().split("-")[0] === "en" ? "en" : "ar";
+    this.lang = ["ar", "en"].includes(saved) ? saved
+      : localStorage.getItem(`vagent:${SITE}:site-lang`) === "en" ? "en" : "ar";
     this.lastPage = null; // JSON of the page state last sent: send it again only when it changed
     this.recent = [];
     this.turnId = null;
@@ -281,7 +285,6 @@ class AgentWidget extends HTMLElement {
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
     this.ui.launcher.addEventListener("click", () => {
-      if (this.placement.dragged()) return;
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
     });
@@ -340,7 +343,8 @@ class AgentWidget extends HTMLElement {
     });
     this.applyLanguage();
     for (const item of this.savedLog()) {
-      if (item.role === "welcome") this.welcomeCard(false, item.text, false);
+      // The welcome is drawn in the current language, never as it was saved.
+      if (item.role === "welcome") this.welcomeCard(false, this.greetingText(), false);
       else this.addBubble(item.role, item.text, false);
     }
     // Sent but never answered before a refresh: shown again, ready to send.
@@ -399,13 +403,21 @@ class AgentWidget extends HTMLElement {
     this.ui.alertRetry.textContent = this.t.voice.retry;
     this.ui.send.setAttribute("aria-label", this.t.send);
     this.ui.mic.setAttribute("aria-label", this.voice?.active ? this.t.voice.stop : this.t.voice.start);
-    this.ui.input.placeholder = this.t.placeholder;
+    this.ui.input.placeholder = this.voice?.active ? this.t.voice.typing : this.t.placeholder;
     this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
     this.shadowRoot.querySelector(".greeting-close").setAttribute("aria-label", this.t.close);
     this.ui.panel.setAttribute("aria-label", this.t.title);
     this.ui.notice.hidden = this.noticeDays === null;
     this.ui.notice.textContent = this.noticeDays === null ? "" : this.t.notice(this.noticeDays);
-    if (!this.busy) this.setStatus(this.t.ready);
+    const voiceState = this.voice?.active && this.t.voice[this.dataset.voice];
+    if (voiceState) this.setStatus(voiceState, this.dataset.voice === "listening" ? "idle" : "busy");
+    else if (!this.busy) this.setStatus(this.t.ready);
+    if (this.offerChip) {
+      this.offerChip.chip.setAttribute("aria-label", this.t.add);
+      this.offerChip.yes.textContent = this.t.add;
+      this.offerChip.no.textContent = this.t.notNow;
+    }
+    this.relanguageWelcome();
     this.refresh();
   }
 
@@ -425,14 +437,10 @@ class AgentWidget extends HTMLElement {
     this.ui.forget.classList.toggle("armed", armed);
   }
 
-  /** The two-way switch: the current language is pressed. While voice is on it stays
-   * focusable and says why it waits, instead of being a dead button. */
+  /** The two-way switch: the current language is pressed. */
   paintLanguages() {
-    const locked = !!this.voice?.active;
     for (const button of this.ui.langs.children) {
       button.setAttribute("aria-pressed", String(button.dataset.lang === this.lang));
-      button.setAttribute("aria-disabled", String(locked));
-      button.title = locked ? this.t.voice.langLocked : "";
     }
     this.ui.langs.setAttribute("aria-label", this.t.switchLang);
   }
@@ -451,6 +459,7 @@ class AgentWidget extends HTMLElement {
     delete this.dataset.minimised;
     this.ui.pill.hidden = true;
     this.ui.panel.hidden = !open;
+    if (!open) this.highlightCues?.cancel();
     // The launcher stays where it is (the panel opens above it) and closes it again; a phone's
     // sheet covers it instead (widget.css).
     this.ui.launcher.setAttribute("aria-expanded", String(open));
@@ -458,7 +467,6 @@ class AgentWidget extends HTMLElement {
     if (open) this.greetOnOpen();
     if (open) this.launcherFace?.stop();
     else this.launcherFace?.start();
-    if (open) this.placement.restore();
     this.refresh();
     if (open) (this.ui.talk.hidden ? this.ui.input : this.ui.talk).focus();
     else this.ui.launcher.focus();
@@ -469,7 +477,6 @@ class AgentWidget extends HTMLElement {
   minimise(on) {
     if (this.ui.panel.hidden && !this.minimised) return;
     this.minimised = on;
-    if (on) this.placement.pinPill(this.ui.pill);
     this.toggleAttribute("data-minimised", on);
     this.ui.pill.hidden = !on;
     this.refresh();
@@ -479,22 +486,22 @@ class AgentWidget extends HTMLElement {
 
   // ---- page state ----------------------------------------------------------------------
 
-  /** The AR/EN switch: the widget's words and the agent's replies (by text and by voice)
-   * follow it; it is kept for this visitor. While voice is on it waits (voice keeps the
-   * language it started in). */
-  switchLanguage(lang) {
+  /** The ع / EN switch: the single source of truth for the widget's words and the agent's
+   * replies (typed and spoken); it is kept for this visitor. During voice the server hears
+   * it like a page change (no reply is asked for). `chosen` false: the site's default. */
+  switchLanguage(lang, chosen = true) {
     if (lang === this.lang) return;
-    if (this.voice?.active) return this.showHint(this.t.voice.langLocked);
     this.lang = lang;
-    localStorage.setItem(this.langKey, this.lang);
+    if (chosen) localStorage.setItem(this.langKey, this.lang);
     this.lastPage = null; // the server learns the choice with the next message
     this.applyLanguage();
-    this.relanguageWelcome();
+    if (this.voice?.active && this.page) this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
   }
 
   pageChanged(page) {
     const before = this.page;
     this.page = page;
+    if (before && before.route !== page.route && !this.voicePageMoves) this.highlightCues?.cancel();
     const step = before && describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
     // During voice, the conversation follows the page: later spoken turns plan against it.
@@ -504,9 +511,21 @@ class AgentWidget extends HTMLElement {
     }
   }
 
+  /** The widget's mode changed during voice: the server hears it with a page update once
+   * the visitor stops switching (no reply is asked for; the server tells the model later). */
+  viewMoved() {
+    clearTimeout(this.viewTimer);
+    this.viewTimer = setTimeout(() => {
+      if (!this.voice?.active || !this.page) return; // no host page: nothing to update
+      this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
+      this.lastPage = null;
+    }, 400);
+  }
+
   /** The page as the server reads it. The language field carries the visitor's choice. */
   pageState() {
-    return { ...this.page, lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent };
+    return { ...this.page, lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent,
+             widget: this.view() }; // what the widget itself shows: the agent points only at that
   }
 
   async pageToSend() {
@@ -958,6 +977,9 @@ class AgentWidget extends HTMLElement {
       return interim;
     };
     let chain = Promise.resolve();
+    let navigation = Promise.resolve();
+    let cueCommands = Promise.resolve();
+    const timedWords = new Map();
     let words = Promise.resolve(); // the reply's words, each shown when its turn is heard
     const bubble = (role, current, text) => {
       const item = current ?? this.addBubble(role, "", false);
@@ -965,11 +987,65 @@ class AgentWidget extends HTMLElement {
       this.scrollLog();
       return item;
     };
+    const timedUI = (msg) => {
+      const turn = msg.turn_id;
+      if (turn === this.voice.latestReply) this.turnId = turn;
+      const jobs = msg.commands.map((command, i) => {
+        const received = performance.now();
+        const ticket = this.effects.ticket();
+        const seq = msg.seq + i;
+        const spa = command.type === "show_products" || command.type === "navigate";
+        const category = !!(command.search?.category || command.page === "category" || command.category);
+        const paced = PACED.has(command.type);
+        const previousNav = navigation;
+        const run = async () => {
+          let sound;
+          if (spa || paced) sound = await this.voice?.whenHeard(turn);
+          if (paced) await previousNav;
+          const current = () => turn === this.turnId && turn === this.voice?.latestReply;
+          const expired = () => {
+            if (!current()) return "newer turn";
+            if ((spa || paced) && (sound === "timeout" || this.voice.replies.get(turn)?.drained)) return "playback ended";
+            if (paced && sound === "ended") return "no reply audio";
+            return null;
+          };
+          const browse = () => this.highlightCues.reply?.browse || this.highlightCues.reply?.category;
+          const where = {
+            turn, seq, ticket, timed: true, expired,
+            category: browse,
+            validSection: () => !expired() && !browse() && !this.highlightCues.reply?.cancelled,
+            stage: (candidate) => this.highlightCues.stageHighlight(turn, candidate),
+          };
+          if (spa) this.voicePageMoves = (this.voicePageMoves || 0) + 1;
+          let outcome;
+          try {
+            outcome = await this.effects.run(command, where);
+            if (spa && outcome.status === "done" && current()) this.highlightCues.stage(turn, command, category);
+          } finally {
+            if (spa) this.voicePageMoves -= 1;
+          }
+          this.feedback(command, outcome);
+          return outcome;
+        };
+        const job = (spa ? navigation : paced ? cueCommands : chain).then(run);
+        if (spa) navigation = job.catch(() => {});
+        else if (paced) cueCommands = job.catch(() => {});
+        else chain = job.catch(() => {});
+        return job.then(async (outcome) => ({
+          seq, type: String(command.type).slice(0, 40), ...(await (outcome.confirmation || outcome)),
+          ms: Math.round(performance.now() - received),
+        }));
+      });
+      Promise.all(jobs).then((acks) => this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck))).catch(() => {});
+    };
     return {
       state: (state, info = {}) => {
         this.toggleAttribute("data-muted", !!info.muted);
         if (state !== "off") this.hideGreeting(); // the conversation is under way
-        if (state === "reconnecting") words = words.then(finish);
+        if (state === "reconnecting") {
+          this.highlightCues?.cancel();
+          words = words.then(finish);
+        }
         this.ui.mic.setAttribute("aria-pressed", String(state !== "off"));
         this.ui.mic.setAttribute("aria-label", state === "off" ? this.t.voice.start : this.t.voice.stop);
         this.dataset.voice = state;
@@ -991,6 +1067,7 @@ class AgentWidget extends HTMLElement {
           `${msg.path} · ${who} · ${msg.model_tier} · ${(msg.ms / 1000).toFixed(1)} s · ${msg.status} (${why})`;
       },
       heard: (text) => {
+        if (this.voice?.replies.get(this.voice.latestReply)?.drained) this.highlightCues?.cancel("new visitor turn");
         this.stageCaption("user", (heard?.textContent || "") + text);
         if (!heard && interim) {
           clearTimeout(interimTimer);
@@ -1038,9 +1115,30 @@ class AgentWidget extends HTMLElement {
       // The reply's words appear once the visitor hears that reply start (voice.whenHeard),
       // never ahead of its audio; in order, and before the turn is saved. Words of a turn cut
       // before its audio began still show: they are what the model said and is stored.
-      said: (text, turn) => {
+      replyStart: (turn) => {
+        this.turnId = turn;
+        this.highlightCues ??= new HighlightCues(this.effects);
+        this.highlightCues.begin(turn);
+      },
+      anchored: (turn, text, anchor) => this.highlightCues.transcript(turn, text, anchor),
+      anchoredEnd: (turn, received) => this.highlightCues.ended(turn, received),
+      playback: (turn, played, drained, final) =>
+        this.highlightCues.playback(turn, played, drained, final, this.voice.outputRate || 24000),
+      replyFinished: (turn) => {
+        const item = timedWords.get(turn);
+        if (item?.textContent) this.saveLog("assistant", item.textContent);
+        timedWords.delete(turn);
+        if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
+      },
+      said: (text, turn, timed, caption = true) => {
         // The spoken greeting is the welcome card's: it plays, its words are not repeated.
         if (greetingTurn) { this.welcomeCard(true, null, true); return; }
+        if (timed) {
+          const item = bubble("assistant", timedWords.get(turn), text);
+          timedWords.set(turn, item);
+          if (caption) this.stageCaption("assistant", item.textContent);
+          return;
+        }
         words = words.then(() => this.voice?.whenHeard(turn)).then(() => {
           said = bubble("assistant", said, text);
           this.stageCaption("assistant", said.textContent);
@@ -1048,6 +1146,7 @@ class AgentWidget extends HTMLElement {
       },
       tool: (msg) => { if (msg.status === "started") this.setStatus(this.t.tools[msg.name] || this.t.thinking, "busy"); },
       ui: (msg) => {
+        if (this.voice?.timedReplies) return timedUI(msg);
         this.turnId = msg.turn_id;
         const acks = [];
         msg.commands.forEach((command, i) => {
@@ -1070,6 +1169,9 @@ class AgentWidget extends HTMLElement {
       },
       interrupted: (msg) => {
         this.effects.dropTurn(msg?.turn_id);
+        this.highlightCues?.cancel("interrupted");
+        const item = timedWords.get(msg?.turn_id);
+        if (item) item.textContent += " …";
         words = words.then(() => { if (said) said.textContent += " …"; });
         // A short visible beat: the visitor sees the agent stopped for them.
         clearTimeout(this.interruptTimer);
@@ -1077,7 +1179,7 @@ class AgentWidget extends HTMLElement {
         this.refresh();
       },
       turn_done: () => {
-        if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
+        if (!this.voice?.timedReplies && greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
         words = words.then(finish);
         delete this.dataset.thinking;
         this.refresh();
@@ -1086,6 +1188,11 @@ class AgentWidget extends HTMLElement {
         if (code !== "transport_failed") this.setStatus(this.t.voice.error[code] || this.t.failed, "error");
       },
       closed: (reason) => {
+        this.highlightCues?.cancel();
+        for (const [turn, item] of timedWords) {
+          if (item.textContent) this.saveLog("assistant", item.textContent);
+          timedWords.delete(turn);
+        }
         words = words.then(() => { heard = said = null; }); // after words already on their way
         if (greetingTurn) { greetingTurn = false; this.welcomeCard(false); }
         dropInterim();
@@ -1158,7 +1265,10 @@ class AgentWidget extends HTMLElement {
     this.ui.pillLabel.textContent = label;
     this.ui.talk.hidden = !this.api.voice || voice !== "off";
     this.ui.talk.querySelector(".talk-cta-text").textContent = v.talk;
-    this.dataset.view = this.view();
+    const view = this.view();
+    if (view !== this.dataset.view && this.voice?.active) this.viewMoved();
+    this.dataset.view = view;
+    if (view === "standard" || view === "expanded") this.dropOfferChip(); // its card is in sight
     this.ui.dock.hidden = this.dataset.view !== "ambient";
     const muted = !!this.voice?.muted;
     for (const b of this.shadowRoot.querySelectorAll(".vc-mute")) {
@@ -1205,7 +1315,6 @@ class AgentWidget extends HTMLElement {
     sessionStorage.setItem(`vagent:${SITE}:expanded`, on ? "1" : "");
     this.ui.expand.setAttribute("aria-label", on ? this.t.collapse : this.t.expand);
     this.refresh();
-    this.placement.apply(); // a larger panel is kept inside the viewport
     this.scrollLog();
   }
 
@@ -1332,9 +1441,14 @@ class AgentWidget extends HTMLElement {
   armGreeting() {
     const key = `vagent:${SITE}:returning`;
     if (sessionStorage.getItem(key) === null) sessionStorage.setItem(key, String(this.api.returning === true));
+    // The site's language, until the visitor picks one (kept for the next first paint).
+    if (this.api.language) {
+      localStorage.setItem(`vagent:${SITE}:site-lang`, this.api.language);
+      if (!["ar", "en"].includes(localStorage.getItem(this.langKey))) this.switchLanguage(this.api.language, false);
+    }
     this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
     this.applyTheme(this.api.theme);
-    this.paintWelcome(); // voice and the site's suggestions are known now
+    this.relanguageWelcome(); // the site's words, voice and suggestions are known now
     // A card restored on load was drawn before the site's name arrived.
     const name = this.ui.log.querySelector(".msg.welcome strong");
     if (name && this.api.siteName) name.textContent = this.api.siteName;
@@ -1379,9 +1493,11 @@ class AgentWidget extends HTMLElement {
       card.append(head, body);
       this.ui.log.prepend(card);
       this.paintWelcome(card);
+      card.dataset.words = words;
       if (animate) {
         card.classList.add("enter");
-        new Reveal(body, { lang: this.lang, onPaint: () => this.scrollLog() }).finish(words);
+        this.welcomeReveal = new Reveal(body, { lang: this.lang, onPaint: () => this.scrollLog() });
+        this.welcomeReveal.finish(words);
       } else {
         body.textContent = words;
       }
@@ -1396,6 +1512,7 @@ class AgentWidget extends HTMLElement {
    * belong to an empty conversation (CSS hides them once it has started). */
   paintWelcome(card = this.ui.log.querySelector(".msg.welcome")) {
     if (!card) return;
+    card.querySelector(".welcome-head").dataset.eyebrow = this.t.eyebrow;
     let row = card.querySelector(".welcome-actions");
     if (!row) {
       row = document.createElement("div");
@@ -1422,19 +1539,22 @@ class AgentWidget extends HTMLElement {
     }
   }
 
-  /** On a language switch before anything was said, the one welcome card changes language
-   * (it is never added a second time). */
+  /** On a language switch the one welcome card changes language with everything else, also
+   * once the conversation is under way (it is never added a second time). */
   relanguageWelcome() {
-    const card = this.ui.log.querySelector(".msg.welcome");
-    if (!card || this.ui.log.childElementCount > 1) return;
+    const card = this.ui.log?.querySelector(".msg.welcome");
+    if (!card) return;
     const words = this.greetingText();
+    this.paintWelcome(card);
+    if (card.dataset.words === words) return;
+    card.dataset.words = words;
+    this.welcomeReveal?.flush(); // a typing reveal ends first, so it cannot overwrite these words
     card.dir = textDirection(words, this.lang === "ar" ? "rtl" : "ltr");
     const body = card.querySelector(".welcome-text");
     body.textContent = words;
     body.dir = card.dir; // the reveal that typed the first words set its own direction
     const log = this.savedLog().map((m) => (m.role === "welcome" ? { role: m.role, text: words } : m));
     sessionStorage.setItem(this.logKey, JSON.stringify(log));
-    this.paintWelcome(card);
   }
 
   /** A short note beside the closed launcher. */
@@ -1642,14 +1762,18 @@ class AgentWidget extends HTMLElement {
     this.ui.log.append(item);
     this.scrollLog();
 
-    const settle = (text) => { actions.remove(); note.textContent = text; };
-    later.addEventListener("click", () => settle(this.t.offer.dismissed));
+    const settle = (text) => { actions.remove(); note.textContent = text; this.offerChipSays(card.proposal_id, text, "final"); };
+    later.addEventListener("click", () => {
+      settle(this.t.offer.dismissed);
+      if (this.offerChip?.id === card.proposal_id) this.dropOfferChip(); // answered: nothing to read
+    });
     // One key per offer: a retry or second click is the same effect. (randomUUID needs a
     // secure context; getRandomValues does not.)
     const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     add.addEventListener("click", async () => {
       add.disabled = later.disabled = true;
       add.textContent = this.t.adding;
+      this.offerChipSays(card.proposal_id, this.t.adding, "busy");
       const sessionId = sessionStorage.getItem(this.sessionKey);
       const result = await this.api.confirm(card.proposal_id, sessionId, key);
       if (result.status === "error" || result.status === "unknown") {
@@ -1657,6 +1781,7 @@ class AgentWidget extends HTMLElement {
         add.disabled = later.disabled = false;
         add.textContent = this.t.add;
         note.textContent = this.t.offer[result.status] || this.t.offer.error;
+        this.offerChipSays(card.proposal_id, note.textContent, "retry");
         return;
       }
       if (result.status === "added") this.cardAnswered("cart", card.proposal_id);
@@ -1690,6 +1815,65 @@ class AgentWidget extends HTMLElement {
       }
       if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);
     });
+    if (!["standard", "expanded"].includes(this.view())) this.showOfferChip(card, add, later);
+  }
+
+  /** Closed, ambient or compact: the chat is hidden, so the offer also shows as a chip by the
+   * launcher or the compact bar. Its buttons press the card's own: one confirm path, one
+   * idempotency key, the same answers. One chip at a time; a newer offer takes its place. */
+  showOfferChip(card, add, later) {
+    this.dropOfferChip();
+    const [chip, body] = this.cardBase("div", card, card.unit_price * card.quantity);
+    chip.className = "card cart-chip";
+    chip.setAttribute("role", "dialog");
+    chip.setAttribute("aria-label", this.t.add);
+    const terms = document.createElement("small");
+    terms.textContent = [Object.values(card.options || {}).join(" · "), `× ${card.quantity}`].filter(Boolean).join("  ");
+    const note = document.createElement("small");
+    note.className = "note";
+    note.setAttribute("role", "status");
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "primary";
+    yes.textContent = this.t.add;
+    const no = document.createElement("button");
+    no.type = "button";
+    no.textContent = this.t.notNow;
+    const actions = document.createElement("p");
+    actions.className = "actions";
+    actions.append(yes, no);
+    body.append(terms, actions, note);
+    chip.append(body);
+    yes.addEventListener("click", () => add.click());
+    no.addEventListener("click", () => later.click());
+    this.shadowRoot.append(chip);
+    this.offerChip = { id: card.proposal_id, chip, yes, no, note, actions, later };
+    this.armOfferChip(CHIP_MS, () => later.click()); // unanswered counts as Not now: nothing added
+  }
+
+  armOfferChip(ms, then) {
+    clearTimeout(this.offerChip.timer);
+    this.offerChip.timer = setTimeout(then, ms);
+  }
+
+  /** The card's progress, on its chip: busy (adding), retry (try again) or final (the answer). */
+  offerChipSays(id, text, state) {
+    const c = this.offerChip;
+    if (c?.id !== id) return;
+    c.note.textContent = text;
+    c.yes.disabled = c.no.disabled = state === "busy";
+    if (state === "busy") clearTimeout(c.timer);
+    else if (state === "retry") this.armOfferChip(CHIP_MS, () => c.later.click());
+    else {
+      c.actions.remove();
+      this.armOfferChip(CHIP_ANSWER_MS, () => this.dropOfferChip());
+    }
+  }
+
+  dropOfferChip() {
+    clearTimeout(this.offerChip?.timer);
+    this.offerChip?.chip.remove();
+    this.offerChip = null;
   }
 
   /** A live voice connection learns that a card was answered; the server reads the outcome. */

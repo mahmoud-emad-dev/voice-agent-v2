@@ -195,6 +195,9 @@ async def test_voice_tool_calls_run_through_the_shared_tool_runner_and_page_comm
     call = ToolCall("c1", "search_products", {"brand": "samsung", "category": "smartwatches"})
     conn.emit(InputText("وريني ساعات سامسونج"), ToolCalls((call,)))
     await asyncio.wait_for(conn.replied.wait(), 5)
+    # Live sends verified cue candidates with the tool result, before hearing the answer.
+    batch = await w.browser.wait("ui")
+    assert [c["type"] for c in batch["commands"]] == ["show_products", "highlight_products"]
     conn.emit(*spoken([], ["عندنا ساعة سامسونج."]))
     await w.browser.wait("turn_done")
     await w.stop()
@@ -217,7 +220,10 @@ async def test_voice_tool_calls_run_through_the_shared_tool_runner_and_page_comm
     assert [(c.name, c.status) for c in turn.tool_calls] == [("search_products", "ok")]
     # The record says what was found and shown, as a typed turn's does.
     assert [(e.kind, e.product_ids) for e in turn.events] == [("products_found", ["NB-SW-001"])]
-    assert [(c.type, c.product_ids) for c in turn.ui_commands] == [("show_products", ["NB-SW-001"])]
+    assert [(c.type, c.product_ids) for c in turn.ui_commands] == [
+        ("show_products", ["NB-SW-001"]),
+        ("highlight_products", ["NB-SW-001"]),
+    ]
     # The wait is measured: silence from the call to the next audio, no words before it.
     assert turn.tool_silence_ms is not None and turn.spoke_before_tool is False
 
@@ -576,6 +582,52 @@ async def test_a_page_moved_mid_call_reaches_the_live_model_once_settled_and_bet
     await session.page_changed(listing(BY_PRICE, rev=250))
     await asyncio.sleep(0.2)
     assert len(conn.context) == 1
+    await w.stop()
+
+
+async def test_a_widget_mode_change_mid_call_is_told_like_a_page_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_page_references import BY_PRICE, listing
+    from vagent.application import voice as voice_module
+
+    monkeypatch.setattr(voice_module, "PAGE_SETTLE_S", 0.05)
+    monkeypatch.setattr(voice_module, "PAGE_POLL_S", 0.01)
+    w = World()
+    started = listing(BY_PRICE, rev=100).model_copy(update={"widget": "standard"})
+    session, conn = await w.start(page=started)
+    assert "Widget mode: standard" in conn.setup.history[-1].content
+    # The visitor shrinks the widget to its bar: same page, no products in the widget now.
+    await session.page_changed(started.model_copy(update={"rev": 200, "widget": "compact"}))
+    await asyncio.wait_for(conn.context_added.wait(), 2)
+    assert len(conn.context) == 1
+    assert "Widget mode: compact — the widget shows no" in conn.context[0]
+    assert conn.notes == []  # told without asking for a reply
+    await w.stop()
+
+
+async def test_a_language_switch_mid_call_is_told_like_a_page_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_page_references import BY_PRICE, listing
+    from vagent.application import voice as voice_module
+
+    monkeypatch.setattr(voice_module, "PAGE_SETTLE_S", 0.05)
+    monkeypatch.setattr(voice_module, "PAGE_POLL_S", 0.01)
+    w = World()
+    started = listing(BY_PRICE, rev=100).model_copy(update={"lang": "ar"})
+    session, conn = await w.start(page=started)
+    assert "The visitor chose Arabic" in conn.setup.system
+    # The visitor presses EN on the widget's switch: same page, the other language.
+    await session.page_changed(started.model_copy(update={"rev": 200, "lang": "en"}))
+    await asyncio.wait_for(conn.context_added.wait(), 2)
+    assert len(conn.context) == 1
+    assert "switched the chat widget to English" in conn.context[0]
+    assert conn.notes == []  # told without asking for a reply
+    # A later page in the same language does not repeat the switch.
+    await session.page_changed(listing(BY_PRICE[::-1], rev=300).model_copy(update={"lang": "en"}))
+    await asyncio.sleep(0.2)
+    assert len(conn.context) == 2 and "switched" not in conn.context[1]
     await w.stop()
 
 

@@ -6,11 +6,11 @@ know. Commands come only from the InteractionDispatcher, which derives them from
 DomainEvents, so the same event gives the same commands whichever model was asked.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from vagent.domain.events import PageKind, SearchFilters
+from vagent.domain.events import MAX_CUE_PRODUCTS, PageKind, ProductCue, SearchFilters
 
 
 class _Command(BaseModel):
@@ -18,6 +18,7 @@ class _Command(BaseModel):
 
 
 MAX_CARDS = 3
+MAX_HIGHLIGHT = 10  # a sequence the widget lights one at a time (docs/HOST-CONTRACT.md)
 
 
 class ProductCard(_Command):
@@ -48,15 +49,37 @@ class ShowProducts(_Command):
     # The shop's own name for `search.category` (whose value is the slug): a host that keys
     # its categories by name rather than slug is given this one instead.
     category_name: str | None = None
+    # The same for `search.brand` (a slug, "sony"): a host whose brand filter matches the
+    # shop's display name ("Sony") would otherwise list nothing.
+    brand_name: str | None = None
     cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_CARDS)
+    browse: bool = False
+    products: list[ProductCue] = Field(default_factory=list, max_length=MAX_CUE_PRODUCTS)
+
+    @model_validator(mode="after")
+    def matching_cues(self) -> Self:
+        expected = [] if self.browse else self.product_ids[:MAX_CUE_PRODUCTS]
+        if [p.product_id for p in self.products] != expected:
+            raise ValueError("cue facts must match the listing ids in order (none for browse)")
+        return self
 
 
 class HighlightProducts(_Command):
     """Draw attention to these products (reveal them first if they are off screen)."""
 
     type: Literal["highlight_products"] = "highlight_products"
-    product_ids: list[str] = Field(min_length=1, max_length=4)
+    product_ids: list[str] = Field(min_length=1, max_length=MAX_HIGHLIGHT)
     reason: Literal["recommended", "referenced"]
+    products: list[ProductCue] = Field(min_length=1, max_length=MAX_HIGHLIGHT)
+
+    @model_validator(mode="after")
+    def matching_cues(self) -> Self:
+        if (
+            len(set(self.product_ids)) != len(self.product_ids)
+            or [p.product_id for p in self.products] != self.product_ids
+        ):
+            raise ValueError("cue facts must match unique highlight ids in order")
+        return self
 
 
 class ShowProductPreview(ProductCard):

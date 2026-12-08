@@ -59,3 +59,12 @@ def test_the_storefront_may_call_the_api_from_its_origin(client: TestClient) -> 
         headers={"Origin": "https://shop.example", "Access-Control-Request-Method": "POST"},
     )
     assert preflight.headers.get("access-control-allow-origin") == "https://shop.example"
+
+
+def test_the_widget_opens_in_the_sites_language(client: TestClient) -> None:
+    issued = client.post(
+        "/api/v1/widget/bootstrap",
+        json={"site_id": "merchant"},
+        headers={"Origin": "https://shop.example"},
+    )
+    assert issued.json()["language"] == "ar"  # until the visitor picks one with ع / EN

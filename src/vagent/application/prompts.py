@@ -145,28 +145,25 @@ class PromptRegistry:
 
 
 def render_language(site: Site, chosen: Literal["ar", "en"]) -> str:
-    """The reply-language rule of a turn: the agent speaks Arabic and English only.
-
-    A reply to Arabic or English follows the language of the visitor's latest message; the
-    visitor's choice in the widget (or the page's language) decides only the language of a
-    reply to anything else. Stating the choice on its own pulled English questions into
-    Arabic, so it appears only in that fallback. A site that names a dialect gets every
-    Arabic reply in it, whatever the visitor's own dialect.
+    """The reply-language rule of a turn: the visitor's choice in the widget (its ع / EN
+    switch, else the site's language) decides every reply, typed or spoken. A message in the
+    other language is still answered in the chosen one, with a pointer to the switch. A
+    site that names a dialect gets every Arabic reply in it.
     """
+    language, other = _LANGUAGES[chosen], _LANGUAGES["en" if chosen == "ar" else "ar"]
     lines = [
         "Languages: you speak only Arabic and English, never any other language.",
-        "Reply in Arabic or English, following the language of their latest message.",
+        f"The visitor chose {language} in the chat widget: write and speak every reply, "
+        f"the first one included, in {language}, whatever language their message is in.",
+        f"If they write or speak {other} or any other language, still answer in {language}, "
+        "and add one short sentence saying they can change the language with the ع / EN "
+        "button at the top of the chat.",
     ]
-    if site.dialect and site.dialect != "msa":
-        name = _DIALECTS[site.dialect]
+    if chosen == "ar" and site.dialect and site.dialect != "msa":
         lines.append(
-            f"Every Arabic reply is in everyday {name} Arabic, the way people in the shop's "
-            f"country speak, even if the visitor uses another dialect."
+            f"Every Arabic reply is in everyday {_DIALECTS[site.dialect]} Arabic, the way "
+            "people in the shop's country speak, even if the visitor uses another dialect."
         )
-    lines.append(
-        f"If they write or speak any other language, reply in {_LANGUAGES[chosen]} and say "
-        "politely, in one short sentence, that you speak Arabic and English."
-    )
     return " ".join(lines)
 
 

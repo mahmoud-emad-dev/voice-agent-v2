@@ -86,16 +86,42 @@ The agent's server sends only these semantic commands, derived from verified too
 
 | command | widget action |
 |---|---|
-| `show_products` | `showSearch(search)`, so the page shows the same filters, order and products the agent used (`category` is the shop's slug; a host that answers `unknown_category` is asked once more with the shop's own name for it); its `cards` (the first three products) are shown by the widget as a row of cards in the conversation, each with Open; hosts ignore them |
-| `highlight_products` | `locate(id, {reveal: true})` for each id, scroll the first into view, draw numbered rings (ids the last `show_products` could not list are acked `stale`, not failed); replaced by the next highlight, removed when the element leaves the page, at the next message, or after a few seconds |
+| `show_products` | `showSearch(search)`, with verified filters, order and results (`category` is the shop's slug; a host that answers `unknown_category` is retried once with the shop's own name). `browse: true` means filter only: no cards or product cues. Other listings may include up to three chat `cards` and up to ten `products` for cue matching. Hosts ignore both arrays. |
+| `highlight_products` | Up to ten `product_ids` with matching `products`, in order: a sequence lit one product at a time (see "Highlight" below). |
 | `show_product_preview` | a card in the conversation (photo, name, price and old price when on sale, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart()` |
 | `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart`, reads the storefront's cart (same origin) and says "added" only when the line is there (otherwise "added to another cart: reload", acked as a failed `cart_mirror`), and fires the storefront's `wc-blocks_added_to_cart` event ([ADR 0009](adr/0009-shop-cart.md)) |
 | `show_return_proposal` | a card with the order, item and quantity and Request / Not now buttons. Nothing is sent until the visitor clicks: the widget posts `POST /api/v1/returns/{id}` with `confirm` or `cancel` and a key made once per card, and shows the outcome (`completed` with the return's id, `cancelled`, `expired`, `rejected`, `failed`, or `effect_pending` while the shop answers; `busy` means another click on the same card is being applied; `awaiting_confirmation` that the shop could not be asked just now: the card stays open to press again) |
-
 | `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
 | `highlight_section` | `{section}`: `locateSection(section)`, scroll it into view and frame it, like a product highlight |
 | `navigate` | `{page, product_id?, options?, category?, topic?}`: show one of the shop's pages, `product` (with these options selected), `quick_view` (the product in a window over the page), `category`, `cart`, `checkout`, `home`, or `policy` (with `topic`: the shop's page for the policy the agent answered from). A host with `navigate(command)` maps it to its own address; others get `openProduct`, `openCart` or a category search. An opened product is framed |
+
+Each entry in `products` is `{product_id, name, brand, model, name_ar?}`: the verified
+English display name, brand and model (or the model phrase from the verified title when the
+catalog has no separate model field), and the Arabic display name when available. They are
+not chat-card data or host instructions. Category navigations and category-only searches
+do not send `highlight_products`. Live recommendation cues arrive with the tool result,
+not in a batch at the end of the reply.
+
+### Highlight
+
+- **Where:** any page on which `locate(id)` returns an element: listing and search results
+  (filtered or not; `reveal` renders cards further down), the home page's product grids and
+  carousels, and the product page (the product's own area). A product the host cannot
+  locate is skipped; category browse (`browse: true`, category navigation) lights nothing.
+- **What:** up to 10 products, one ring at a time, each with its number badge (1, 2, ...).
+  The ring follows the card while the page scrolls and fades 9 s after the last one.
+- **When:** in every widget view (closed, ambient, compact, standard, expanded); the ring
+  is drawn on the page, not in the panel. Native voice lights each product when its name is
+  heard, in mention order; a name counts when said in either script, whole or by a model
+  number or word only that product has among the results. A text reply lights its products
+  in the order it names them, or in result order when it names none, about 2.5 s each. A
+  voice reply that names none of its candidates lights them the same way from the moment
+  half of its audio has played.
+- **Where on screen:** the widget scrolls the card fully into view, below the page's
+  fixed or sticky header and clear of its own chrome (a phone's bottom sheet, the compact
+  bar, the launcher). When a phone's half sheet leaves less room than the card, the card's
+  top sits above the sheet; a side panel on a wide screen moves off the card instead.
 
 After each turn the widget reports what happened to every command (`done`, `failed`,
 `rejected`, `stale`) to `POST /api/v1/turns/{turn_id}/ui-acks`.

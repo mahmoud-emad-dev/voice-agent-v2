@@ -91,6 +91,7 @@ export class AgentApi {
     this.voiceMode ??= issued.voice_mode || null;
     this.greeting = issued.greeting || null; // the site's opening words (fixed text)
     this.siteName = typeof issued.site_name === "string" ? issued.site_name : null;
+    this.language = ["ar", "en"].includes(issued.language) ? issued.language : null; // the widget's default
     this.theme = issued.theme && typeof issued.theme === "object" ? issued.theme : null;
     this.returning = issued.returning === true;
     try { localStorage.setItem(this.tokenKey, this.token); } catch { /* storage blocked */ }

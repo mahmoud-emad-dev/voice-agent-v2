@@ -95,7 +95,6 @@ from vagent.application.turn_service import (
     command_ids,
     event_record,
     recorded_args,
-    spoken_language,
 )
 from vagent.domain.delegation import DelegatedResult, VoiceExecutionMode
 from vagent.domain.page import PageState
@@ -165,10 +164,12 @@ RECONNECT_WAIT_S = 15.0
 # reply that context arrives during. Checked every PAGE_POLL_S while a turn is under way.
 PAGE_SETTLE_S = 0.6
 PAGE_POLL_S = 0.2
-# What makes a page change worth telling: where the visitor is and what the list holds.
-# Highlights, the recent trail, the language and the read time do not change what "the
-# second one" points at.
+# What makes a page change worth telling: where the visitor is, what the list holds and
+# what the widget itself shows (its mode).
+# The language (the widget's ع / EN switch) is told too: the replies follow it. Highlights,
+# the recent trail and the read time do not change what "the second one" points at.
 _PAGE_GIST = {
+    "lang",
     "view",
     "route",
     "category",
@@ -179,6 +180,7 @@ _PAGE_GIST = {
     "visible",
     "product",
     "cart_count",
+    "widget",
 }
 # Card outcomes that took effect: what is true of them now, and who can still change them.
 _DONE = {
@@ -371,6 +373,10 @@ class VoiceSession:
         self._page_known = _gist(request.page)
         self._page_news: str | None = None
         self._page_moved_at = 0.0
+        # The language the visitor chose (a switch during the call reaches the model with
+        # the page) and the one the live model was last told.
+        self._lang: Literal["ar", "en"] = request.page.lang if request.page else "ar"
+        self._lang_told = self._lang
         self._page_teller: asyncio.Task[None] | None = None
         self.stats: dict[str, Any] = {
             "turns": 0,
@@ -406,6 +412,7 @@ class VoiceSession:
     async def begin(self) -> VoiceStart:
         """Resolve the session and its context (TurnService). Raises like voice_start."""
         start = self._start = await self._service.voice_start(self._request, mode=self._mode)
+        self._lang = self._lang_told = start.lang
         if start.surface.delegated:
             self._delegations = Delegations(self._service, start, self.connection_id, self._record)
         return start
@@ -550,6 +557,8 @@ class VoiceSession:
         if self._start is None:
             return
         shown = await self._service.voice_page(self._start, page)
+        if shown is not None:
+            self._lang = page.lang
         gist = _gist(page)
         if shown is None or gist == self._page_known:
             return
@@ -570,8 +579,10 @@ class VoiceSession:
                 await asyncio.sleep(PAGE_POLL_S)
                 continue
             news, self._page_news = self._page_news, None
+            switched = self._lang if self._lang != self._lang_told else None
+            self._lang_told = self._lang
             with contextlib.suppress(ModelError):
-                await self._conn.add_context(page_update(news))
+                await self._conn.add_context(page_update(news, switched))
 
     def played_out(self) -> None:
         """The browser heard the agent's audio drain (the last of what was sent played)."""
@@ -806,9 +817,11 @@ class VoiceSession:
 
     def _spoken_profile(self, start: VoiceStart) -> VoiceProfile:
         """The site's voice in the language the visitor chose: an English choice speaks
-        English, not English with the site's Arabic accent conditioning."""
+        English, not English with the site's Arabic accent conditioning. The speech language
+        is fixed per provider connection: a switch during the call is told to the model (it
+        speaks the new language) and a later reconnect opens with the new code."""
         code = self._profile.language_code
-        if start.lang == "en" and code and not code.startswith("en"):
+        if self._lang == "en" and code and not code.startswith("en"):
             return self._profile.model_copy(update={"language_code": "en-US"})
         return self._profile
 
@@ -1047,10 +1060,7 @@ class VoiceSession:
             return
         if not job.current or self._sent_at > job.asked_at:
             return
-        start = self._start
-        assert start is not None
-        lang = spoken_language(words, start.lang)
-        body = {"status": "working", "say": FILLERS[lang]}
+        body = {"status": "working", "say": FILLERS[self._lang]}
         job.filler_at = time.monotonic()
         self.stats["fillers"] += 1
         with contextlib.suppress(ModelError):
@@ -1155,9 +1165,6 @@ class VoiceSession:
                 task.cancel()
             with contextlib.suppress(asyncio.CancelledError, ModelError):
                 await task
-        if turn.dispatcher and turn.reply_text:
-            # A product the reply names gets its highlight, as in a typed turn.
-            self._send_ui(turn, turn.dispatcher.on_reply(turn.reply_text))
         self.stats["turns"] += 1
         if turn.user_text:
             self._said.append(turn.user_text)

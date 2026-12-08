@@ -407,7 +407,9 @@ class TurnService:
             message=f"{words}\n\n{note}" if words else note,
             shop_cart=shop_cart,
         )
-        lang = spoken_language(words or request.task, site.primary_language)
+        # The answer's language is the visitor's choice now (a switch during the call is kept
+        # as the session's page), not the language of their words.
+        lang = session.page.lang if session.page else start.lang
         work = _Work(request, decision, self._evidence(site, decision, lang), lang)
         turn_id = uuid.uuid4().hex[:16]
 
@@ -599,7 +601,7 @@ class TurnService:
             shop_cart=shop_cart,
         )
         tools = self._turn_tools(start.site, session, request, start.surface.direct_tools)
-        return tools, self._dispatcher(start.site, session.page, tools)
+        return tools, self._dispatcher(start.site, session.page, tools, live_cues=True)
 
     async def card_outcome(
         self, start: VoiceStart, kind: Literal["return", "cart"], card_id: str
@@ -920,7 +922,7 @@ class TurnService:
         if tools:
             result.tools = [ToolUse(name=e.name, status=e.status) for e in tools.executions]
         if dispatcher:
-            _send_ui(emit, dispatcher, dispatcher.on_reply(response.text))
+            _send_ui(emit, dispatcher, dispatcher.on_reply(response.text, final=True))
             result.ui = list(dispatcher.commands)
         completed = _completed(record, response, result, _ms_since(started)).model_copy(
             update=_tool_fields(tools, model_started, text_at)
@@ -1011,13 +1013,20 @@ class TurnService:
         return VisitorMemory(store, session.key.scope, policy, session.session_id, words)
 
     def _dispatcher(
-        self, site: Site, page: PageState | None, tools: TurnTools | None
+        self,
+        site: Site,
+        page: PageState | None,
+        tools: TurnTools | None,
+        *,
+        live_cues: bool = False,
     ) -> InteractionDispatcher | None:
         """The turn's InteractionDispatcher, fed by every tool call's verified events."""
         if tools is None:
             return None
         catalog = self._catalogs.get(site.site_id)
-        return InteractionDispatcher(catalog=catalog, currency=site.currency, page=page)
+        return InteractionDispatcher(
+            catalog=catalog, currency=site.currency, page=page, live_cues=live_cues
+        )
 
     def _tool_set_fields(self, site: Site, tools: TurnTools | None) -> dict[str, object]:
         if tools is None or self._tools is None:
@@ -1102,6 +1111,16 @@ class TurnService:
                 "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
             )
         )
+        if (
+            tools
+            and (catalog := self._catalogs.get(site.site_id))
+            and (categories := catalog.category_context())
+        ):
+            sections.append(
+                ContextSection(
+                    "shop_categories", "categories", f"catalog:{site.site_id}", categories
+                )
+            )
         if evidence:
             ids = ",".join(i for fact in evidence for i in fact.evidence_ids)
             text = "\n\n".join(_policy_text(fact) for fact in evidence)

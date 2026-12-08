@@ -133,6 +133,8 @@
 :host([data-look="studio"]) :is(.welcome-actions button, .msg.note button):hover { border-color: #bbb; box-shadow: var(--va-soft); }
 :host([data-look="studio"]) .card { background: #fff; border: 1px solid #e9e9e6; border-radius: 18px; padding: 9px; padding-inline-end: 15px;
   gap: 13px; box-shadow: 0 2px 4px #15151504; margin-inline-start: 38px; }
+/* The cart chip outside the panel (widget.css): no chat indent, lifted off the page. */
+:host([data-look="studio"]) .card.cart-chip { margin: 0; box-shadow: 0 14px 38px #0003; }
 :host([data-look="studio"]) .card img { width: 56px; height: 56px; border-radius: 12px; background: #f6f6f4; }
 :host([data-look="studio"]) .card div { font-size: 13px; }
 :host([data-look="studio"]) .card strong { font-size: 15px; font-weight: 700; letter-spacing: -.25px; }
@@ -171,7 +173,7 @@
 
 /* ---- compact: a dark capsule — expand, controls, live bars, state, orange disc ------------ */
 :host([data-look="studio"]) .pill { height: 64px; padding: 0 8px; gap: 7px; border: 0; border-radius: 44px; background: var(--va-ink); color: #fff;
-  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 12px 34px #0003; min-width: 340px; }
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 12px 34px #0003; }
 :host([data-look="studio"]) .pill-open { order: 2; gap: 10px; }
 :host([data-look="studio"]) .pill-open:focus-visible { outline-offset: -2px; border-radius: 40px; }
 :host([data-look="studio"]) .pill :is(.vc-mute, .vc-end) { order: 1; width: 38px; height: 38px; }
@@ -308,9 +310,9 @@
 
 /* ---- welcome card: an orange eyebrow, a larger heading, calm help, quote-style chips ------- */
 :host([data-look="studio"]) .welcome-head { flex-wrap: wrap; font-size: 19px; line-height: 1.3; letter-spacing: -0.02em; margin-bottom: 6px; }
-:host([data-look="studio"]) .welcome-head::before { content: "SHOP BY VOICE"; flex-basis: 100%; font-size: 10.5px; font-weight: 700;
+:host([data-look="studio"]) .welcome-head::before { content: attr(data-eyebrow); flex-basis: 100%; font-size: 10.5px; font-weight: 700;
   letter-spacing: .14em; color: var(--va-orange); }
-:host([data-look="studio"]) .msg.welcome:dir(rtl) .welcome-head::before { content: "تسوّق بصوتك"; letter-spacing: 0; font-size: 12px; }
+:host([data-look="studio"][dir="rtl"]) .welcome-head::before { letter-spacing: 0; font-size: 12px; }
 :host([data-look="studio"]) .welcome-text { color: #6b6b66; font-size: 14px; }
 :host([data-look="studio"]) .welcome-ask::before { content: "“"; color: var(--va-orange); font-weight: 700; }
 :host([data-look="studio"]) .welcome-ask::after { content: "”"; color: var(--va-orange); font-weight: 700; }
@@ -407,11 +409,9 @@
   -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
 :host([data-look="studio"][data-view="expanded"]) .talk-cta { order: 6; margin: 8px 20px; }
 
-/* ---- expanded: nearly the whole page, centred, docked above the bottom; products as a grid -- */
+/* ---- expanded: nearly the whole page, docked above the launcher; products as a grid -- */
 :host([data-look="studio"]) { --va-panel-w-xl: min(1100px, calc(100vw - 48px)); }
 @media (min-width: 641px) {
-  :host([data-look="studio"][data-view="expanded"]:not([data-side="left"])) .panel { left: auto !important; right: calc((100vw - var(--va-panel-w-xl)) / 2) !important; }
-  :host([data-look="studio"][data-view="expanded"][data-side="left"]) .panel { right: auto !important; left: calc((100vw - var(--va-panel-w-xl)) / 2) !important; }
   :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: 40px; }
   :host([data-look="studio"][data-view="expanded"]) .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); overflow: visible; }
   :host([data-look="studio"][data-view="expanded"]) .card.mini { flex: none; }

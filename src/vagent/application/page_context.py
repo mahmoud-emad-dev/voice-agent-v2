@@ -22,7 +22,17 @@ from typing import Literal
 
 from vagent.application.context import estimate_tokens
 from vagent.application.services.catalog import CatalogService
-from vagent.domain.page import PageState, VisibleItem
+from vagent.domain.page import PageState, VisibleItem, WidgetMode
+
+# One line per widget mode: what the visitor can see inside the widget itself.
+_NO_PRODUCTS = "the widget shows no products; refer to what is on the website or act on it"
+WIDGET_LINES: dict[WidgetMode, str] = {
+    "closed": _NO_PRODUCTS,
+    "ambient": _NO_PRODUCTS,
+    "compact": _NO_PRODUCTS,
+    "standard": "the widget shows 2-3 small product cards under your reply",
+    "expanded": "full agent space; products and comparisons show inside the chat",
+}
 
 PageFormat = Literal["lines_v1", "lines_min", "json_v1"]
 NAME_CHARS = 40
@@ -111,6 +121,8 @@ def _lines(
         lines.append(f"cart: {page.cart_count} items")
     if page.recent:
         lines.append("recent: " + " → ".join(page.recent))
+    if page.widget:
+        lines.append(f"Widget mode: {page.widget} — {WIDGET_LINES[page.widget]}.")
     return lines
 
 

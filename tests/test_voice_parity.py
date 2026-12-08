@@ -26,6 +26,7 @@ from vagent.application.realtime import InputText, ToolCalls
 from vagent.application.services.catalog import CatalogService
 from vagent.application.turn_service import TurnService
 from vagent.domain.turns import TurnRequest
+from vagent.domain.ui_commands import MAX_HIGHLIGHT
 
 pytestmark = pytest.mark.anyio
 
@@ -87,7 +88,14 @@ SHOP_CALLS = [
 @pytest.mark.parametrize(("words", "call"), SHOP_CALLS, ids=[c.name for _, c in SHOP_CALLS])
 async def test_shop_tools_answer_the_same_by_voice_and_by_text(words: str, call: ToolCall) -> None:
     text, voice = await both(fixture_shop, "demo-electronics", words, call)
-    assert voice == text
+    result, commands = voice
+    if call.name == "search_products":
+        # Live sends tool-time speech candidates; a text reply that names none of the
+        # products lights the same results in order (MAX_HIGHLIGHT), so both match.
+        cue = commands[-1]
+        assert cue["type"] == "highlight_products"
+        assert cue["products"] == commands[0]["products"][:MAX_HIGHLIGHT]
+    assert (result, commands) == text
     # Real answers, not two equal refusals.
     assert voice[0] and "error" not in voice[0]
 

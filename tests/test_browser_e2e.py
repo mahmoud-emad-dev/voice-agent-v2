@@ -54,10 +54,12 @@ def shop(
     viewport: tuple[int, int] = (1280, 860),
     mobile: bool = False,
     extra: dict[str, Any] | None = None,
+    lang: str | None = "en",
 ) -> Iterator[tuple[Any, FakeTextModel]]:
     """The service with the test host page, and a browser page on it with the widget open.
     With `voice` (a RealtimeVoicePort), voice is on and Chrome's fake microphone streams.
-    `extra`: more settings groups."""
+    `extra`: more settings groups. `lang`: the visitor's choice on the switch before the
+    first load (the tests read English words); None: the site's own language."""
     model = FakeTextModel(scripts=scripts)
     settings = Settings(
         _env_file=None,
@@ -104,6 +106,11 @@ def shop(
                 is_mobile=mobile,
                 has_touch=mobile,
             )
+            if lang:
+                key = "vagent:demo-electronics:lang"
+                page.add_init_script(
+                    f"localStorage.getItem('{key}') || localStorage.setItem('{key}', '{lang}')"
+                )
             page.goto(base + start.format(base=base))
             launcher = page.locator("agent-widget .launcher")
             # Emulated taps miss fixed elements on a zoomed-out mobile page: a DOM click.
@@ -222,15 +229,16 @@ def test_the_second_one_is_sent_by_position_and_framed_on_the_page(tmp_path: Pat
     assert "2. NB-PH-001 Samsung Galaxy S23 Ultra" in sent
 
 
-def test_two_recommended_products_get_two_numbered_rings(tmp_path: Path) -> None:
+def test_two_recommended_products_get_only_one_ring_at_a_time(tmp_path: Path) -> None:
     reply = "Two picks: Galaxy S22 Ultra and Samsung Galaxy Z Flip3 5G."
     script: list[Step] = [search(category="smartphones", brand="samsung", sort="price_asc"), reply]
     with shop([script], tmp_path) as (page, _):
         ask(page, "Samsung phones?")
         shot(page, "3-two-highlights")
-        assert rings(page) == ["NB-PH-002", "NB-PH-003"]
+        # Typed replies show the first recommendation, not two simultaneous rings.
+        assert rings(page) == ["NB-PH-002"]
         badges = page.locator("agent-widget .fx .ring .badge").all_inner_texts()
-        assert badges == ["1", "2"]
+        assert badges == ["1"]
 
 
 def test_a_product_not_on_screen_gets_a_preview_card_that_opens_it(tmp_path: Path) -> None:
@@ -347,6 +355,28 @@ def test_a_cart_offer_adds_only_on_the_visitors_click_and_only_once(tmp_path: Pa
     effects = [r for r in _records(tmp_path) if r["kind"] == "cart_effect"]
     assert [e["status"] for e in effects] == ["added"]
     assert [(a["type"], a["status"]) for a in acks(tmp_path)][-1] == ("cart_mirror", "done")
+
+
+def test_with_the_chat_hidden_the_offer_is_a_chip_whose_add_is_the_cards_own(
+    tmp_path: Path,
+) -> None:
+    offer = [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "512"})]
+    with shop([[offer, "Press Add to add it."]], tmp_path) as (page, _):
+        page.locator("agent-widget .minimise").click()
+        page.evaluate("document.querySelector('agent-widget').submit('add the S23 Ultra 512')")
+        chip = page.locator("agent-widget .cart-chip")
+        playwright.expect(chip).to_be_visible()
+        assert "5,199 SAR" in chip.inner_text() and "512" in chip.inner_text()
+        assert page.locator("#cart-count").inner_text() == "0"  # offered, not added
+        chip.locator("button.primary").dblclick()  # still one effect
+        playwright.expect(chip.locator(".note")).to_have_text("Added to your cart")
+        assert page.locator("#cart-count").inner_text() == "1"
+        # The card in the (hidden) chat took the same answer: one offer, one outcome.
+        card_note = page.locator("agent-widget .log .card.offer .note")
+        assert card_note.inner_text() == "Added to your cart"
+        playwright.expect(chip).to_be_hidden(timeout=6000)
+    effects = [r for r in _records(tmp_path) if r["kind"] == "cart_effect"]
+    assert [e["status"] for e in effects] == ["added"]
 
 
 @pytest.mark.parametrize(
@@ -673,12 +703,14 @@ def test_a_policy_answer_opens_the_shops_own_page_at_its_section(tmp_path: Path)
 
 
 def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Path) -> None:
-    with shop([["أهلًا"]], tmp_path, start=WOO) as (page, model):
+    with shop([["Hello."], ["أهلًا"]], tmp_path, start=WOO, lang=None) as (page, model):
         english = page.locator("agent-widget .langs [data-lang=en]")
         arabic = page.locator("agent-widget .langs [data-lang=ar]")
-        # An English page: English is the pressed half of the switch.
+        # An English page (<html lang="en">) on an Arabic site: the site's language first.
+        playwright.expect(arabic).to_have_attribute("aria-pressed", "true")
+        english.click()
         playwright.expect(english).to_have_attribute("aria-pressed", "true")
-        playwright.expect(arabic).to_have_attribute("aria-pressed", "false")
+        ask(page, "مرحبا")
         arabic.click()
         playwright.expect(arabic).to_have_attribute("aria-pressed", "true")
         assert (
@@ -686,7 +718,8 @@ def test_the_language_switch_sets_the_widget_and_the_reply_language(tmp_path: Pa
         )
         ask(page, "hello")
         assert page.evaluate("localStorage.getItem('vagent:demo-electronics:lang')") == "ar"
-    assert "any other language, reply in Arabic" in model.calls[0][0]
+    # Each reply follows the switch, not the language the visitor wrote in.
+    assert "chose English" in model.calls[0][0] and "chose Arabic" in model.calls[1][0]
 
 
 # ---- phases, minimise, sheet and move -----------------------------------------------------
@@ -813,7 +846,8 @@ def test_on_a_phone_the_sheet_snaps_and_drops_to_a_peek_bar(tmp_path: Path) -> N
         drag(page, ".handle", (195, 10))
         playwright.expect(widget).to_have_attribute("data-sheet", "full")
         page.wait_for_timeout(400)
-        assert box(page, ".panel")["height"] == 844
+        panel = box(page, ".panel")
+        assert panel["y"] == 16 and panel["height"] == 844 - 32
         drag(page, "h2", (195, 420))  # the header drags too
         playwright.expect(widget).to_have_attribute("data-sheet", "half")
         drag(page, ".handle", (195, 830))  # below the half sheet: the peek bar
@@ -851,20 +885,24 @@ def test_the_panel_moves_sideways_by_its_header_stays_on_screen_and_is_kept(
         docked = box(page, ".panel")["y"]
         drag(page, "h2", (-400, -400))  # far off the left: kept inside, height unchanged
         panel = box(page, ".panel")
-        assert (panel["x"], panel["y"]) == (8, docked)
-        assert json.loads(page.evaluate(f"localStorage.getItem('{key}')"))["x"] == 8
+        assert (panel["x"], panel["y"]) == (16, docked)
+        assert box(page, ".launcher")["x"] == 16
         page.locator("agent-widget .forget").focus()
         page.keyboard.press("Alt+ArrowRight")
-        assert box(page, ".panel")["x"] == 32
+        panel = box(page, ".panel")
+        assert panel["x"] == 40
+        launcher = box(page, ".launcher")
+        assert launcher["x"] + launcher["width"] / 2 == panel["x"] + panel["width"] / 2
         page.reload()  # kept for this site
         page.locator("agent-widget .launcher").click()
         page.wait_for_timeout(600)
-        assert box(page, ".panel")["x"] == 32
+        assert box(page, ".panel")["x"] == 40
         drag(page, "h2", (3000, 3000))
         page.set_viewport_size({"width": 900, "height": 700})  # a smaller window: still inside
         page.wait_for_function("innerWidth === 900")  # its resize event has run by then
         panel = box(page, ".panel")
-        assert panel["x"] + panel["width"] == 892 and panel["y"] + panel["height"] <= 700
+        assert panel["x"] + panel["width"] == 900 - 16
+        assert panel["y"] >= 16 and panel["y"] + panel["height"] <= 700 - 16
         page.locator("agent-widget h2").dblclick()  # back to its corner
         panel = box(page, ".panel")
         assert panel["x"] + panel["width"] == 900 - 20
@@ -913,18 +951,12 @@ def test_the_servers_live_words_replace_the_browsers_recognizer(tmp_path: Path) 
         page.locator("agent-widget .mic").click()
 
 
-def test_the_language_waits_for_voice_and_says_why(tmp_path: Path) -> None:
+def test_the_language_switches_during_voice_without_stopping_it(tmp_path: Path) -> None:
     with shop([], tmp_path, voice=FakeVoice()) as (page, _):
-        arabic = page.locator("agent-widget .langs [data-lang=ar]")
         start_voice(page)
-        playwright.expect(arabic).to_have_attribute("aria-disabled", "true")
-        playwright.expect(arabic).to_have_attribute("title", "Stop voice to switch language")
-        arabic.click(force=True)  # aria-disabled, yet it answers the press
-        playwright.expect(page.locator("agent-widget .alert-text")).to_have_text(
-            "Stop voice to switch language"
-        )
-        assert page.locator("agent-widget").get_attribute("dir") == "ltr"  # unchanged
+        page.locator("agent-widget .langs [data-lang=ar]").click()
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("dir", "rtl")
+        playwright.expect(widget).to_have_attribute("data-voice", "listening")  # still on
+        assert page.locator("agent-widget textarea").get_attribute("placeholder") != ""
         page.locator("agent-widget .mic").click()
-        playwright.expect(arabic).to_have_attribute("aria-disabled", "false")
-        arabic.click()
-        playwright.expect(page.locator("agent-widget")).to_have_attribute("dir", "rtl")
