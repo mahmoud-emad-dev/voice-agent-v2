@@ -51,7 +51,7 @@ class CatalogError(Exception):
 @dataclass(frozen=True)
 class ProductQuery:
     query: str | None = None
-    category: str | None = None
+    category: str | None = None  # a slug, or several joined by "," (a product in any)
     brand: str | None = None
     color: str | None = None
     min_price: float | None = None
@@ -282,11 +282,15 @@ class CatalogService:
 
     def _resolve(self, query: ProductQuery) -> ProductQuery:
         """Brand and colour names to slugs; reject what the catalog does not know."""
-        if query.category and query.category not in self._categories:
-            slug = self.category_slug(query.category)
-            if slug is None:
-                raise CatalogError("unknown_category", "categories: " + ", ".join(self._categories))
-            query = replace(query, category=slug)
+        if query.category:  # one slug, or several joined by "," (any of them)
+            slugs = []
+            for name in query.category.split(","):
+                slug = name if name in self._categories else self.category_slug(name)
+                if slug is None:
+                    known = ", ".join(self._categories)
+                    raise CatalogError("unknown_category", "categories: " + known)
+                slugs.append(slug)
+            query = replace(query, category=",".join(dict.fromkeys(slugs)))
         brand = None
         if query.brand:
             brand = self._brands.get(normalize(query.brand))
@@ -356,7 +360,7 @@ class CatalogService:
         return self._matches(p, q)
 
     def _matches(self, p: Product, q: ProductQuery) -> bool:
-        if q.category and not self.in_category(p, q.category):
+        if q.category and not any(self.in_category(p, c) for c in q.category.split(",")):
             return False
         if q.brand and p.brand != q.brand:
             return False

@@ -1,18 +1,21 @@
 """The guided checkout: the shopper's own shop cart, edited and ordered from the widget.
 
-GET  /api/v1/checkout            the cart as the checkout shows it, with its revision
-POST /api/v1/checkout/cart       a cart edit (quantity, remove, coupon) on the visitor's click
-POST /api/v1/checkout/details    address and delivery option
-POST /api/v1/checkout/place      the visitor's explicit confirmation of one revision
+POST /api/v1/checkout/view      the cart as the checkout shows it, with its revision
+POST /api/v1/checkout/cart      a cart edit (quantity, remove, coupon) on the visitor's click
+POST /api/v1/checkout/details   address and delivery option
+POST /api/v1/checkout/place     the visitor's explicit confirmation of one revision
 
-Every call carries the visitor token and the storefront's cart token (never logged). The
+Every call carries the visitor token and, in its JSON body (`shop_cart`, like a cart offer's
+confirmation), the storefront's cart token (never logged). A body field, not a custom header:
+proxies in front of a site forward an allow-list of headers, and one that dropped the header
+left the checkout empty with only "that did not work". The
 visitor's click reaches `place`; a spoken confirmation goes through the same service
 (CheckoutService.place_spoken), never on the model's word alone.
 """
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.adapters.inbound.http.visitor import VisitorScope
@@ -22,7 +25,7 @@ from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
 
 router = APIRouter(prefix="/api/v1/checkout", tags=["checkout"])
 
-CartToken = Annotated[str, Header(alias="X-Shop-Cart", min_length=8, max_length=1024)]
+CartToken = Annotated[str, Field(min_length=8, max_length=1024)]
 
 
 class Checkout(BaseModel):
@@ -30,9 +33,17 @@ class Checkout(BaseModel):
     revision: str
 
 
+class Read(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    shop_cart: CartToken
+    payment_method: str = Field(default="", max_length=40)
+
+
 class CartChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    shop_cart: CartToken
     op: CartOp
     value: str = Field(min_length=1, max_length=64)  # a line key or a coupon code
     quantity: int = Field(default=0, ge=0, le=99)
@@ -42,6 +53,7 @@ class CartChange(BaseModel):
 class Details(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    shop_cart: CartToken
     address: Address | None = None
     package_id: int | None = None
     rate_id: str | None = Field(default=None, max_length=80)
@@ -51,6 +63,7 @@ class Details(BaseModel):
 class Place(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    shop_cart: CartToken
     revision: str = Field(pattern=r"^[a-f0-9]{16}$")
     idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     payment_method: str = Field(min_length=1, max_length=40)
@@ -75,11 +88,10 @@ def _failed(error: CommerceError | EffectOutcomeUnknown) -> HTTPException:
     return HTTPException(code, {"code": error.detail, "kind": error.kind})
 
 
-@router.get("")
-async def read(
-    scope: VisitorScope, request: Request, cart: CartToken, payment_method: str = ""
-) -> Checkout:
+@router.post("/view")
+async def read(body: Read, scope: VisitorScope, request: Request) -> Checkout:
     service, shop = _shop(request, scope)
+    cart, payment_method = body.shop_cart, body.payment_method
     try:
         view = await service.view(shop, cart)
     except CommerceError as error:
@@ -89,10 +101,9 @@ async def read(
 
 
 @router.post("/cart")
-async def change(
-    body: CartChange, scope: VisitorScope, request: Request, cart: CartToken
-) -> Checkout:
+async def change(body: CartChange, scope: VisitorScope, request: Request) -> Checkout:
     service, shop = _shop(request, scope)
+    cart = body.shop_cart
     try:
         view = await service.change(shop, cart, body.op, body.value, body.quantity)
     except (CommerceError, EffectOutcomeUnknown) as error:
@@ -102,10 +113,9 @@ async def change(
 
 
 @router.post("/details")
-async def details(
-    body: Details, scope: VisitorScope, request: Request, cart: CartToken
-) -> Checkout:
+async def details(body: Details, scope: VisitorScope, request: Request) -> Checkout:
     service, shop = _shop(request, scope)
+    cart = body.shop_cart
     try:
         view = (
             await shop.set_customer(cart, body.address)
@@ -121,8 +131,9 @@ async def details(
 
 
 @router.post("/place")
-async def place(body: Place, scope: VisitorScope, request: Request, cart: CartToken) -> PlaceResult:
+async def place(body: Place, scope: VisitorScope, request: Request) -> PlaceResult:
     service, shop = _shop(request, scope)
+    cart = body.shop_cart
     try:
         return await service.place(
             shop,

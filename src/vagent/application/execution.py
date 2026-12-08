@@ -34,6 +34,7 @@ CAPABILITY_TOOLS: dict[Capability, frozenset[str]] = {
             "get_product",
             "get_cart",
             "propose_add_to_cart",
+            "confirm_add_to_cart",
             "edit_cart",
             "review_order",
             "confirm_order",

@@ -22,7 +22,7 @@ class SearchFilters(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     query: str | None = None
-    category: str | None = None
+    category: str | None = None  # a slug, or several joined by ",": the listing shows any
     brand: str | None = None  # slug
     color: str | None = None
     min_price: float | None = None
@@ -81,8 +81,9 @@ class CartEdited(_Event):
     """The agent changed a line of the shopper's shop cart (quantity, removal, variant)."""
 
     kind: Literal["cart_edited"] = "cart_edited"
-    action: Literal["set_quantity", "remove", "swap_variant"]
-    name: str
+    # add: an offered line the visitor accepted aloud (confirm_add_to_cart)
+    action: Literal["set_quantity", "remove", "swap_variant", "apply_coupon", "add"]
+    name: str  # the line's product name; apply_coupon: the code
     quantity: int
 
 

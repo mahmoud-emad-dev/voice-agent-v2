@@ -44,16 +44,29 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[\w']+", text)
 
 
-def classify(text: str, asr_confidence: float | None = None) -> Verdict:
-    """What the visitor's turn is, as an answer to the order question."""
+# Adding an offered product to the cart (a reversible effect): "add it", "ضيفه للسلة".
+_ADD = {
+    *("add", "to", "in", "cart", "bag", "basket"),
+    *("ضيف", "ضيفه", "ضيفها", "ضيفو", "اضيف", "اضيفه", "اضف", "اضفه", "اضفها", "حط", "حطه"),
+    *("حطها", "السله", "للسله", "بالسله", "في", "عربه", "العربه", "للعربه"),
+}
+_ADD_VERBS = {"add", *(w for w in _ADD if w.startswith(("ض", "اض", "حط")))}
+
+
+def classify(
+    text: str, asr_confidence: float | None = None, *, offer: Literal["order", "cart"] = "order"
+) -> Verdict:
+    """What the visitor's turn is, as an answer to the order question (or, `offer="cart"`,
+    to "shall I add it to your cart?")."""
     if asr_confidence is not None and asr_confidence < MIN_ASR_CONFIDENCE:
         return "unclear"
     if "?" in text or "؟" in text:
         return "unclear"
     words = _words(text)
-    if not words or len(words) > 8 or any(w not in _YES | _CONFIRM | _FILLER for w in words):
+    known = _YES | _FILLER | (_ADD if offer == "cart" else _CONFIRM)
+    if not words or len(words) > 8 or any(w not in known for w in words):
         return "unclear"
-    if any(w in _VERBS for w in words):
+    if any(w in (_ADD_VERBS if offer == "cart" else _VERBS) for w in words):
         return "explicit"
     if all(w in _YES for w in words) and len(words) <= 3:
         return "bare_yes"
@@ -89,12 +102,28 @@ def check_answer(
     among them)."""
     if readout is None:
         return "no_question"
-    if now - readout.asked_at > ANSWER_WITHIN:
+    return check_reply(
+        readout.asked_at, readout.asked_in, words, asr_confidence, now, later_visitor_turns
+    )
+
+
+def check_reply(
+    asked_at: datetime,
+    asked_in: str,
+    words: str,
+    asr_confidence: float | None,
+    now: datetime,
+    later_visitor_turns: list[str],
+    offer: Literal["order", "cart"] = "order",
+) -> Refusal | None:
+    """None when `words` answer yes to the question asked at `asked_at` in the visitor turn
+    `asked_in` (check_answer); a cart offer uses the same rule with its own words."""
+    if now - asked_at > ANSWER_WITHIN:
         return "late"
-    if any(t != readout.asked_in for t in later_visitor_turns):
+    if any(t != asked_in for t in later_visitor_turns):
         return "not_next_turn"
-    if words == readout.asked_in and not later_visitor_turns:
+    if words == asked_in and not later_visitor_turns:
         return "same_turn"
-    if classify(words, asr_confidence) == "unclear":
+    if classify(words, asr_confidence, offer=offer) == "unclear":
         return "unclear"
     return None

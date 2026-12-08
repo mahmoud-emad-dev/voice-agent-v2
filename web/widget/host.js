@@ -22,6 +22,9 @@
 //   navigate?(command): Promise<{ok}>        optional: a `navigate` command (product, quick
 //                                            view, category, cart, checkout, home)
 //   showCart?(): Promise<{ok}>               optional: open the shop's cart drawer
+//   A host that keeps its cart in the page re-reads it on document.body's
+//   "wc-blocks_added_to_cart" / "wc-blocks_removed_from_cart": the widget sends them after it
+//   changed the same shop cart from the server (shopCartChanged), as WooCommerce blocks do.
 //   softNavigation?: true                    pages open in the tab (voice continues)
 //   keepVoice?(on): void                     optional: keep the visitor's own clicks in the tab
 // }
@@ -31,6 +34,14 @@ import { wooDeclaration, wooHost } from "./woo.js";
 const SORT_TO_SERVER = { "price-asc": "price_asc", "price-desc": "price_desc" };
 const SORT_TO_STORE = { price_asc: "price-asc", price_desc: "price-desc" };
 const VIEWS = new Set(["home", "listing", "search", "product", "compare", "cart", "policy", "faq"]);
+
+/** The widget changed the shop cart behind the page (an offer added, a line edited in the
+ * guided checkout): classic Woo themes refresh their cart fragments, block themes and hosts
+ * that keep the cart in the page re-read it. Without this the page shows the old cart. */
+export function shopCartChanged() {
+  window.jQuery?.(document.body).trigger("wc_fragment_refresh");
+  document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
+}
 
 export function findHost() {
   if (window.AgentHost?.version === 1) return window.AgentHost;

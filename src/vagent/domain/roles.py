@@ -46,6 +46,7 @@ SALES = RoleProfile(
             "get_policy",
             "get_cart",
             "propose_add_to_cart",
+            "confirm_add_to_cart",
             "edit_cart",
             "review_order",
             "confirm_order",

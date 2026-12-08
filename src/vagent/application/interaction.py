@@ -12,14 +12,23 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
   visitor is on that page already;
 - a page the visitor asked for (PageRequested) is shown: product, quick view, category,
   cart, checkout or home (`navigate`);
-- a search is shown on the site's own listing when its filters and order can express it
-  (match_policy "filter"), else as exactly its products in its order ("exact_ids"): a search
-  by words, an unsupported filter or order, or a specific recommendation;
+- a search is shown on the site's own listing whenever its filters, search words and order
+  can express it (match_policy "filter", the native listing; the recommended products are
+  framed inside it), else, as a last resort, as exactly its products in its order
+  ("exact_ids"): a filter, order or search words the host's listing cannot apply;
 - the turn's recommendation set (`recommended`) is the products the reply named, in reply
   order, else the search's results in their order: "the second one" means that order;
 - Gemini Live receives recommendation candidates with the search. Only the widget can
   align them to playback. Text turns use reply names, else this turn's search results in
   order (a reply that names none still shows them); never on category browse.
+
+Presentation mode (PageState.mode) picks the surface. ambient, compact and closed: the host
+page (native listing, highlights on it). standard: the host page plus up to MAX_CARDS chat
+cards. expanded: the Agentic Workspace covers the host page, so every product, quick view,
+comparison, cart and checkout command is addressed to it (`surface="workspace"`, up to
+MAX_WORKSPACE_CARDS cards) and nothing frames, scrolls or navigates the hidden page on its
+own; a page the visitor asked for by name is still opened. Highlights there point only at
+the workspace's own cards. The recommendation order is the same in every mode.
 
 Nothing here knows selectors, scrolling or timing; the widget owns presentation.
 """
@@ -58,6 +67,7 @@ from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
     MAX_CARDS,
     MAX_HIGHLIGHT,
+    MAX_WORKSPACE_CARDS,
     CloseComparison,
     FocusCriterion,
     GoToPage,
@@ -83,6 +93,8 @@ DEFAULT_SORTS = frozenset({"featured", "price_asc", "price_desc", "newest"})
 _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 _QUICK_VIEW: TypeAdapter[QuickViewCommand] = TypeAdapter(QuickViewCommand)
+# Pages the expanded workspace shows itself; any other page asked for is the host's.
+_WORKSPACE_PAGES = frozenset({"quick_view", "cart", "checkout", "guided_checkout"})
 
 
 @dataclass
@@ -106,10 +118,19 @@ class InteractionDispatcher:
     _listing: ShowProducts | None = None
     _quick_view: bool = False
     _comparison: bool = False
+    _cards: list[str] = field(default_factory=list)  # workspace cards sent this turn
 
     def __post_init__(self) -> None:
-        if self.page and self.page.view != "product":
+        # The host listing behind the workspace is not seen: nothing on it can be pointed at.
+        if self.page and self.page.view != "product" and not self.workspace:
             self._shown = [item.id for item in self.page.visible]
+        if self.workspace and self.page:  # cards still on the workspace from earlier turns
+            self._cards = list(self.page.workspace_cards)
+
+    @property
+    def workspace(self) -> bool:
+        """Whether this turn presents in the expanded workspace rather than on the host."""
+        return self.page is not None and self.page.surface == "workspace"
 
     def on_events(self, events: Sequence[DomainEvent]) -> list[UICommand]:
         """Commands for one tool call's events; also kept in `commands`."""
@@ -136,32 +157,15 @@ class InteractionDispatcher:
         candidates = list(dict.fromkeys([*self._found, *self._shown]))
         named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
         out: list[UICommand] = []
-        listing = self._listing
-        # A streamed prefix can highlight early, but only the complete answer can replace
-        # the search listing with the complete recommendation in the order it was named.
-        if (
-            final
-            and named
-            and listing
-            and self.page
-            and self.page.capabilities
-            and self.page.capabilities.exact_ids
-            and (listing.match_policy != "exact_ids" or listing.product_ids != named)
-        ):
-            out.append(
-                self._show_products(listing.search, named, len(named), match_policy="exact_ids")
-            )
-            self._shown = named
+        # The listing stays the shop's own: the named products are framed inside it.
         if final and not named and not self._highlighted:
             named = self._results[:MAX_HIGHLIGHT]
+        if self.workspace:  # only the workspace's own cards can be pointed at
+            named = [pid for pid in named if pid in self._cards]
         if not named or (not out and named == self._highlighted):
             return []
         self._highlighted = self._recommended = named
-        out.append(
-            HighlightProducts(
-                product_ids=named, products=[self._cue(pid) for pid in named], reason="recommended"
-            )
-        )
+        out.append(self._highlight(named, "recommended"))
         self.commands += out
         self.sources.extend(["reply_names"] * len(out))
         return out
@@ -170,13 +174,13 @@ class InteractionDispatcher:
         match event:
             case ComparisonShown(comparison=comparison):
                 self._comparison = True
-                return [ShowComparison(**comparison.model_dump())]
+                return [ShowComparison(**comparison.model_dump(), surface=self._surface)]
             case ComparisonFocused(target=target):
-                return [FocusCriterion(**target.model_dump())]
+                return [FocusCriterion(**target.model_dump(), surface=self._surface)]
             case ComparisonMoved(action="next_comparison_criterion", comparison_id=comparison_id):
-                return [NextComparisonCriterion(comparison_id=comparison_id)]
+                return [NextComparisonCriterion(comparison_id=comparison_id, surface=self._surface)]
             case ComparisonMoved(action="close_comparison", comparison_id=comparison_id):
-                return [CloseComparison(comparison_id=comparison_id)]
+                return [CloseComparison(comparison_id=comparison_id, surface=self._surface)]
             case QuickViewRequested():
                 self._quick_view = True
                 return [
@@ -184,6 +188,7 @@ class InteractionDispatcher:
                         {
                             "type": event.action,
                             **event.model_dump(exclude={"kind", "action"}, exclude_none=True),
+                            "surface": self._surface,
                         }
                     )
                 ]
@@ -207,15 +212,12 @@ class InteractionDispatcher:
                 )
                 out: list[UICommand] = [self._listing]
                 if self.live_cues and self._listing.products:
-                    candidates = self._listing.products[:MAX_HIGHLIGHT]
-                    self._recommended = [p.product_id for p in candidates]
-                    out.append(
-                        HighlightProducts(
-                            product_ids=[p.product_id for p in candidates],
-                            products=candidates,
-                            reason="recommended",
-                        )
-                    )
+                    candidates = [p.product_id for p in self._listing.products[:MAX_HIGHLIGHT]]
+                    if self.workspace:
+                        candidates = [pid for pid in candidates if pid in self._cards]
+                    if candidates:
+                        self._recommended = candidates
+                        out.append(self._highlight(candidates, "recommended"))
                 return out
             case ProductViewed(product_id=pid):
                 if (
@@ -229,34 +231,40 @@ class InteractionDispatcher:
                 self._found.append(pid)
                 if self._browse:
                     return []
+                if self.workspace:
+                    return self._workspace_card(pid)
                 if self.page and self.page.product and self.page.product.id == pid:
                     return []  # the visitor is on its page already
                 if pid in self._shown:
                     referenced = list(dict.fromkeys([*self._highlighted, pid]))[-MAX_HIGHLIGHT:]
                     self._highlighted = referenced
-                    return [
-                        HighlightProducts(
-                            product_ids=referenced,
-                            products=[self._cue(i) for i in referenced],
-                            reason="referenced",
-                        )
-                    ]
+                    return [self._highlight(referenced, "referenced")]
                 if self.page and self.page.capabilities and self.page.capabilities.exact_ids:
                     return self._show_offpage(pid)
                 return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
-                return [OpenCart()]
+                return [OpenCart(surface=self._surface)]
             case CartEdited():
-                return [Navigate(page="guided_checkout", step="cart")]
+                return [Navigate(page="guided_checkout", step="cart", surface=self._surface)]
             case OrderReviewRequested():
-                return [Navigate(page="guided_checkout", step="review")]
+                return [Navigate(page="guided_checkout", step="review", surface=self._surface)]
             case OrderPlaced(order_id=order_id):
-                return [Navigate(page="guided_checkout", step="placed", order_id=order_id)]
+                return [
+                    Navigate(
+                        page="guided_checkout",
+                        step="placed",
+                        order_id=order_id,
+                        surface=self._surface,
+                    )
+                ]
             case PolicyViewed(topic=topic):
                 # The answer is in the reply; the shop's own page for it, if it has one, is
                 # opened beside it (the host knows its pages; one without simply declines).
-                return [Navigate(page="policy", topic=topic)]
+                # Not behind the workspace: the visitor would not see it, and the page moves.
+                return [] if self.workspace else [Navigate(page="policy", topic=topic)]
             case DocsSectionShown(path=path, section=section):
+                if self.workspace:
+                    return []  # the answer is in the reply; the page behind stays put
                 if self.page and self.page.route == path:
                     return [HighlightSection(section=section)] if section else []
                 return [GoToPage(path=path, section=section)]
@@ -266,12 +274,17 @@ class InteractionDispatcher:
                     self._browse = True
                 if event.page == "product" and event.product_id:
                     self._found.append(event.product_id)
+                # Asked for by name: opened even from the workspace. Quick view, cart and
+                # checkout have workspace forms; other pages are the host's (the widget
+                # leaves the workspace to show them).
+                inside = self.workspace and event.page in _WORKSPACE_PAGES
                 return [
                     Navigate(
                         page=event.page,
                         product_id=event.product_id,
                         options=event.options,
                         category=event.category,
+                        surface="workspace" if inside else "host",
                     )
                 ]
             case CartLineProposed():
@@ -301,6 +314,33 @@ class InteractionDispatcher:
                 ]
         return []
 
+    @property
+    def _surface(self) -> Literal["host", "workspace"]:
+        return "workspace" if self.workspace else "host"
+
+    def _highlight(
+        self, ids: list[str], reason: Literal["recommended", "referenced"]
+    ) -> HighlightProducts:
+        return HighlightProducts(
+            product_ids=ids,
+            products=[self._cue(i) for i in ids],
+            reason=reason,
+            surface=self._surface,
+        )
+
+    def _workspace_card(self, pid: str) -> list[UICommand]:
+        """A product looked up while the workspace is open: pointed at if its card is
+        there, else added as a card (never a host listing behind the workspace)."""
+        if pid in self._cards:
+            referenced = list(dict.fromkeys([*self._highlighted, pid]))[-MAX_HIGHLIGHT:]
+            self._highlighted = referenced
+            return [self._highlight(referenced, "referenced")]
+        if len(self._cards) >= MAX_HIGHLIGHT:
+            return []
+        self._cards.append(pid)
+        self._recommended = list(dict.fromkeys([*self._recommended, pid]))[-MAX_HIGHLIGHT:]
+        return [ShowProductPreview(**self._card(pid).model_dump(), surface="workspace")]
+
     def _show_offpage(self, pid: str) -> list[UICommand]:
         """A product the agent looked up that the page does not show: the visitor must see
         what is talked about, so the listing shows exactly the products looked up
@@ -309,10 +349,9 @@ class InteractionDispatcher:
         ids = self._offpage
         self._shown = list(ids)
         self._highlighted = self._recommended = list(ids)
-        cues = [self._cue(i) for i in ids]
         return [
             self._show_products(SearchFilters(), ids, len(ids), match_policy="exact_ids"),
-            HighlightProducts(product_ids=ids, products=cues, reason="referenced"),
+            self._highlight(ids, "referenced"),
         ]
 
     def _show_products(
@@ -324,6 +363,11 @@ class InteractionDispatcher:
         match_policy: Literal["filter", "exact_ids"],
         browse: bool = False,
     ) -> ShowProducts:
+        if self.workspace:  # the workspace shows the products as cards, browse included
+            cards = [self._card(pid) for pid in ids[:MAX_WORKSPACE_CARDS]]
+            self._cards = list(dict.fromkeys([*self._cards, *(c.product_id for c in cards)]))
+        else:
+            cards = [] if browse else [self._card(pid) for pid in ids[:MAX_CARDS]]
         return ShowProducts(
             search=search,
             product_ids=ids,
@@ -332,7 +376,8 @@ class InteractionDispatcher:
             brand_name=self._brand_name(search.brand),
             browse=browse,
             match_policy=match_policy,
-            cards=[] if browse else [self._card(pid) for pid in ids[:MAX_CARDS]],
+            cards=cards,
+            surface=self._surface,
             products=[] if browse else [self._cue(pid) for pid in ids[:MAX_CUE_PRODUCTS]],
         )
 
@@ -342,8 +387,8 @@ class InteractionDispatcher:
         return list(self._recommended)
 
     def _match_policy(self, event: ProductsFound) -> Literal["filter", "exact_ids"]:
-        """Use exact IDs for live candidates on capable hosts or for searches the host
-        cannot express with filters and sort alone."""
+        """The native listing whenever the host can express the search with its own filters,
+        search words and order; exact IDs only for what it cannot."""
         if event.browse:
             return "filter"
         caps = self.page.capabilities if self.page else None
@@ -355,20 +400,21 @@ class InteractionDispatcher:
             if value is not None and value is not False
         }
         sort = event.search.sort
-        exact = (
-            (self.live_cues and caps is not None and caps.exact_ids)
-            or event.by_query
-            or bool(event.search.query)
-            or not used <= filters
-            or (sort not in (None, "featured") and sort not in sorts)
-        )
+        if event.by_query or event.search.query:
+            used.add("query")
+            if sort == "relevance" and "query" in filters:
+                sort = None  # a search by words: the host's own search orders its matches
+        exact = not used <= filters or (sort not in (None, "featured") and sort not in sorts)
         # A site that cannot list given products gets its closest filter; the widget's ack
         # then names the products it did not list.
         return "exact_ids" if exact and (caps is None or caps.exact_ids) else "filter"
 
     def _category_name(self, slug: str | None) -> str | None:
         assert self.catalog is not None  # only catalog tools find products
-        return self.catalog.category_name(slug) if slug else None
+        if not slug:
+            return None
+        names = [self.catalog.category_name(s) or s for s in slug.split(",")]
+        return ",".join(names)
 
     def _brand_name(self, slug: str | None) -> str | None:
         assert self.catalog is not None  # only catalog tools find products

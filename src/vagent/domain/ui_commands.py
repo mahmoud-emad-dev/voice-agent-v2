@@ -12,14 +12,23 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from vagent.domain.comparison import Comparison, ComparisonFocus, ComparisonTarget
 from vagent.domain.events import MAX_CUE_PRODUCTS, PageKind, ProductCue, SearchFilters
-from vagent.domain.page import ProductId
+from vagent.domain.page import ProductId, Surface
 
 
 class _Command(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
-MAX_CARDS = 3
+class _OnSurface(_Command):
+    """A command presented on one surface. host: the website (its listing, quick view,
+    comparison, cart, checkout); workspace: the expanded Agentic Workspace, which covers the
+    website, so a workspace command must never frame or move anything on the host page."""
+
+    surface: Surface = "host"
+
+
+MAX_CARDS = 3  # chat cards under a reply in standard mode
+MAX_WORKSPACE_CARDS = 6  # cards in the expanded workspace
 MAX_HIGHLIGHT = 10  # a sequence the widget lights one at a time (docs/HOST-CONTRACT.md)
 
 
@@ -36,7 +45,7 @@ class ProductCard(_Command):
     in_stock: bool
 
 
-class ShowProducts(_Command):
+class ShowProducts(_OnSurface):
     """Show this search on the listing: filters, order and the products found.
 
     One command rather than separate filter/sort/show steps, so the page never sits in a
@@ -54,7 +63,7 @@ class ShowProducts(_Command):
     # The same for `search.brand` (a slug, "sony"): a host whose brand filter matches the
     # shop's display name ("Sony") would otherwise list nothing.
     brand_name: str | None = None
-    cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_CARDS)
+    cards: list[ProductCard] = Field(default_factory=list, max_length=MAX_WORKSPACE_CARDS)
     browse: bool = False
     # filter: the site's listing with these filters and its own order; it may list more
     # products than these, and must list these. exact_ids: exactly these products, in this
@@ -70,8 +79,9 @@ class ShowProducts(_Command):
         return self
 
 
-class HighlightProducts(_Command):
-    """Draw attention to these products (reveal them first if they are off screen)."""
+class HighlightProducts(_OnSurface):
+    """Draw attention to these products (reveal them first if they are off screen). On the
+    workspace: its cards, in this order; never the host page behind it."""
 
     type: Literal["highlight_products"] = "highlight_products"
     product_ids: list[str] = Field(min_length=1, max_length=MAX_HIGHLIGHT)
@@ -88,13 +98,13 @@ class HighlightProducts(_Command):
         return self
 
 
-class ShowProductPreview(ProductCard):
+class ShowProductPreview(ProductCard, _OnSurface):
     """A small card for a product that is not on screen, without leaving the page."""
 
     type: Literal["show_product_preview"] = "show_product_preview"
 
 
-class OpenCart(_Command):
+class OpenCart(_OnSurface):
     type: Literal["open_cart"] = "open_cart"
 
 
@@ -141,7 +151,7 @@ class HighlightSection(_Command):
     section: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
 
 
-class Navigate(_Command):
+class Navigate(_OnSurface):
     """Show a page of the shop in the visitor's tab: a product's page (with these options
     selected), a quick view of a product over the current page, a category, the cart, the
     checkout, the home page, or the shop's page for a policy the agent answered from (topic:
@@ -180,31 +190,31 @@ class TabTarget(QuickViewTarget):
     tab: Literal["overview", "specs"]
 
 
-class OpenQuickView(QuickViewTarget):
+class OpenQuickView(QuickViewTarget, _OnSurface):
     type: Literal["open_quick_view"] = "open_quick_view"
 
 
-class CloseQuickView(QuickViewTarget):
+class CloseQuickView(QuickViewTarget, _OnSurface):
     type: Literal["close_quick_view"] = "close_quick_view"
 
 
-class FocusSpec(SpecTarget):
+class FocusSpec(SpecTarget, _OnSurface):
     type: Literal["focus_spec"] = "focus_spec"
 
 
-class ShowImage(ImageTarget):
+class ShowImage(ImageTarget, _OnSurface):
     type: Literal["show_image"] = "show_image"
 
 
-class SelectVariant(VariantTarget):
+class SelectVariant(VariantTarget, _OnSurface):
     type: Literal["select_variant"] = "select_variant"
 
 
-class SwitchTab(TabTarget):
+class SwitchTab(TabTarget, _OnSurface):
     type: Literal["switch_tab"] = "switch_tab"
 
 
-class OpenProductPage(QuickViewTarget):
+class OpenProductPage(QuickViewTarget, _OnSurface):
     type: Literal["open_product_page"] = "open_product_page"
 
 
@@ -223,19 +233,19 @@ QUICK_VIEW_COMMAND_TYPES = frozenset(
 )
 
 
-class ShowComparison(Comparison):
+class ShowComparison(Comparison, _OnSurface):
     type: Literal["show_comparison"] = "show_comparison"
 
 
-class FocusCriterion(ComparisonFocus):
+class FocusCriterion(ComparisonFocus, _OnSurface):
     type: Literal["focus_criterion"] = "focus_criterion"
 
 
-class NextComparisonCriterion(ComparisonTarget):
+class NextComparisonCriterion(ComparisonTarget, _OnSurface):
     type: Literal["next_comparison_criterion"] = "next_comparison_criterion"
 
 
-class CloseComparison(ComparisonTarget):
+class CloseComparison(ComparisonTarget, _OnSurface):
     type: Literal["close_comparison"] = "close_comparison"
 
 

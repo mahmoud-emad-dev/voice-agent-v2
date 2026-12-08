@@ -1,0 +1,133 @@
+"""A cart offer added by voice: one short yes in the visitor's next turn, decided in code."""
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from vagent.adapters.outbound.session.memory import InMemorySessionStore
+from vagent.application.cart import CartService
+from vagent.application.ports import ToolCall
+from vagent.application.tools.runner import ToolRunner
+from vagent.application.tools.shop import SHOP_TOOLS, site_vocab
+from vagent.application.tools.spec import ToolContext
+from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
+from vagent.domain.catalog import PolicyBook
+from vagent.domain.sessions import Scope, Session, SessionMessage
+
+CATALOG = load_catalogs(load_sites())["demo-electronics"]
+POLICIES = PolicyBook.model_validate_json(
+    (FIXTURE_DIR / "demo-electronics" / "policies.json").read_text(encoding="utf-8")
+)
+VOCAB = site_vocab(CATALOG, POLICIES)
+ASK = "add the phone with 256"
+pytestmark = pytest.mark.anyio
+
+
+class Shop:
+    def __init__(self) -> None:
+        self.store = InMemorySessionStore(idle_ttl_s=600, max_sessions=10)
+        self.cart = CartService(self.store)
+
+    async def turn(self, sess: Session, message: str, name: str, args: dict[str, Any]) -> Any:
+        """One tool call in a turn whose visitor words are `message`; the turn's words are
+        stored after it, as the turn service does."""
+        sess = await self.store.get(sess.key.scope, sess.session_id) or sess
+        ctx = ToolContext(
+            site_id="demo-electronics",
+            session=sess,
+            lang="en",
+            message=message,
+            catalog=CATALOG,
+            policies=POLICIES,
+            cart=self.cart,
+        )
+        t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+        (reply,) = await t([ToolCall("c1", name, args)])
+        said = SessionMessage(role="user", content=message, at=datetime.now(UTC))
+        await self.store.append(sess.key, [said])
+        return dict(reply.content), t.events
+
+    async def offer(self) -> tuple[Session, str]:
+        sess = await self.store.create(Scope(tenant_id="demo", site_id="demo-electronics"))
+        offer, _ = await self.turn(
+            sess, ASK, "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "256"}
+        )
+        assert offer["added_to_cart"] is False
+        return sess, offer["proposal_id"]
+
+    async def count(self, sess: Session) -> int:
+        stored = await self.store.get(sess.key.scope, sess.session_id)
+        assert stored is not None
+        return stored.cart.count
+
+
+@pytest.mark.parametrize("answer", ["yes", "add it", "yes please add it to my cart", "ضيفه للسلة"])
+async def test_a_clear_yes_in_the_next_turn_adds_the_offer_once(answer: str) -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    added, events = await shop.turn(sess, answer, "confirm_add_to_cart", {"proposal_id": pid})
+    again, _ = await shop.turn(sess, answer, "confirm_add_to_cart", {"proposal_id": pid})
+    assert added["added_to_cart"] is True and added["quantity"] == 1
+    assert [(e.kind, e.action) for e in events] == [("cart_edited", "add")]
+    # A second yes is not an answer to a new question: nothing is added twice.
+    assert again["added_to_cart"] is False and again["reason"] == "not_next_turn"
+    assert await shop.count(sess) == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        ("yes, but is there a black one?", "unclear"),
+        ("no", "unclear"),
+        ("yes and also the watch", "unclear"),
+    ],
+)
+async def test_anything_but_a_clear_yes_adds_nothing(answer: str, reason: str) -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    result, events = await shop.turn(sess, answer, "confirm_add_to_cart", {"proposal_id": pid})
+    assert result["added_to_cart"] is False and result["reason"] == reason
+    assert not events and await shop.count(sess) == 0
+
+
+async def test_the_model_cannot_confirm_in_the_turn_that_offered() -> None:
+    shop = Shop()
+    sess = await shop.store.create(Scope(tenant_id="demo", site_id="demo-electronics"))
+    ctx_words = "add it"  # the request itself is not the answer to "add it to your cart?"
+    sess_now = await shop.store.get(sess.key.scope, sess.session_id)
+    assert sess_now is not None
+    ctx = ToolContext(
+        site_id="demo-electronics",
+        session=sess_now,
+        lang="en",
+        message=ctx_words,
+        catalog=CATALOG,
+        policies=POLICIES,
+        cart=shop.cart,
+    )
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    (offer,) = await t(
+        [ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-001", "variant": "256"})]
+    )
+    pid = dict(offer.content)["proposal_id"]
+    fresh = await shop.store.get(sess.key.scope, sess.session_id) or sess_now
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(replace(ctx, session=fresh), VOCAB)
+    (reply,) = await t([ToolCall("c2", "confirm_add_to_cart", {"proposal_id": pid})])
+    assert dict(reply.content)["added_to_cart"] is False
+    assert dict(reply.content)["reason"] == "same_turn"
+    assert await shop.count(sess) == 0
+
+
+async def test_an_unknown_offer_or_a_later_turn_adds_nothing() -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    unknown, _ = await shop.turn(
+        sess, "yes", "confirm_add_to_cart", {"proposal_id": "nope12345678"}
+    )
+    # The visitor moved on (a turn in between): an old offer needs a new question.
+    await shop.turn(sess, "what about headphones", "get_cart", {})
+    late, _ = await shop.turn(sess, "yes", "confirm_add_to_cart", {"proposal_id": pid})
+    assert unknown["reason"] == "no_offer" and late["reason"] == "not_next_turn"
+    assert await shop.count(sess) == 0

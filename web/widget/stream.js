@@ -297,17 +297,19 @@ export class AgentApi {
     return done;
   }
 
-  /** The guided checkout on the storefront's own cart: GET without a body, POST with one.
-   * Resolves to {ok, status, data}; never throws (a network error is {ok: false, status: 0}). */
-  async checkout(path, body) {
+  /** The guided checkout on the storefront's own cart (path "/view", "/cart", "/details",
+   * "/place"). The cart token goes in the body, as with a cart offer: a proxy in front of the
+   * site may drop a custom header. Resolves to {ok, status, data}; never throws (a network
+   * error is {ok: false, status: 0}). */
+  async checkout(path, body = {}) {
     const cart = await this.shopCart();
     if (!cart) return { ok: false, status: 0, data: { detail: { code: "no_cart" } } };
     try {
       const token = await this.visitorToken();
       const response = await fetch(`${this.base}/api/v1/checkout${path}`, {
-        method: body ? "POST" : "GET",
-        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "X-Shop-Cart": cart },
-        body: body ? JSON.stringify(body) : undefined,
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ...body, shop_cart: cart }),
         signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       });
       return { ok: response.ok, status: response.status, data: await response.json().catch(() => ({})) };

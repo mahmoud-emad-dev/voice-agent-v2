@@ -18,6 +18,8 @@ export class Visualizer {
     this.kind = kind;
     this.centre = centre;
     this.level = 0;
+    this.wave = 0; // the wave's own level: attack ~120 ms, release ~400 ms
+    this.prev = 0;
     this.frame = 0;
     this.last = 0;
     // A fixed seed per tick, so the radial shape varies smoothly rather than flickering.
@@ -42,6 +44,8 @@ export class Visualizer {
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.level = 0;
+    this.wave = 0;
+    this.prev = 0;
   }
 
   /** The active speaker and its level: the assistant while it speaks, else the visitor. */
@@ -75,6 +79,12 @@ export class Visualizer {
     const col = (a, c2 = rgb) => `rgb(${c2[0]} ${c2[1]} ${c2[2]} / ${a})`;
     const r0 = DISC + 6;
 
+    // Time-based smoothing, so the wave rises with speech and settles slowly at any frame rate.
+    const dt = this.prev ? Math.min(0.25, t - this.prev) : 0;
+    this.prev = t;
+    this.wave += (target - this.wave) * (1 - Math.exp(-dt / (target > this.wave ? 0.12 : 0.4)));
+    this.waves(g, w, y, t, still ? 0 : this.wave, still ? 0.3 : phase === "thinking" ? 0.5 : 1);
+
     if (still) {
       g.lineWidth = 2;
       g.strokeStyle = col(0.25, WHITE);
@@ -93,6 +103,34 @@ export class Visualizer {
     }
     if (this.kind === "radial") return this.radial(g, x, y, r0, lv, rgb, col);
     this.ring(g, x, y, r0, lv, col);
+  }
+
+  /** The orange lines across the stage: one main line and a faint second, each a filled ribbon
+   * that is thick in the middle and thins to nothing at both edges (a sin² envelope). About 1.5
+   * periods across the width with a slow drift; near flat at silence, rising with the level. */
+  waves(g, w, y, t, lv, alpha) {
+    const drift = this.reduce ? 0 : t;
+    const lines = [[1, 0, 1, 0.95], [-0.6, 2.1, 0.6, 0.35]]; // [direction/scale, phase, width, opacity]
+    const N = 96;
+    for (const [k, ph, wid, op] of lines) {
+      const amp = (6 + lv * 26) * Math.abs(k); // a visible wave even at rest
+      const dir = Math.sign(k);
+      const top = [], bot = [];
+      for (let i = 0; i <= N; i++) {
+        const u = i / N, env = Math.sin(Math.PI * u) ** 2;
+        const breathe = this.reduce ? 1 : 1 + 0.3 * Math.sin(drift * 1.6 + ph);
+        const yy = y + dir * amp * breathe * env * Math.sin(u * Math.PI * 3 + ph + drift * 1.4 * dir);
+        const half = (0.3 + (1.1 + lv * 0.9) * wid) * env;
+        top.push([u * w, yy - half]);
+        bot.push([u * w, yy + half]);
+      }
+      g.fillStyle = `rgb(${ORANGE[0]} ${ORANGE[1]} ${ORANGE[2]} / ${op * alpha})`;
+      g.beginPath();
+      top.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py)));
+      for (let i = bot.length - 1; i >= 0; i--) g.lineTo(bot[i][0], bot[i][1]);
+      g.closePath();
+      g.fill();
+    }
   }
 
   ring(g, x, y, r0, lv, col) {

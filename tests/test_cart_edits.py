@@ -55,6 +55,7 @@ class FakeShop:
             _item("k2", 9, "Sony WH-1000XM5", 1, 1200),
         ]
         self.refuse = False
+        self.discount = 0
 
     def view(self) -> CheckoutView:
         total = sum(int(i["totals"]["line_total"]) for i in self.items)
@@ -64,10 +65,10 @@ class FakeShop:
                 "coupons": [],
                 "totals": {
                     "total_items": str(total),
-                    "total_discount": "0",
+                    "total_discount": str(self.discount * 100),
                     "total_shipping": None,
                     "total_tax": "0",
-                    "total_price": str(total),
+                    "total_price": str(total - self.discount * 100),
                     "currency_code": "SAR",
                     "currency_minor_unit": 2,
                 },
@@ -87,6 +88,10 @@ class FakeShop:
     ) -> CheckoutView:
         if self.refuse:
             raise CommerceError("rejected", "woocommerce_rest_cart_invalid_key")
+        if op == "apply_coupon":
+            if value != "SAVE10":
+                raise CommerceError("rejected", "woocommerce_rest_cart_coupon_error")
+            self.discount = 520
         for item in self.items:
             if item["key"] == value:
                 if op == "remove":
@@ -145,6 +150,20 @@ async def test_an_unclear_line_or_a_refused_edit_changes_nothing() -> None:
     assert refused["error"] == "shop_unavailable" and len(shop.items) == 2
     bad = await call(t, "edit_cart", {"action": "set_quantity", "line": "1", "quantity": 0}, "c3")
     assert bad["error"] == "invalid_arguments"
+
+
+async def test_a_spoken_discount_code_goes_to_the_shop_which_decides() -> None:
+    shop = FakeShop()
+    t = tools(shop)
+    refused = await call(t, "edit_cart", {"action": "apply_coupon", "code": "FREE"})
+    assert refused["error"] == "unknown_option" and shop.discount == 0
+    missing = await call(t, "edit_cart", {"action": "apply_coupon"}, "c2")
+    assert missing["error"] == "unknown_option"
+    reply = await call(t, "edit_cart", {"action": "apply_coupon", "code": "SAVE10"}, "c3")
+    assert (reply["discount"], reply["total"]) == (520, 4680)
+    # The visitor sees the checkout cart with it, as after any other edit.
+    (navigate,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
+    assert navigate == Navigate(page="guided_checkout", step="cart")
 
 
 async def test_review_reads_the_order_back_and_never_places_it() -> None:

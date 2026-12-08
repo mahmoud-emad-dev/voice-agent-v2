@@ -69,7 +69,8 @@ const same = (said, name) => said === name ||
  * Where the reply names its products, in reply order. A name counts when it is said whole
  * (name, model, a vocabulary spelling) or by a token only that product has among the
  * results: a model number of two digits or more, a line or model word ("الترا"). A brand
- * alone counts only when one product of that brand is left unnamed at that point.
+ * alone counts when one product of that brand is left unnamed at that point, or when it is said
+ * apart as many times as products of it are unnamed (then in set order).
  * Exported for tests.
  */
 export function mentions(spans, ids, facts) {
@@ -142,6 +143,17 @@ export function mentions(spans, ids, facts) {
       chosen.push({ id: left[0], at: b.at, end: b.end });
     }
   }
+  // A brand said apart two or more times over as many unnamed products of it stands for them in
+  // set order: "سوني ... وسوني ..." over two Sony models whose codes the voice said in number
+  // words ("سبعمية وعشرين"). Said once over several, it names none (still ambiguous).
+  const claimed = (b) => chosen.some((o) => b.at < o.end && o.at < b.end) ||
+    chosen.some((o) => b.owners.has(o.id) && o.at === b.end);
+  for (const { owners } of brands.values()) {
+    const apart = spokenBrands.filter((b) => b.owners === owners && !claimed(b));
+    const unnamed = ids.filter((id) => owners.has(id) && !chosen.some((o) => o.id === id));
+    if (apart.length < 2 || unnamed.length !== apart.length) continue;
+    apart.forEach((b, i) => chosen.push({ id: unnamed[i], at: b.at, end: b.end }));
+  }
   chosen.sort((a, b) => a.at - b.at);
   return chosen.map(({ id, at }) => {
     const { span, c, offset } = said[at];
@@ -207,8 +219,6 @@ export class HighlightCues {
       r.browse = command.browse === true || command.page === "category";
       r.category = command.browse === undefined && category; // old senders have no intent flag
       r.highlight = false;
-      r.listing = command.type === "show_products" && command.match_policy === "exact_ids" ? command : null;
-      r.listingTicket = r.listing ? this.effects.ticket() : null;
       r.ids = [];
       r.facts.clear();
     }
@@ -334,27 +344,10 @@ export class HighlightCues {
     const ids = r.named;
     const facts = this.facts(r);
     const missing = ids.filter((id) => !facts.shown.includes(id));
-    const listing = r.listing;
-    let listingIncomplete = false;
-    // Keep the candidate cards stable while the reply plays. Once the spoken set is known,
-    // leave the shop showing exactly those verified IDs in speech order.
-    if (listing && r.highlight && ids.length && ids.join() !== listing.product_ids.join()) {
-      this.effects.revealing += 1;
-      try {
-        const command = { ...listing, product_ids: ids, total: ids.length, cards: [],
-                          products: ids.map((id) => r.facts.get(id)) };
-        const outcome = await this.effects.run(command, {
-          ticket: r.listingTicket, expired: () => r.cancelled ? "reply no longer active" : null,
-        });
-        listingIncomplete = outcome.status !== "done";
-      } finally {
-        this.effects.revealing -= 1;
-      }
-    }
-    if (r.cancelled) return;
-    const status = facts.shown.length ? (missing.length || listingIncomplete ? "partial" : "done") :
+    // The listing stays the shop's own: a named product it does not show is reported missing.
+    const status = facts.shown.length ? (missing.length ? "partial" : "done") :
       ids.length ? "failed" : "stale";
-    const detail = listingIncomplete ? "recommendation listing incomplete" : missing.length ?
+    const detail = missing.length ?
       `${facts.shown.length}/${ids.length} cues shown` : ids.length ? "matching cues shown" : "no playable mention";
     this.confirm(r, { status, detail, missing, ...facts });
     if (r.lit && this.effects.highlighted.includes(r.lit)) {

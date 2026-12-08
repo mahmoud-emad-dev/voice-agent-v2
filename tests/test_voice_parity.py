@@ -155,7 +155,9 @@ async def test_a_call_the_model_got_wrong_is_refused_the_same_way() -> None:
     assert voice == text and voice[1] == []
 
 
-async def test_voice_offers_the_model_no_tool_that_adds_to_the_cart() -> None:
+async def test_voice_adds_to_the_cart_only_through_a_spoken_yes_the_server_checks() -> None:
+    # Voice may add an offered line after one short yes. The only adding tool is
+    # confirm_add_to_cart, which decides from the visitor's own words (test_spoken_add.py).
     w = World(
         service=fixture_shop(FakeTextModel(), InMemorySessionStore(idle_ttl_s=60, max_sessions=5))
     )
@@ -163,4 +165,5 @@ async def test_voice_offers_the_model_no_tool_that_adds_to_the_cart() -> None:
     names = {t.name for t in conn.setup.tools}
     await w.stop()
     assert "propose_add_to_cart" in names
-    assert not {n for n in names if "confirm" in n or n in ("add_to_cart", "checkout")}
+    assert {n for n in names if "confirm" in n} == {"confirm_add_to_cart"}
+    assert not names & {"add_to_cart", "checkout"}

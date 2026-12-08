@@ -27,6 +27,7 @@ S Pen under 3500" must not list watches and earbuds as matches.
 
 from collections.abc import Callable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -50,7 +51,7 @@ from vagent.application.services.catalog import (
 )
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.catalog import PolicyBook, Product
-from vagent.domain.checkout import CheckoutLine
+from vagent.domain.checkout import CheckoutLine, CheckoutView
 from vagent.domain.commerce import (
     CommerceError,
     EffectOutcomeUnknown,
@@ -73,6 +74,7 @@ from vagent.domain.events import (
     ShopPage,
 )
 from vagent.domain.sessions import Scope
+from vagent.domain.spoken_confirmation import check_reply
 from vagent.domain.workflows import ReturnRequest
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
@@ -101,6 +103,14 @@ class SearchProductsArgs(_Args):
         description=(
             "The shop's category for the kind of product the visitor names (laptops, "
             "headphones, gaming...), whatever language they use; the page then shows it."
+        ),
+    )
+    category_2: str | None = Field(
+        default=None,
+        json_schema_extra={"vocab": "category"},
+        description=(
+            "A second category, only when the visitor asks for two kinds at once "
+            "(headphones and phones); the page lists both."
         ),
     )
     brand: str | None = Field(
@@ -174,9 +184,11 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
     if args.query and (category := catalog.category_query(args.query, args.category)):
         args = args.model_copy(update={"category": args.category or category, "query": None})
     args = _with_stated_constraints(args, ctx.message, catalog)
+    # Two kinds asked together are one listing over both (the storefront's own filters).
+    kinds = list(dict.fromkeys(c for c in (args.category, args.category_2) if c))
     request = ProductQuery(
         query=args.query,
-        category=args.category,
+        category=",".join(kinds) or None,
         brand=args.brand,
         color=args.color,
         min_price=args.min_price,
@@ -217,8 +229,10 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         note = "no product matched every word of the query; these match all but one"
     elif not total:
         note = "nothing matches: say so; do not suggest products that were not returned"
+    # Category browse (no highlights) is one section; two kinds asked together is shopping.
     browse = bool(
         q.category
+        and "," not in q.category
         and not q.query
         and not any(
             v is not None
@@ -257,7 +271,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     q = valid.query
     filters = ProductFilters(
         brands=(q.brand,) if q.brand else (),
-        categories=(q.category,) if q.category else (),
+        categories=tuple(q.category.split(",")) if q.category else (),
         color=q.color,
         min_price=q.min_price,
         max_price=q.max_price,
@@ -692,15 +706,22 @@ class ProposalResult(BaseModel):
     # alone as success and told the visitor the item was added.
     added_to_cart: Literal[False] = False
     note: str = (
-        "NOT added to the cart. Only the visitor's click on the card's Add button adds it. "
-        "Tell them to press Add; never say it was added."
+        "NOT added to the cart yet. Ask once, briefly, whether to add it; when they say yes "
+        "in their next turn call confirm_add_to_cart. They can also press Add on the card. "
+        "Never say it was added before a result says added_to_cart: true."
     )
 
 
 async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> ToolOutput:
     assert ctx.cart is not None  # the runner checks `requires`
     proposal = await ctx.cart.propose(
-        _catalog(ctx), ctx.session.key, args.product_id, args.quantity, args.variant, ctx.commerce
+        _catalog(ctx),
+        ctx.session.key,
+        args.product_id,
+        args.quantity,
+        args.variant,
+        ctx.commerce,
+        asked_in=ctx.message,
     )
     line = proposal.line
     return ToolOutput(
@@ -721,6 +742,84 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
                 unit_price=line.unit_price,
             ),
         ),
+    )
+
+
+# ---- confirm_add_to_cart ----------------------------------------------------------------
+
+
+class ConfirmAddArgs(_Args):
+    proposal_id: str = Field(
+        pattern=r"^[A-Za-z0-9_-]{8,32}$", description="The proposal_id propose_add_to_cart gave."
+    )
+
+
+class ConfirmAddResult(BaseModel):
+    added_to_cart: bool
+    name: str | None = None
+    quantity: int | None = None
+    cart_count: int | None = None
+    reason: str | None = None
+    note: str
+
+
+async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOutput:
+    """Add an offered line when the visitor's own next turn says yes to it (voice
+    adds with one short confirmation). The server decides from their words, as for an order
+    (domain/spoken_confirmation.py); then the same confirmation as the card's Add click:
+    revalidated, sent to the shop's cart once, and "added" only when the shop's cart shows it."""
+    assert ctx.cart is not None  # the runner checks `requires`
+    offer = next((p for p in ctx.session.proposals if p.proposal_id == args.proposal_id), None)
+    if offer is None:
+        why: str | None = "no_offer"
+    else:
+        later = [
+            m.content for m in ctx.session.messages if m.role == "user" and m.at > offer.created_at
+        ]
+        why = check_reply(
+            offer.created_at,
+            offer.asked_in,
+            ctx.message,
+            ctx.asr_confidence,
+            datetime.now(UTC),
+            later,
+            offer="cart",
+        )
+    if why is not None:
+        return ToolOutput(
+            ConfirmAddResult(
+                added_to_cart=False,
+                reason=why,
+                note="NOT added: ask them again, or they press Add on the card.",
+            )
+        )
+    # One key per offer: a repeated yes (or a click after it) is the same effect.
+    done = await ctx.cart.confirm(
+        _catalog(ctx),
+        ctx.session.key,
+        args.proposal_id,
+        f"spoken-{args.proposal_id}",
+        ctx.commerce,
+        ctx.shop_cart,
+    )
+    if done.status in ("added", "already_added") and done.line is not None:
+        return ToolOutput(
+            ConfirmAddResult(
+                added_to_cart=True,
+                name=done.line.name,
+                quantity=done.line.quantity,
+                cart_count=done.cart.count if done.cart else None,
+                note="The shop's cart has it now. Say so briefly.",
+            ),
+            (CartEdited(action="add", name=done.line.name, quantity=done.line.quantity),),
+        )
+    return ToolOutput(
+        ConfirmAddResult(
+            added_to_cart=False,
+            reason=done.status,
+            note="NOT added: tell them what the reason means (price or stock changed, the shop "
+            "refused, or not confirmed yet: check the cart); never say it was added.",
+        )
     )
 
 
@@ -799,13 +898,13 @@ async def open_page(args: OpenPageArgs, ctx: ToolContext) -> ToolOutput:
 
 
 class EditCartArgs(_Args):
-    action: Literal["set_quantity", "remove", "swap_variant"]
+    action: Literal["set_quantity", "remove", "swap_variant", "apply_coupon"]
     line: str = Field(
-        min_length=1,
+        default="",
         max_length=80,
         description=(
             'The cart line: its number in the cart ("1", "2") or words of its product name '
-            "(from get_cart)."
+            "(from get_cart). Not for apply_coupon."
         ),
     )
     quantity: int | None = Field(
@@ -815,6 +914,11 @@ class EditCartArgs(_Args):
         default=None,
         max_length=60,
         description='For swap_variant: the option values wanted, e.g. "white" or "512".',
+    )
+    code: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9_-]{1,40}$",
+        description="For apply_coupon: the discount code exactly as the visitor gave it.",
     )
 
 
@@ -827,6 +931,7 @@ class CartLineNow(BaseModel):
 
 class EditCartResult(BaseModel):
     lines: list[CartLineNow]
+    discount: float = 0
     total: float
     currency: str | None
     note: str = "Changed in the visitor's cart; their checkout shows it now. Nothing was ordered."
@@ -873,6 +978,8 @@ async def edit_cart(args: EditCartArgs, ctx: ToolContext) -> ToolOutput:
     """A routine, reversible edit of the visitor's own shop cart (no confirmation needed:
     no dialog on reversible changes); the shop's cart after it is the result."""
     shop, token = _shop(ctx)
+    if args.action == "apply_coupon":
+        return await _apply_coupon(shop, token, args.code)
     try:
         line = _pick((await shop.checkout_view(token)).lines, args.line)
         if args.action == "set_quantity":
@@ -890,20 +997,36 @@ async def edit_cart(args: EditCartArgs, ctx: ToolContext) -> ToolOutput:
         raise CatalogError("shop_unavailable", "the shop did not take the change") from error
     quantity = 0 if args.action == "remove" else (args.quantity or line.quantity)
     return ToolOutput(
-        EditCartResult(
-            lines=[
-                CartLineNow(
-                    name=ln.name,
-                    options=ln.options or None,
-                    quantity=ln.quantity,
-                    line_total=ln.line_total,
-                )
-                for ln in view.lines
-            ],
-            total=view.totals.total,
-            currency=view.totals.currency,
-        ),
-        (CartEdited(action=args.action, name=line.name, quantity=quantity),),
+        _cart_now(view), (CartEdited(action=args.action, name=line.name, quantity=quantity),)
+    )
+
+
+async def _apply_coupon(shop: CheckoutShop, token: str, code: str | None) -> ToolOutput:
+    """The visitor's own discount code, sent to the shop as the checkout's coupon field
+    sends it: the shop alone decides whether it is eligible."""
+    if not code:
+        raise CatalogError("unknown_option", "ask for the discount code")
+    try:
+        view = await shop.change_cart(token, "apply_coupon", code)
+    except (CommerceError, EffectOutcomeUnknown) as error:
+        raise CatalogError("unknown_option", "the shop did not accept this code") from error
+    return ToolOutput(_cart_now(view), (CartEdited(action="apply_coupon", name=code, quantity=0),))
+
+
+def _cart_now(view: CheckoutView) -> EditCartResult:
+    return EditCartResult(
+        lines=[
+            CartLineNow(
+                name=ln.name,
+                options=ln.options or None,
+                quantity=ln.quantity,
+                line_total=ln.line_total,
+            )
+            for ln in view.lines
+        ],
+        discount=view.totals.discount,
+        total=view.totals.total,
+        currency=view.totals.currency,
     )
 
 
@@ -1301,8 +1424,8 @@ SHOP_TOOLS = ToolRegistry(
                 "add or buy a specific product; the card exists only if you call it, so never "
                 "mention a card without calling it. For the product open on their page, use "
                 "the options selected there. If it has options they have not chosen, ask "
-                "first. After it, tell them to confirm on the card. A typed yes or confirm does "
-                "not add it either: never say it was added."
+                "first. After it, ask once whether to add it; a yes in their next turn goes to "
+                "confirm_add_to_cart. Never say it was added before a tool confirms it."
             ),
             args=ProposeAddToCartArgs,
             authority="proposal",
@@ -1315,7 +1438,9 @@ SHOP_TOOLS = ToolRegistry(
             description=(
                 "Change a line already in the visitor's cart: set its quantity ('make it "
                 "three'), remove it, or switch it to another option of the same product "
-                "(swap_variant). Name the line by its number or product name. It changes their "
+                "(swap_variant). Name the line by its number or product name. apply_coupon "
+                "sends a discount code the visitor gave; the shop decides if it applies. "
+                "It changes their "
                 "cart now (routine, reversible) and shows them the checkout cart; it never "
                 "orders. To add a new product use propose_add_to_cart."
             ),
@@ -1352,6 +1477,20 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=confirm_order,
             requires=frozenset({"shop"}),
+        ),
+        ToolSpec(
+            name="confirm_add_to_cart",
+            description=(
+                "Call in the visitor's turn right after you asked whether to add an offered "
+                "product (propose_add_to_cart), when they answer. The server checks their own "
+                "words: a clear yes or 'add it' adds it to the shop's cart; anything else does "
+                "not. Say it was added only when the result says added_to_cart: true."
+            ),
+            args=ConfirmAddArgs,
+            authority="edit",
+            group="cart",
+            handler=confirm_add_to_cart,
+            requires=frozenset({"catalog", "cart"}),
         ),
         ToolSpec(
             name="open_page",

@@ -34,7 +34,10 @@ WIDGET_LINES: dict[WidgetMode, str] = {
     "ambient": _NO_PRODUCTS,
     "compact": _NO_PRODUCTS,
     "standard": "the widget shows 2-3 small product cards under your reply",
-    "expanded": "full agent space; products and comparisons show inside the chat",
+    "expanded": (
+        "the workspace covers the website; products, quick view, comparison, cart and "
+        "checkout show inside the chat"
+    ),
 }
 
 PageFormat = Literal["lines_v1", "lines_min", "json_v1"]
@@ -122,17 +125,21 @@ def _lines(
     if visible:
         more = len(page.visible) - len(visible)
         suffix = f" (+{more} more below)" if more > 0 else ""
-        lines.append(f"visible products, screen order{suffix}:")
+        # Expanded: the listing is behind the workspace; its order still resolves "the
+        # second one on the page", but the visitor does not see it now.
+        hidden = page.surface == "workspace"
+        where = "on the page behind the workspace (not seen now)" if hidden else "visible"
+        lines.append(f"{where} products, screen order{suffix}:")
         lines += [_item_line(item, catalog, rich, prices) for item in visible]
         in_view = [str(item.position) for item in visible if item.in_view]
-        if in_view and len(in_view) < len(visible):
+        if in_view and len(in_view) < len(visible) and not hidden:
             lines.append("on screen now: " + ", ".join(in_view))
         if rich and not prices:
             lines.append("prices and stock: not shown here; ask get_product or search_products")
     if page.product:
         lines.append("product page open: " + _product_line(page, catalog))
     if page.capabilities and page.capabilities.quick_view:
-        lines.append("The shop supports quick view; expanded mode does not present it.")
+        lines.append("The shop supports quick view.")
     if (qv := page.quick_view) is not None:
         variant = f", selected variant {qv.variant_id}" if qv.variant_id else ""
         image = f", image {qv.image}" if qv.image else ""
@@ -149,8 +156,11 @@ def _lines(
         lines.append(f"cart: {page.cart_count} items")
     if page.recent:
         lines.append("recent: " + " → ".join(page.recent))
-    if page.widget:
-        lines.append(f"Widget mode: {page.widget} — {WIDGET_LINES[page.widget]}.")
+    if page.surface == "workspace":
+        cards = ", ".join(page.workspace_cards) or "none"
+        lines.append(f"Cards the visitor sees in the workspace now, in order: {cards}.")
+    if mode := page.presentation_mode or page.widget:
+        lines.append(f"Widget mode: {mode} — {WIDGET_LINES[mode]}.")
     return lines
 
 

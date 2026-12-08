@@ -1,7 +1,8 @@
 """How a search reaches the site's listing, and the agent's own order beside the page's.
 
-- show_products says whether the listing may be the site's own filters (`filter`) or must be
-  exactly the agent's products in its order (`exact_ids`), from what the host declares;
+- show_products uses the site's own listing (`filter`) whenever its filters, search words and
+  order can say the same, and exactly the agent's products (`exact_ids`) only as a last resort;
+- several categories asked together are one native listing; the recommendation is framed in it;
 - deals (on_sale) are a real filter, never dropped;
 - the turn's recommendation set is kept with the session and read back as "your order",
   apart from the page's screen order;
@@ -31,11 +32,12 @@ from vagent.domain.ui_commands import HighlightProducts, ShowProducts
 from vagent.observability.measurement import TurnRecord
 
 KITRA_HOST = HostCapabilities(
-    filters=["category", "brand", "min_price", "max_price", "in_stock", "on_sale"],
+    filters=["query", "category", "brand", "min_price", "max_price", "in_stock", "on_sale"],
     sorts=["featured", "price_asc", "price_desc", "newest"],
     exact_ids=True,
     page_size=16,
 )
+NO_WORDS = KITRA_HOST.model_copy(update={"filters": KITRA_HOST.filters[1:]})
 IDS = ["NB-PH-003", "NB-PH-002"]
 SHOP = Scope(tenant_id="demo", site_id="demo-electronics")
 
@@ -53,12 +55,12 @@ def shown(
 @pytest.mark.parametrize(
     ("search", "by_query", "policy"),
     [
-        # Filters and an order the listing has: its own listing (it may list more).
+        # Filters, words and an order the listing has: its own listing (it may list more).
         (SearchFilters(category="smartphones", brand="samsung", sort="price_asc"), False, "filter"),
         (SearchFilters(max_price=1500, on_sale=True), False, "filter"),
-        # Words, an order or a filter it lacks: exactly the agent's products, in its order.
-        (SearchFilters(query="noise cancelling", category="smartphones"), True, "exact_ids"),
-        (SearchFilters(category="smartphones"), True, "exact_ids"),  # query not forwarded
+        (SearchFilters(query="noise cancelling", category="smartphones"), True, "filter"),
+        (SearchFilters(category="smartphones,headphones"), False, "filter"),
+        # An order or a filter it lacks: exactly the agent's products, in its order.
         (SearchFilters(category="smartphones", sort="rating"), False, "exact_ids"),
         (SearchFilters(category="smartphones", color="black"), False, "exact_ids"),
     ],
@@ -77,6 +79,10 @@ def test_a_host_without_exact_lists_or_with_fewer_filters_is_planned_by_what_it_
     assert shown(on_sale, brand_only).match_policy == "exact_ids"
     assert shown(on_sale, no_exact).match_policy == "filter"  # its closest; the ack names misses
     assert shown(SearchFilters(query="x"), None).match_policy == "exact_ids"
+    assert shown(SearchFilters(query="x"), NO_WORDS).match_policy == "exact_ids"
+    assert shown(SearchFilters(category="smartphones"), NO_WORDS, by_query=True).match_policy == (
+        "exact_ids"
+    )
     assert shown(SearchFilters(brand="samsung"), None).match_policy == "filter"
 
 
@@ -101,7 +107,7 @@ def test_the_recommendation_is_the_reply_order_else_the_result_order() -> None:
     page = PageState(view="listing", route="/shop", capabilities=KITRA_HOST)
     live = InteractionDispatcher(CATALOG, "SAR", page, live_cues=True)
     initial, candidates = live.on_events([found])
-    assert isinstance(initial, ShowProducts) and initial.match_policy == "exact_ids"
+    assert isinstance(initial, ShowProducts) and initial.match_policy == "filter"
     assert isinstance(candidates, HighlightProducts) and candidates.product_ids == ids
 
     text = InteractionDispatcher(CATALOG, "SAR", page)
@@ -109,10 +115,9 @@ def test_the_recommendation_is_the_reply_order_else_the_result_order() -> None:
     assert text.recommended == ids
     expected = [ids[2], ids[0], ids[1]]
     reply = ", then ".join(CATALOG.get(i).name.en for i in expected)
-    exact, highlight = text.on_reply(reply, final=True)
-    assert isinstance(exact, ShowProducts) and exact.match_policy == "exact_ids"
+    (highlight,) = text.on_reply(reply, final=True)  # framed in the listing; no new page
     assert isinstance(highlight, HighlightProducts)
-    assert exact.product_ids == highlight.product_ids == text.recommended == expected
+    assert highlight.product_ids == text.recommended == expected
 
     browse = InteractionDispatcher(CATALOG, "SAR", None)
     found = ProductsFound(
@@ -120,6 +125,34 @@ def test_the_recommendation_is_the_reply_order_else_the_result_order() -> None:
     )
     browse.on_events([found])
     assert browse.recommended == []
+
+
+@pytest.mark.anyio
+async def test_headphones_and_phones_is_one_native_listing_with_the_picks_framed_in_it(
+    kitra: CatalogService,  # noqa: F811
+) -> None:
+    session = Session(
+        session_id="s" * 16, tenant_id="test", site_id="kitra", created_at=datetime.now(UTC)
+    )
+    ctx = ToolContext("kitra", session, "en", catalog=kitra, message="headphones and phones")
+    args = SearchProductsArgs(category="audio-headphones", category_2="phones", limit=10)
+    output = await search_products(args, ctx)
+    (event,) = output.events
+    assert isinstance(event, ProductsFound) and not event.browse
+    assert event.search.category == "audio-headphones,phones"
+    every = [
+        p for p in kitra.catalog.products if p.category in ("audio-headphones", "phones-smartphone")
+    ]
+    assert event.total == len(every) > 10
+
+    page = PageState(view="listing", route="/shop", capabilities=KITRA_HOST)
+    turn = InteractionDispatcher(kitra, "SAR", page)
+    (listing,) = turn.on_events([event])
+    assert isinstance(listing, ShowProducts) and listing.match_policy == "filter"
+    picks = [event.product_ids[4], event.product_ids[0], event.product_ids[7]]
+    reply = "I'd take " + ", then ".join(kitra.get(i).name.en for i in picks)
+    (highlight,) = turn.on_reply(reply, final=True)
+    assert isinstance(highlight, HighlightProducts) and highlight.product_ids == picks
 
 
 def test_the_agents_order_is_read_apart_from_the_screen_order() -> None:

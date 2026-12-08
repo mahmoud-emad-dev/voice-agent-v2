@@ -313,9 +313,13 @@ def test_only_the_edit_tools_can_change_the_cart_or_order() -> None:
     # The model may read and propose; only the edit tools below have an effect.
     authority = {spec.name: spec.authority for spec in SHOP_TOOLS.specs}
     assert set(authority.values()) <= {"read", "proposal", "edit"}
-    # edit: reversible line edits, and confirm_order, which places an order only when the
-    # visitor's own next turn confirms the read-out (domain/spoken_confirmation decides).
-    assert [name for name, a in authority.items() if a == "edit"] == ["edit_cart", "confirm_order"]
+    # edit: reversible line edits, and confirm_order / confirm_add_to_cart, which act only
+    # when the visitor's own next turn says yes (domain/spoken_confirmation decides).
+    assert [name for name, a in authority.items() if a == "edit"] == [
+        "edit_cart",
+        "confirm_order",
+        "confirm_add_to_cart",
+    ]
     assert [name for name, a in authority.items() if a == "proposal"] == [
         "propose_add_to_cart",
         "request_return",

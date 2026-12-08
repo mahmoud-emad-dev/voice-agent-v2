@@ -214,3 +214,31 @@ async def test_claims_outlive_a_restart_and_a_cut_off_send_never_resends() -> No
     # ... and, once settled, no longer blocks a new confirmation (revalidated as usual).
     assert (await place(restarted, shop, revision, "key-new-0001")).status == "placed"
     assert shop.orders == 2
+
+
+def test_the_cart_token_travels_in_the_body_so_a_proxy_cannot_drop_it(tmp_path: Any) -> None:
+    # A proxy forwarded only an allow-list of headers: the old X-Shop-Cart header never
+    # arrived, every read failed and the checkout showed no items, only "that did not work".
+    from fastapi.testclient import TestClient
+
+    from tests.conftest import Visitor
+    from vagent.adapters.outbound.llm.fake import FakeTextModel
+    from vagent.config import Settings
+    from vagent.main import create_app
+
+    settings = Settings(_env_file=None, observability={"turn_ledger_path": tmp_path / "t.jsonl"})
+    with TestClient(create_app(settings, FakeTextModel())) as client:
+        shops = client.app.state.commerce  # type: ignore[attr-defined]
+        shops["demo-electronics"] = FakeShop()
+        visitor = Visitor(client, "demo-electronics")
+        read = visitor.post("/api/v1/checkout/view", json={"shop_cart": "cart-token-1"})
+        missing = visitor.post("/api/v1/checkout/view", json={})
+        edit = visitor.post(
+            "/api/v1/checkout/cart",
+            json={"shop_cart": "cart-token-1", "op": "set_quantity", "value": "k1", "quantity": 3},
+        )
+        del shops["demo-electronics"]  # not a real shop: nothing to close at shutdown
+    assert read.status_code == 200, read.text
+    assert [line["quantity"] for line in read.json()["view"]["lines"]] == [2]
+    assert missing.status_code == 422
+    assert edit.status_code == 200 and edit.json()["view"]["lines"][0]["quantity"] == 3

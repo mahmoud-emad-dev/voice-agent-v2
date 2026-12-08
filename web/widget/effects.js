@@ -281,8 +281,8 @@ export class Effects {
 
   /** The agent's search on the page. `match_policy` filter: the site's listing with these filters
    * (it may list more, in its own order); exact_ids: exactly these products in this order. A
-   * filter listing that lacks some of the agent's products gives way to the exact set when the
-   * host can show one, never to a wider listing. The ack says which products the page shows
+   * filter listing the host cannot apply gives way to the exact set when the host can show one;
+   * products a native listing lacks are reported missing, never swapped for another page. The ack says which products the page shows
    * (rendered cards), which it lacks, and whether the chat cards were in sight. */
   async showProducts(command) {
     this.clear(); // the list is about to change: old rings would point at nothing
@@ -308,7 +308,9 @@ export class Effects {
     }
     const lacks = (r) => wanted.filter((id) => !r?.ok || !(r.product_ids || []).includes(id));
     let note = "";
-    if (!command.browse && policy === "filter" && wanted.length && lacks(result).length && this.host.capabilities?.exact_ids) {
+    // Last resort only: the host could not apply the filters at all. A native listing that
+    // lacks some products stays; the ack names them missing.
+    if (!command.browse && policy === "filter" && wanted.length && !result?.ok && this.host.capabilities?.exact_ids) {
       note = `; filters listed ${wanted.length - lacks(result).length}/${wanted.length}${result?.ok ? "" : ` (${result?.error})`}, exact set shown`;
       result = await this.host.showSearch(search, { ...extra, match_policy: "exact_ids" });
     }

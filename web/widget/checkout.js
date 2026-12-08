@@ -2,6 +2,7 @@
 // The server owns prices, discounts, delivery, payment options and the order; this only shows
 // its answers. An order is placed by the Place order
 // click, or by the visitor's own spoken or typed confirmation, which the server checks.
+import { shopCartChanged } from "./host.js";
 import { formatMoney } from "./render.js";
 
 const COPY = {
@@ -86,7 +87,7 @@ export class GuidedCheckout {
     if (step === "placed") { // a spoken confirmation the shop accepted: the same thank-you
       Object.assign(this, { order: { order_id: orderId, lines: this.view?.lines || [] }, step: 0, armed: false, busy: "", message: "" });
       sessionStorage.removeItem(KEY);
-      window.jQuery?.(document.body).trigger("wc_fragment_refresh");
+      shopCartChanged();
       this.changed?.();
       return this.render();
     }
@@ -94,14 +95,14 @@ export class GuidedCheckout {
     this.order = null;
     this.busy = this.t.loading;
     this.render();
-    await this.load(this.api.checkout(this.payment ? `?payment_method=${encodeURIComponent(this.payment)}` : ""));
+    await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }));
     // Resume: skip steps already valid (details complete, a delivery option chosen).
     if (!this.resumed && this.step === 0 && sessionStorage.getItem(KEY)) this.step = this.firstOpenStep();
     this.resumed = true;
     this.armed = false;
     if (step === "cart") {
       this.step = 0;
-      window.jQuery?.(document.body).trigger("wc_fragment_refresh"); // the shop's own cart drawer
+      shopCartChanged(); // the shop's own cart drawer
       this.changed?.();
     } else if (step === "review") {
       this.step = this.firstOpenStep();
@@ -148,7 +149,7 @@ export class GuidedCheckout {
     const ok = await this.load(this.api.checkout("/cart", { ...body, payment_method: this.payment }),
                                body.op === "apply_coupon" ? this.t.couponBad : undefined);
     if (ok) {
-      window.jQuery?.(document.body).trigger("wc_fragment_refresh"); // the shop's own cart drawer
+      shopCartChanged(); // the shop's own cart drawer
       this.changed?.();
     }
   }
@@ -300,7 +301,7 @@ export class GuidedCheckout {
       const card = button(`va-option${m === this.payment ? " selected" : ""}`, "", async () => {
         this.events.actions += 1;
         this.payment = m;
-        await this.load(this.api.checkout(`?payment_method=${encodeURIComponent(m)}`));
+        await this.load(this.api.checkout("/view", { payment_method: m }));
       });
       card.dataset.method = m;
       card.setAttribute("role", "radio");
@@ -401,7 +402,7 @@ export class GuidedCheckout {
       this.placeKey = null;
       this.step = 0;
       sessionStorage.removeItem(KEY);
-      window.jQuery?.(document.body).trigger("wc_fragment_refresh");
+      shopCartChanged();
       this.changed?.();
     } else if (status === "stale" || status === "incomplete") {
       this.placeKey = null; // a new review needs a new confirmation

@@ -83,6 +83,7 @@ class CartService:
         quantity: int,
         variant: str | None,
         commerce: CommercePort | None = None,
+        asked_in: str = "",
     ) -> CartProposal:
         """An exact, available line for the product; raises CatalogError if there is none."""
         options = options_in(catalog.get(product_id), variant or "", catalog)
@@ -90,7 +91,10 @@ class CartService:
         if commerce is not None:
             line = await live_line(commerce, catalog, line)
         proposal = CartProposal(
-            proposal_id=secrets.token_urlsafe(12), line=line, created_at=self._clock()
+            proposal_id=secrets.token_urlsafe(12),
+            line=line,
+            created_at=self._clock(),
+            asked_in=asked_in,
         )
 
         def add(session: Session) -> Session:

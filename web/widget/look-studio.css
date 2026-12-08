@@ -68,11 +68,7 @@
 
 /* ---- voice stage: thin ink band; orange wave, state, // disc, mute and × ---------------- */
 :host([data-look="studio"]) .stage { order: 1; height: 168px; border: 0; background: var(--va-ink); color: #fff; overflow: hidden; }
-:host([data-look="studio"]) .stage::before { content: ""; position: absolute; inset-inline: 0; top: 74px; height: 56px; translate: 0 -50%;
-  background: var(--va-wave) 0 50% / 240px 100% repeat-x; pointer-events: none;
-  transform: scaleY(calc(0.12 + var(--va-level, 0) * 1.7)); }
-:host([data-look="studio"][data-phase="thinking"]) .stage::before { opacity: .5; }
-:host([data-look="studio"][data-muted]:not([data-phase="speaking"])) .stage::before { opacity: .25; }
+/* The orange wave is drawn by visualizer.js (calm, tapered, smoothed to the real level). */
 :host([data-look="studio"]) .stage .face { display: none; }
 :host([data-look="studio"]) .stage canvas { position: absolute; inset: 0; pointer-events: none; }
 :host([data-look="studio"]) .stage-orb { position: absolute; inset: 0; border-radius: 0; }
@@ -157,7 +153,6 @@
 :host([data-look="studio"][data-view="expanded"]) .stage { order: 6; height: 150px; margin: 0 20px; border-radius: 28px;
   box-shadow: 0 0 0 20px var(--va-canvas), 0 6px 14px #1515151a; }
 :host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end), :host([data-look="studio"][data-view="expanded"]) .stage-orb::after, :host([data-look="studio"][data-view="expanded"]) .stage-orb::before { top: 64px; }
-:host([data-look="studio"][data-view="expanded"]) .stage::before { top: 64px; }
 :host([data-look="studio"][data-view="expanded"]) :is(.panel, header) { background: var(--va-canvas); }
 :host([data-look="studio"][data-view="expanded"]) header { color: var(--va-ink); border-block-end: 1px solid var(--va-hair); }
 :host([data-look="studio"][data-view="expanded"]) :is(.close, .minimise, .expand) { color: var(--va-ink); }

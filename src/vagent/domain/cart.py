@@ -48,6 +48,8 @@ class CartProposal(BaseModel):
     proposal_id: str
     line: CartLine
     created_at: datetime
+    # The visitor's words of the turn that offered it: a spoken "yes" must be a later turn.
+    asked_in: str = ""
     # Set once by the first accepted confirmation; a repeat gets the same outcome.
     confirmed_with: str | None = None
     # Commerce sites: the effect in the shop's cart. pending: sent (or about to be);

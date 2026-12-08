@@ -246,7 +246,7 @@ class UIAckRecord(BaseModel):
     @field_serializer("acks")
     def _compact(self, acks: list[UIAck]) -> list[dict[str, Any]]:
         # The product facts (shown, missing, policy) exist only for product commands.
-        extra = {"shown", "missing", "policy", "cards_visible", "timing", "final"}
+        extra = {"shown", "missing", "policy", "cards_visible", "timing", "final", "surface"}
         return [
             {k: v for k, v in a.model_dump(mode="json").items() if k not in extra or v is not None}
             for a in acks

@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from vagent.domain.page import PageState, ProductId
+from vagent.domain.page import PageState, ProductId, Surface
 from vagent.domain.ui_commands import UICommand
 
 Role = Literal["user", "assistant"]
@@ -212,6 +212,8 @@ class UIAck(BaseModel):
     timing: HighlightTiming | None = None
     # A late presentation outcome supersedes the earlier ack for this sequence.
     final: bool | None = None
+    # The surface the command was presented on (the command's own `surface`, echoed).
+    surface: Surface | None = None
 
 
 class UIAckRequest(BaseModel):

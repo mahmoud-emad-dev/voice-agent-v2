@@ -181,6 +181,8 @@ _PAGE_GIST = {
     "product",
     "cart_count",
     "widget",
+    "presentation_mode",
+    "workspace_cards",
 }
 # Card outcomes that took effect: what is true of them now, and who can still change them.
 _DONE = {
