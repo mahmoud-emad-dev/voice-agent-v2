@@ -55,6 +55,7 @@ SALES = RoleProfile(
             "compare_products",
             "focus_criterion",
             "next_comparison_criterion",
+            "previous_comparison_criterion",
             "close_comparison",
             "remember_preference",
             "forget_preference",

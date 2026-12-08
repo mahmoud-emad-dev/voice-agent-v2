@@ -15,7 +15,7 @@ const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 const MARKED = "[data-kitra-region]";
 const GUESSED = ["aside", "[role=complementary]", "form:has(input[type=checkbox])", "fieldset:has(input[type=checkbox])",
                  "[class*=filter]", "[data-product-id]:not(article, :has(img))"].join(",");
-const BLOCKED = 0.06; // share of a footprint over important regions that counts as covering them
+export const BLOCKED = 0.06; // share of a footprint over important regions that counts as covering them
 
 /** The rectangles of the page's important regions in view, plus any extra elements (the
  * products being discussed). A guessed region wider than half the screen is a page wrapper,

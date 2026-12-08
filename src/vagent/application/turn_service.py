@@ -812,6 +812,11 @@ class TurnService:
         rendered, page_source = None, "none"
         if page is None:
             page, rendered, page_source = await self._page(site, session, request)
+            if request.page is not None:
+                # The tools read the page from this session object, loaded before the page
+                # was saved: without this they saw the previous turn's page (no comparison
+                # open yet, so "previous" was refused).
+                session = session.model_copy(update={"page": request.page})
         else:
             page_source = "text"
         summary = None

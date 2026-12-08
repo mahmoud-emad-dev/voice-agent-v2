@@ -151,6 +151,9 @@ export class Effects {
       if (this.rings.length && wait > 0) await new Promise((resolve) => setTimeout(resolve, wait));
       if (this.cut.has(where.turn)) return { status: "cancelled", detail: "interrupted" };
     }
+    // A recommendation naming products the listing's chat cards lack carries their cards:
+    // those are the chat's cards for this reply (the page and its rings follow below).
+    if (command.type === "highlight_products" && command.cards?.length) this.showCard({ kind: "strip", cards: command.cards });
     const stale = await this.stale(command, await where.ticket);
     if (stale) {
       // The products still reach the chat; only the page is left as the visitor set it.
@@ -257,6 +260,13 @@ export class Effects {
       type === "navigate" && !["quick_view", "cart", "guided_checkout"].includes(command.page);
     if (!behind) return null;
     const ours = o.openedBy(turn);
+    // Pointing at a product the open comparison already shows (a later turn talking about the
+    // compared pair) keeps the comparison: it is the view of those products.
+    const compared = [...(this.comparison?.productElements?.keys() ?? [])];
+    const ids = command.product_ids ?? (command.product_id ? [command.product_id] : []);
+    if (o.open().includes("comparison") && !ours.includes("comparison") && ids.length &&
+        ["highlight_products", "show_product_preview"].includes(type) && ids.every((id) => compared.includes(id)))
+      return "comparison";
     await o.closeAll(`${type} needs what it covers`, ours);
     return ours.length && PACED.has(type) ? ours[0] : null;
   }

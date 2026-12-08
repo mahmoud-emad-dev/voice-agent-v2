@@ -129,6 +129,17 @@ class CheckoutService:
             return None
         assert payment is not None
         revision = view.revision(payment)
+        earlier = self._readouts.get(_digest(handle))
+        if (
+            earlier is not None
+            and earlier.revision == revision
+            and earlier.payment_method == payment
+            and earlier.asked_in != asked_in
+        ):
+            # The same order read out again (the model reviews once more before confirming):
+            # the visitor already heard it in an earlier turn, so their "confirm" now answers
+            # that question. A fresh read-out would make it a same-turn answer and re-ask.
+            return earlier
         readout = ReadOut(
             revision=revision,
             payment_method=payment,

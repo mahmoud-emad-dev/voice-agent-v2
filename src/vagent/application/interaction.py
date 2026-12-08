@@ -77,6 +77,7 @@ from vagent.domain.ui_commands import (
     Navigate,
     NextComparisonCriterion,
     OpenCart,
+    PreviousComparisonCriterion,
     ProductCard,
     QuickViewCommand,
     ShowCartProposal,
@@ -195,6 +196,12 @@ class InteractionDispatcher:
                 return [FocusCriterion(**target.model_dump(), surface=self._surface)]
             case ComparisonMoved(action="next_comparison_criterion", comparison_id=comparison_id):
                 return [NextComparisonCriterion(comparison_id=comparison_id, surface=self._surface)]
+            case ComparisonMoved(
+                action="previous_comparison_criterion", comparison_id=comparison_id
+            ):
+                return [
+                    PreviousComparisonCriterion(comparison_id=comparison_id, surface=self._surface)
+                ]
             case ComparisonMoved(action="close_comparison", comparison_id=comparison_id):
                 return [CloseComparison(comparison_id=comparison_id, surface=self._surface)]
             case QuickViewRequested():

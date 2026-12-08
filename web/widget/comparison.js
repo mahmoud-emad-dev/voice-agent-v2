@@ -90,6 +90,7 @@ const validPayload = (c) => {
       r.values.every((v) => v == null || typeof v === "string"));
 };
 
+const sameProducts = (a, b) => a.length === b.length && a.every((id) => b.includes(id));
 const normalize = (value) => value?.trim().toLowerCase().replace(/\s+/g, " ") || null;
 const differs = (row) => new Set(row.values.map(normalize).filter(Boolean)).size > 1;
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -127,7 +128,7 @@ export class Comparison {
   dismiss() {
     if (!this.command && !this.open) return;
     this.revision += 1;
-    this.command = null;
+    this.command = this.aliases = null;
     this.criterion = this.productId = null;
     this.suspended = false;
     this.resumeButton.hidden = true;
@@ -187,12 +188,20 @@ export class Comparison {
     if (type === "show_comparison") {
       if (!validPayload(command)) return { status: "failed", detail: "invalid comparison data" };
       if (this.quickViewOpen()) return { status: "stale", detail: "quick view is open" };
-      const filters = this.command?.comparison_id === command.comparison_id && this.filtered;
+      // The same products again (the agent rebuilt the comparison on screen, e.g. for "next"):
+      // it is the same comparison, so it keeps its row and filter, and its earlier ids still
+      // address it (a step the same turn sends with the old id applies here).
+      const prev = this.command, same = !!prev && sameProducts(prev.product_ids, command.product_ids);
+      const filters = (same || prev?.comparison_id === command.comparison_id) && this.filtered;
+      const kept = same ? { criterion: this.criterion, productId: this.productId } : {};
+      this.aliases = same ? new Set([...(this.aliases ?? []), prev.comparison_id]) : new Set();
+      this.aliases.delete(command.comparison_id);
       this.command = command;
       this.automatic = false;
       this.manualUntil = 0;
-      this.criterion = this.productId = null;
       this.filtered = !!filters;
+      this.criterion = this.visibleRows().some((r) => r.criterion === kept.criterion) ? kept.criterion : null;
+      this.productId = command.product_ids.includes(kept.productId) ? kept.productId : null;
       this.render();
       this.resume();
       if (this.open) this.dialog.querySelector("[data-comparison-action=close]").focus({ preventScroll: true });
@@ -206,10 +215,19 @@ export class Comparison {
       this.dismiss();
       return { status: "done", detail: c.comparison_id };
     }
-    if (!c || c.comparison_id !== command.comparison_id) return { status: "stale", detail: "comparison changed" };
+    if (!c || c.comparison_id !== command.comparison_id && !this.aliases?.has(command.comparison_id)) {
+      return { status: "stale", detail: "comparison changed" };
+    }
     if (this.quickViewOpen()) return { status: "stale", detail: "quick view is open" };
-    const criterion = type === "next_comparison_criterion" ? this.step(1)
-      : type === "previous_comparison_criterion" ? this.step(-1) : command.criterion;
+    const stepping = type === "next_comparison_criterion" ? 1 : type === "previous_comparison_criterion" ? -1 : 0;
+    const criterion = stepping ? this.step(stepping) : command.criterion;
+    // Past the first or last row: nothing to move to, but the comparison the agent talks about
+    // is shown (it may have stepped aside for the chat), and the ack says why it did not move.
+    if (stepping && !criterion) {
+      this.resume();
+      this.change();
+      return { status: "skipped", detail: stepping < 0 ? "already at the first criterion" : "already at the last criterion" };
+    }
     const productId = command.product_id;
     if (criterion && !this.visibleRows().some((r) => r.criterion === criterion)) {
       return { status: "skipped", detail: "criterion unavailable or filtered" };

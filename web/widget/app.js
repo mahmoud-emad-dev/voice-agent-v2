@@ -11,7 +11,7 @@ import { Effects, PACED, QUICK_VIEW, configureLook } from "./effects.js";
 import { HighlightCues, textPacing, textQuickCues } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
-import { Placement, importantRegions } from "./placement.js";
+import { BLOCKED, Placement, covered as regionShare, importantRegions } from "./placement.js";
 import { Reveal, formatMoney, textDirection } from "./render.js";
 import { Failure, Outbox, Status, fromError, fromStreamError, recover } from "./runtime.js";
 import { AgentApi } from "./stream.js";
@@ -309,9 +309,14 @@ class AgentWidget extends HTMLElement {
     this.following = true;
     this.ui.log.addEventListener("scroll", () => {
       const log = this.ui.log;
+      if (!log.clientHeight) return; // folded or under a comparison: no place to keep
       this.following = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
       this.ui.jump.hidden = this.following || log.childElementCount < 2; // the welcome alone needs no way down
     }, { passive: true });
+    // While a comparison shows, the log has no size (compact bar, or hidden in the workspace)
+    // and the browser brings it back at its old place: the reply and the compared pair's cards
+    // added meanwhile would sit below older listings. Back in sight, follow the newest.
+    new ResizeObserver(() => { if (this.following && this.ui.log.clientHeight) this.scrollLog(); }).observe(this.ui.log);
     this.ui.jump.addEventListener("click", () => this.scrollLog(true));
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
@@ -1910,6 +1915,10 @@ class AgentWidget extends HTMLElement {
     const covered = (left, right) =>
       elements.filter((e) => { const r = e.getBoundingClientRect(); return r.left < right && r.right > left; }).length;
     const flipped = innerWidth - panel.right; // the panel's left edge on the other side
+    // Never onto the page's own controls (the bag's summary and checkout button, filters, a
+    // buy box): auto placement chose this side to keep them clear.
+    const there = { left: flipped, right: flipped + panel.width, top: panel.top, bottom: panel.bottom };
+    if (regionShare(importantRegions(), there) > BLOCKED) return;
     if (covered(flipped, flipped + panel.width) < covered(panel.left, panel.right)) {
       this.dataset.dock = this.dataset.dock === "flip" ? "" : "flip";
     }

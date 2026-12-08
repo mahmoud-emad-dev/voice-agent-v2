@@ -134,7 +134,7 @@ def test_total_budget_drops_in_policy_order_and_keeps_policy_and_user() -> None:
     sections = [POLICY, SITE, SUMMARY, turns(8, words=20), PAGE, USER]
     required = sum(s.tokens for s in (POLICY, SITE, USER))
     small = ContextBudget(
-        total=required + SUMMARY.tokens + 60,
+        total=required + PAGE.tokens + 68,  # two turns (66) and the page fit, the summary not
         site_profile=200,
         session_summary=200,
         recent_turns=1000,
@@ -145,12 +145,13 @@ def test_total_budget_drops_in_policy_order_and_keeps_policy_and_user() -> None:
     context = assemble(sections, small)
 
     by_name = {s.name: s for s in context.sections}
-    assert not by_name["page"].included  # dropped first
-    assert by_name["recent"].trimmed == "over total budget"
+    assert by_name["page"].included  # the screen now outlasts older turns and the summary
+    assert not by_name["summary"].included
+    assert by_name["recent"].trimmed == "over total budget" and by_name["recent"].messages == 2
     assert context.estimated_tokens <= small.total
     assert by_name["core"].included and by_name["message"].included and by_name["site"].included
 
-    # With even less room the summary goes, then the remaining turns.
+    # With even less room the summary and the page go, then the remaining turns.
     tiny = ContextBudget(
         total=required, site_profile=200, session_summary=200, recent_turns=1000, page_context=200
     )

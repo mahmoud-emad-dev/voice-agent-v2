@@ -24,6 +24,7 @@ const COPY = {
     failed: "That did not work. Please try again.", couponBad: "This code cannot be used on your cart.",
     done: "Thank you! Your order is placed.", orderNo: (n) => `Order #${n}`, nextSteps: "A confirmation is on its way to your email.",
     deliverTo: "Deliver to", payWith: "Payment", keepShopping: "Continue shopping",
+    choosePayment: "Choose a payment method to continue.",
   },
   ar: {
     title: "إتمام الطلب", close: "إغلاق", native: "استخدم صفحة الدفع في المتجر",
@@ -42,6 +43,7 @@ const COPY = {
     failed: "لم ينجح ذلك. حاول مرة أخرى.", couponBad: "لا يمكن استخدام هذا الكود على سلتك.",
     done: "شكرًا لك! تم تأكيد طلبك.", orderNo: (n) => `طلب رقم ${n}`, nextSteps: "ستصلك رسالة التأكيد على بريدك.",
     deliverTo: "التوصيل إلى", payWith: "الدفع", keepShopping: "متابعة التسوق",
+    choosePayment: "اختر طريقة الدفع للمتابعة.",
   },
 };
 const FIELDS = ["first_name", "last_name", "email", "phone", "address_1", "city", "postcode"];
@@ -109,9 +111,19 @@ export class GuidedCheckout {
     } else if (step === "review") {
       this.step = this.firstOpenStep();
       this.armed = this.step === 4;
+      // The agent asked to place it but no payment is chosen (its review says missing:
+      // payment): the same hint as Continue gives, on the choices.
+      if (this.step === 3) return this.askPayment();
     }
     this.render();
     if (this.armed) this.dialog.querySelector(".va-place")?.focus();
+  }
+
+  /** No payment chosen at the payment step: say so beside the choices and focus the first. */
+  askPayment() {
+    this.payHint = true;
+    this.render();
+    this.dialog.querySelector(".va-option[data-method]")?.focus();
   }
 
   /** Into the workspace when it shows (named mount: place() is the order). */
@@ -179,6 +191,7 @@ export class GuidedCheckout {
   go(step) {
     this.step = Math.max(0, Math.min(4, step));
     this.message = "";
+    this.payHint = false;
     this.save();
     this.render();
   }
@@ -331,6 +344,13 @@ export class GuidedCheckout {
       group.append(card);
     }
     body.append(group);
+    if (this.payHint && !this.payment) {
+      const hint = el("p", "va-checkout-error va-pay-hint", t.choosePayment);
+      hint.id = "va-pay-hint";
+      hint.setAttribute("role", "alert");
+      group.setAttribute("aria-describedby", hint.id);
+      body.append(hint);
+    }
   }
 
   renderReview(body) {
@@ -403,7 +423,7 @@ export class GuidedCheckout {
       this.events.actions += 1;
       if (!(await this.load(this.api.checkout("/details", { address, payment_method: this.payment })))) return;
     }
-    if (this.step === 3 && !this.payment) return;
+    if (this.step === 3 && !this.payment) return this.askPayment();
     this.go(this.step + 1);
   }
 

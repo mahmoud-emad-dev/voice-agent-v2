@@ -26,6 +26,7 @@ S Pen under 3500" must not list watches and earbuds as matches.
 """
 
 import asyncio
+import contextlib
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -52,8 +53,9 @@ from vagent.application.services.catalog import (
 )
 from vagent.application.services.product_notes import ProductNotes, product_notes
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
+from vagent.domain.cart import CartLine, CartProposal
 from vagent.domain.catalog import PolicyBook, Product
-from vagent.domain.checkout import CheckoutLine, CheckoutView
+from vagent.domain.checkout import PLACE_ORDER_S, CheckoutLine, CheckoutView
 from vagent.domain.commerce import (
     CommerceError,
     EffectOutcomeUnknown,
@@ -537,6 +539,7 @@ class ProductReview(BaseModel):
     against: str  # "<id> <name>" of the product it was researched against
     findings: list[str]  # "criterion: this product (other: the alternative's)"
     advice: list[str] = []  # when this product suits whom, and its trade-off
+    faq: list[str] = []  # "question → answer" the research answers for this pair
     sources: list[str]
     avoid: str | None = None
 
@@ -561,6 +564,7 @@ def _reviews(p: Product, ctx: ToolContext) -> list[ProductReview] | None:
                     for a in pair.advice
                     if a.sku == p.id
                 ],
+                faq=[f"{qa.q.get(ctx.lang)} → {qa.a.get(ctx.lang)}" for qa in pair.faq],
                 sources=[src.title for src in pair.sources],
                 avoid=pair.avoid,
             )
@@ -836,6 +840,32 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     # lost while the reply said "added". Their yes confirms the earlier offer instead.
     if (earlier := _answered_offer(args.product_id, ctx)) is not None:
         return await confirm_add_to_cart(ConfirmAddArgs(proposal_id=earlier), ctx)
+    # The same offer still waiting from an earlier turn: asked to check out, the model offered
+    # it once more and the checkout never opened. No second card; it is told to act instead.
+    if (same := _pending_offer(args, ctx)) is not None:
+        line = same.line
+        return ToolOutput(
+            ProposalResult(
+                proposal_id=same.proposal_id,
+                name=line.name,
+                options=line.options or None,
+                quantity=line.quantity,
+                unit_price=line.unit_price,
+                note="Already offered and still waiting; do not offer it again. Do what their "
+                "message asks now (to check out: review_order); the Add button stays on its card.",
+            )
+        )
+    # Already a line of their cart: "make the charger three" was offered as 3 more and a yes
+    # left 4. No new offer; the model sets the line to the total they asked for.
+    if (held := await _in_cart(args, ctx)) is not None:
+        return ToolOutput(
+            InCartResult(
+                product_id=held.product_id,
+                name=held.name,
+                options=held.options or None,
+                quantity_in_cart=held.quantity,
+            )
+        )
     proposal = await ctx.cart.propose(
         _catalog(ctx),
         ctx.session.key,
@@ -888,6 +918,56 @@ class ConfirmAddResult(BaseModel):
     cart_count: int | None = None
     reason: str | None = None
     note: str
+
+
+class InCartResult(BaseModel):
+    product_id: str
+    name: str
+    options: dict[str, str] | None = None
+    quantity_in_cart: int
+    added_to_cart: Literal[False] = False
+    note: str = (
+        "Already in their cart: nothing was offered or added. To change how many, call "
+        'edit_cart set_quantity with the total they want ("make it three" = 3; "one more" '
+        "= the quantity in the cart + 1)."
+    )
+
+
+async def _in_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> CartLine | None:
+    """The visitor's cart line of exactly this product (and its chosen options), if any."""
+    catalog = _catalog(ctx)
+    product = catalog.find(args.product_id)
+    if product is None:
+        return None
+    cart = ctx.session.cart
+    if ctx.commerce is not None and ctx.shop_cart is not None:
+        # The shop owns the cart; the session's copy when it cannot be read.
+        with contextlib.suppress(CommerceError):
+            cart = mirror_cart(await ctx.commerce.read_cart(ctx.shop_cart), catalog)
+    options = options_in(product, args.variant or "", catalog) if args.variant else None
+    return next(
+        (
+            line
+            for line in cart.lines
+            if line.product_id == product.id and (options is None or line.options == options)
+        ),
+        None,
+    )
+
+
+def _pending_offer(args: ProposeAddToCartArgs, ctx: ToolContext) -> CartProposal | None:
+    """An unconfirmed offer of exactly this line made in an earlier turn of the visitor."""
+    catalog = _catalog(ctx)
+    product = catalog.find(args.product_id)
+    if product is None:
+        return None
+    options = options_in(product, args.variant or "", catalog)
+    for offer in reversed(ctx.session.proposals):
+        line = offer.line
+        if (line.product_id, line.quantity, line.options) == (product.id, args.quantity, options):
+            later = any(m.role == "user" and m.at > offer.created_at for m in ctx.session.messages)
+            return offer if not offer.confirmed_with and later else None
+    return None
 
 
 def _answered_offer(product_id: str, ctx: ToolContext) -> str | None:
@@ -1633,6 +1713,10 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=confirm_order,
             requires=frozenset({"shop"}),
+            # A shop takes 2-6 s to place an order (payment, stock and email hooks). The
+            # default 2 s cancelled the send midway; this outlasts the adapter's own checkout
+            # limit, so a slow shop ends as its "unknown", never as a cut-off send.
+            timeout_s=PLACE_ORDER_S + 5,
         ),
         ToolSpec(
             name="confirm_add_to_cart",

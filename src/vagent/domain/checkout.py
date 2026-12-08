@@ -15,6 +15,10 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+# How long placing an order may take at the shop (payment, stock and email hooks run then);
+# under a store's usual 60 s read limit. The spoken confirmation waits a little longer.
+PLACE_ORDER_S = 45.0
+
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")

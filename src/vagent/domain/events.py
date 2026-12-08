@@ -182,7 +182,9 @@ class ComparisonShown(_Event):
 
 class ComparisonMoved(_Event):
     kind: Literal["comparison_moved"] = "comparison_moved"
-    action: Literal["next_comparison_criterion", "close_comparison"]
+    action: Literal[
+        "next_comparison_criterion", "previous_comparison_criterion", "close_comparison"
+    ]
     comparison_id: str
 
 

@@ -24,7 +24,9 @@ from vagent.application.prompts import Fragment, PromptRegistry
 from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.comparison import COMPARISON_TOOLS
 from vagent.application.tools.docs import DOCS_TOOLS
+from vagent.application.tools.quick_view import QUICK_VIEW_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.turn_service import (
@@ -109,7 +111,9 @@ def make_service(
         record=records.append,
         catalogs=CATALOGS if catalogs is None else catalogs,
         policies=load_policies(load_sites()),
-        tools=ToolRunner(SHOP_TOOLS + DOCS_TOOLS, max_rounds=max_rounds),
+        tools=ToolRunner(
+            SHOP_TOOLS + DOCS_TOOLS + QUICK_VIEW_TOOLS + COMPARISON_TOOLS, max_rounds=max_rounds
+        ),
         commerce=commerce,
         docs=docs,
         router=router,

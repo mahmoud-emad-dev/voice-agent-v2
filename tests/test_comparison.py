@@ -6,14 +6,27 @@ import pytest
 from pydantic import TypeAdapter, ValidationError
 
 from tests.test_tools import CATALOG, VOCAB, call, session, tools
+from tests.test_turn_service import make_service
+from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.application.interaction import InteractionDispatcher
+from vagent.application.ports import ToolCall
 from vagent.application.services.comparison import resolve_comparison
 from vagent.application.tools.comparison import COMPARISON_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
+from vagent.domain.comparison import ComparisonState
+from vagent.domain.events import ComparisonShown
+from vagent.domain.page import PageState
 from vagent.domain.reviews import ReviewBook
-from vagent.domain.ui_commands import ShowComparison, ShowProducts, UICommand
+from vagent.domain.turns import TurnRequest
+from vagent.domain.ui_commands import (
+    PreviousComparisonCriterion,
+    ShowComparison,
+    ShowProducts,
+    UICommand,
+)
+from vagent.observability.measurement import TurnRecord
 
 pytestmark = pytest.mark.anyio
 SONY, BOSE, BOSE_2 = "NB-HP-002", "NB-SP-004", "NB-SP-003"
@@ -145,6 +158,12 @@ REVIEWS = ReviewBook.model_validate(
                         "tradeoff": {"en": "Less isolation", "ar": "عزل أقل"},
                     }
                 ],
+                "faq": [
+                    {
+                        "q": {"en": "With glasses?", "ar": "مع نظارة؟"},
+                        "a": {"en": "Start with Bose", "ar": "ابدأ ببوز"},
+                    }
+                ],
             }
         ]
     }
@@ -206,6 +225,7 @@ async def test_a_product_looked_up_carries_its_review_findings_against_the_other
     assert review["against"].startswith(SONY) and review["sources"] == ["RTINGS"]
     assert review["findings"][0] == "Comfort · reviewer: Comfort edge (other: Check the seal)"
     assert review["advice"] == ["Pressure — Less isolation"]
+    assert review["faq"] == ["With glasses? → Start with Bose"]  # a follow-up's answer
     plain = await call(tools(), "get_product", {"product_id": BOSE})
     assert "reviews" not in plain
 
@@ -220,3 +240,56 @@ async def test_an_unclear_name_beside_an_exact_one_means_the_product_of_the_same
     alone = {"product_ids": "Apple AirPods, Bose SoundLink", "criteria": "price"}
     refused = await call(t, "compare_products", alone, "c2")
     assert refused["error"] == "unknown_product" and "NB-EB-001" in refused["hint"]
+
+
+async def test_previous_and_next_step_the_comparison_on_screen_whatever_id_is_sent() -> None:
+    open_one = ComparisonState(
+        comparison_id="CMP-open", product_ids=[SONY, BOSE], criteria=["price", "weight"],
+        presentation="guided",
+    )  # fmt: skip
+    page = PageState(view="compare", route="/", comparison=open_one)
+    t = tools(COMPARISON_TOOLS, sess=session().model_copy(update={"page": page}))
+    # The model sent the id of a comparison it had just opened again: the one on screen moves.
+    await call(t, "previous_comparison_criterion", {"comparison_id": "CMP-reopened"})
+    (back,) = InteractionDispatcher(catalog=CATALOG, currency="SAR", page=None).on_events(
+        t.executions[-1].events
+    )
+    assert isinstance(back, PreviousComparisonCriterion) and back.comparison_id == "CMP-open"
+
+
+@pytest.mark.anyio
+async def test_a_turn_controls_the_comparison_its_own_page_says_is_open() -> None:
+    records: list[TurnRecord] = []
+    step = ToolCall("c", "previous_comparison_criterion", {"comparison_id": "CMP-open"})
+    model = FakeTextModel(scripts=[[[step], "Back to price."]])
+    open_one = ComparisonState(
+        comparison_id="CMP-open", product_ids=[SONY, BOSE], criteria=["price", "weight"],
+        presentation="guided",
+    )  # fmt: skip
+    page = PageState(view="compare", route="/", lang="en", comparison=open_one)
+
+    # The first page the session sees: the tools must read it, not the session's older one.
+    result = await make_service(model, records, tools=True).handle(
+        TurnRequest(site_id="demo-electronics", message="previous", page=page)
+    )
+
+    assert records[0].tool_calls[0].status == "ok"
+    assert [c.type for c in result.ui] == ["previous_comparison_criterion"]
+
+
+async def test_comparing_the_pair_on_screen_shows_it_again_under_its_own_id() -> None:
+    open_one = ComparisonState(
+        comparison_id="CMP-open", product_ids=[SONY, BOSE], criteria=["price", "weight"],
+        presentation="guided",
+    )  # fmt: skip
+    page = PageState(view="compare", route="/", comparison=open_one)
+    t = tools(COMPARISON_TOOLS, sess=session().model_copy(update={"page": page}))
+    # "Bring it back" (or a "next" taken for a new request): the same comparison is shown
+    # again, so the widget resumes it on its row; a fresh id would reset or replace it.
+    args = {"criteria": "price", "presentation": "guided"}
+    result = await call(t, "compare_products", {"product_ids": f"{BOSE},{SONY}", **args})
+    assert result["comparison_id"] == "CMP-open" and "shown again" in result["note"]
+    (shown,) = t.executions[-1].events
+    assert isinstance(shown, ComparisonShown) and shown.comparison.comparison_id == "CMP-open"
+    other = await call(t, "compare_products", {"product_ids": f"{SONY},{BOSE_2}", **args}, "c2")
+    assert other["comparison_id"] != "CMP-open" and t.executions[-1].events

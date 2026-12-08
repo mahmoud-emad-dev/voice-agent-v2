@@ -18,6 +18,7 @@ from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry,
 from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.cart import Cart, CartLine
 from vagent.domain.catalog import PolicyBook
+from vagent.domain.checkout import PLACE_ORDER_S
 from vagent.domain.sessions import Scope, Session
 from vagent.domain.ui_commands import UI_COMMAND_TYPES, UICommand
 
@@ -424,3 +425,9 @@ async def test_an_arabic_turn_gets_the_shops_arabic_names() -> None:
     assert found["products"][0]["name_ar"] == "سماعات Sony WH-1000XM3"
     english = await call(tools(), "search_products", {"query": "Sony WH-1000XM3"})
     assert "name_ar" not in english["products"][0]  # English turns: no second name
+
+
+def test_placing_an_order_outlasts_the_shops_own_checkout_limit() -> None:
+    # A shop takes seconds to place an order; the default 2 s cut the send off midway.
+    spec = next(s for s in SHOP_TOOLS.specs if s.name == "confirm_order")
+    assert spec.timeout_s > PLACE_ORDER_S

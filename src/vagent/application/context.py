@@ -110,10 +110,12 @@ class ContextBudget:
     """Token budgets (estimated). None means no budget of its own for that kind.
 
     Policy and the current user input are never dropped; the request validation bounds the
-    user input. Over the total, the assembler drops in this order: page context, older
-    recent turns down to `min_recent_messages`, the session summary, the visitor's
-    preferences, the remaining turns, then the optional shop category labels (slugs
-    remain in the tool enums).
+    user input. Over the total, the assembler drops in this order: the optional shop
+    category labels (slugs remain in the tool enums), older recent turns down to
+    `min_recent_messages`, the session summary, the visitor's preferences, the page
+    context, then the remaining turns. The page goes late: it is what is on the visitor's
+    screen now (an open comparison, the cards in their order), and without it the model
+    answered from the conversation as if nothing were open.
     """
 
     total: int
@@ -241,7 +243,7 @@ def _fit_total(slots: list[_Slot], budget: ContextBudget) -> None:
                 slot.dropped, slot.trimmed = True, "over total budget"
 
     turns = next((slot for slot in slots if slot.section.kind == "recent_turns"), None)
-    drop("page_context")
+    drop("shop_categories")
     if turns and total() > budget.total:
         excess = total() - budget.total
         _trim_turns(
@@ -249,10 +251,10 @@ def _fit_total(slots: list[_Slot], budget: ContextBudget) -> None:
         )
     drop("session_summary")
     drop("visitor_preferences")
+    drop("page_context")
     if turns and total() > budget.total:
         excess = total() - budget.total
         _trim_turns(turns, _slot_tokens(turns) - excess, 0, "over total budget")
-    drop("shop_categories")
     if total() > budget.total:
         raise ContextOverflow(f"required context needs {total()} tokens, budget {budget.total}")
 

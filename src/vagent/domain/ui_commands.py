@@ -251,12 +251,20 @@ class NextComparisonCriterion(ComparisonTarget, _OnSurface):
     type: Literal["next_comparison_criterion"] = "next_comparison_criterion"
 
 
+class PreviousComparisonCriterion(ComparisonTarget, _OnSurface):
+    type: Literal["previous_comparison_criterion"] = "previous_comparison_criterion"
+
+
 class CloseComparison(ComparisonTarget, _OnSurface):
     type: Literal["close_comparison"] = "close_comparison"
 
 
 ComparisonCommand = Annotated[
-    ShowComparison | FocusCriterion | NextComparisonCriterion | CloseComparison,
+    ShowComparison
+    | FocusCriterion
+    | NextComparisonCriterion
+    | PreviousComparisonCriterion
+    | CloseComparison,
     Field(discriminator="type"),
 ]
 COMPARISON_COMMAND_TYPES = frozenset(

@@ -135,14 +135,14 @@ async def test_an_unknown_offer_or_a_later_turn_adds_nothing() -> None:
 
 async def test_a_yes_the_model_answers_with_a_fresh_offer_still_adds_the_earlier_one() -> None:
     shop = Shop()
-    sess, pid = await shop.offer()
+    sess, _ = await shop.offer()
     again = {"product_id": "NB-PH-001", "variant": "256"}
     added, events = await shop.turn(sess, "yes", "propose_add_to_cart", again)
     assert added["added_to_cart"] is True and await shop.count(sess) == 1
     assert [e.kind for e in events] == ["cart_edited"]  # no second offer card
-    # A new request for the product (not a yes) is a new offer, as before.
-    offer, _ = await shop.turn(sess, "and one more of the phone", "propose_add_to_cart", again)
-    assert offer["added_to_cart"] is False and offer["proposal_id"] != pid
+    # One more of a product now in the cart is a quantity edit, not a second offer.
+    more, _ = await shop.turn(sess, "and one more of the phone", "propose_add_to_cart", again)
+    assert more["added_to_cart"] is False and more["quantity_in_cart"] == 1
 
 
 async def test_changing_an_offer_before_it_is_added_says_it_is_still_only_an_offer() -> None:
@@ -152,3 +152,28 @@ async def test_changing_an_offer_before_it_is_added_says_it_is_still_only_an_off
     offer, _ = await shop.turn(sess, "make it three", "propose_add_to_cart", three)
     assert offer["added_to_cart"] is False and offer["replaces_earlier_offer"] is True
     assert offer["quantity"] == 3 and await shop.count(sess) == 0
+
+
+async def test_the_same_offer_still_waiting_is_not_offered_again() -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    again = {"product_id": "NB-PH-001", "variant": "256"}
+    # Asked to check out with the offer pending: no second card, and nothing is added.
+    result, events = await shop.turn(sess, "يلا نكمل الطلب", "propose_add_to_cart", again)
+    assert result["proposal_id"] == pid and "do not offer it again" in result["note"]
+    assert not events and await shop.count(sess) == 0
+
+
+async def test_a_quantity_for_a_product_already_in_the_cart_is_not_a_new_offer() -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    await shop.turn(sess, "yes", "confirm_add_to_cart", {"proposal_id": pid})
+    # "make it three" offered as 3 more, and a yes, left 4: now nothing is offered or added.
+    three = {"product_id": "NB-PH-001", "variant": "256", "quantity": 3}
+    result, events = await shop.turn(sess, "make it three", "propose_add_to_cart", three)
+    assert result["quantity_in_cart"] == 1 and "set_quantity" in result["note"]
+    assert not events and await shop.count(sess) == 1
+    # Another option of the same product is a new line: offered as usual.
+    other = {"product_id": "NB-PH-001", "variant": "512"}
+    offered, _ = await shop.turn(sess, "and the 512 too", "propose_add_to_cart", other)
+    assert offered["added_to_cart"] is False and "proposal_id" in offered

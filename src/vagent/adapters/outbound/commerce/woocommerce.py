@@ -41,6 +41,7 @@ import httpx2
 import structlog
 
 from vagent.domain.checkout import (
+    PLACE_ORDER_S,
     Address,
     CartOp,
     CheckoutLine,
@@ -73,7 +74,7 @@ from vagent.domain.commerce import (
 logger = structlog.stdlib.get_logger("vagent.woo")
 
 STORE = "/wp-json/wc/store/v1"
-CHECKOUT_S = 45.0  # under the store's own 60 s read limit
+CHECKOUT_S = PLACE_ORDER_S  # under the store's own 60 s read limit
 REST = "/wp-json/wc/v3"
 PAGE_SIZE = 100  # the most either API returns per page
 MAX_RETRY_AFTER_S = 1.0  # a longer pause asked for by a 429 fails the read instead

@@ -112,3 +112,20 @@ async def test_a_double_confirmation_places_one_order() -> None:
     second = await _answer(shop, service, "confirm the order")
     assert first.status == second.status == "placed" and shop.orders == 1
     assert first.order and second.order and first.order.order_id == second.order.order_id
+
+
+async def test_reading_the_same_order_out_again_keeps_the_question_they_answer() -> None:
+    shop, service = await _asked()
+    first = service.readout("cart-token")
+    # "Confirm the order" in the next turn: the model reviews once more, then confirms.
+    again = service.read_out("cart-token", checkout_view(shop.cart), "confirm the order")
+    assert again == first  # not a new question asked in this very turn
+    assert (await _answer(shop, service, "confirm the order")).status == "placed"
+
+
+async def test_a_changed_order_is_read_out_as_a_new_question() -> None:
+    shop, service = await _asked()
+    first = service.readout("cart-token")
+    await service.change(shop, "cart-token", "set_quantity", "k1", 3)
+    again = service.read_out("cart-token", checkout_view(shop.cart), "make it three")
+    assert again is not None and first is not None and again.revision != first.revision

@@ -35,6 +35,7 @@ class ReviewNotes(BaseModel):
 
 class CompareResult(Comparison):
     review: ReviewNotes | None = None
+    note: str | None = None
 
 
 class _Unclear(Exception):
@@ -173,12 +174,20 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         assert args.product_ids
         ids = await _resolve_all(ctx, args.product_ids.split(","))
     review, notes = _review_notes(ctx, ids)
+    # Asked to compare the products already compared on screen ("bring it back" after it
+    # stepped aside for the chat, or a "next" the model took for a new request): the open
+    # comparison is shown again under its own id, so the widget resumes it on its row
+    # instead of resetting or replacing it.
+    page = ctx.session.page
+    open_one = page.comparison if page else None
+    if open_one is not None and set(open_one.product_ids) != set(ids):
+        open_one = None
     comparison = await resolve_comparison(
         ctx.catalog,
         ids,
-        args.criteria.split(","),
-        args.presentation,
-        comparison_id="CMP-" + uuid4().hex,
+        open_one.criteria if open_one else args.criteria.split(","),
+        open_one.presentation if open_one else args.presentation,
+        comparison_id=open_one.comparison_id if open_one else "CMP-" + uuid4().hex,
         lang=ctx.lang,
         commerce=ctx.commerce,
         storefront=ctx.storefront,
@@ -190,6 +199,14 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         raise CatalogError(
             "bad_price_range", "Not all products have a known price within this budget"
         )
+    if open_one is not None:
+        note = (
+            "This comparison was already open; it is shown again where it was. To move through "
+            "it use next_comparison_criterion or previous_comparison_criterion; to close it "
+            "close_comparison."
+        )
+        result = CompareResult(**comparison.model_dump(), review=notes, note=note)
+        return ToolOutput(result, (ComparisonShown(comparison=comparison),))
     result = CompareResult(**comparison.model_dump(), review=notes)
     return ToolOutput(result, (ComparisonShown(comparison=comparison),))
 
@@ -204,8 +221,11 @@ def _control(action: str, args: type[ComparisonTarget], description: str) -> Too
     async def request(target: ComparisonTarget, ctx: ToolContext) -> ToolOutput:
         page = ctx.session.page
         current = page.comparison if page else None
-        if current is None or target.comparison_id != current.comparison_id:
-            raise CatalogError("unknown_section", "Use the comparison ID of the open overlay")
+        if current is None:
+            raise CatalogError("unknown_section", "No comparison is open on the screen")
+        # One comparison is on screen: "next" means that one, whatever id the model sent (it
+        # sent the id of one it had just opened again, and the step was refused).
+        target = target.model_copy(update={"comparison_id": current.comparison_id})
         if isinstance(target, ComparisonFocus):
             criterion = criterion_key(target.criterion) if target.criterion else None
             if (criterion is not None and criterion not in current.criteria) or (
@@ -249,6 +269,11 @@ COMPARISON_TOOLS = ToolRegistry(
         ),
         _control(
             "next_comparison_criterion", ComparisonTarget, "Advance the open comparison one row."
+        ),
+        _control(
+            "previous_comparison_criterion",
+            ComparisonTarget,
+            "Step the open comparison back one row.",
         ),
         _control("close_comparison", ComparisonTarget, "Close the open comparison on request."),
     )
