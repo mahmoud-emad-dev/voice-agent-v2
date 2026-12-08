@@ -71,15 +71,20 @@ export class Placement {
     const pos = this.moved ? this.saved : null;
     this.w.toggleAttribute("data-moved", !!pos);
     if (!pos) this.panel.style.inset = "";
-    else this.place(pos.x, pos.y);
+    else this.place(pos.x);
   }
 
-  place(x, y) {
+  /** Wider screens: the panel moves only sideways; it stays docked above the bottom edge
+   * (CSS sets its bottom) and is anchored on the widget's side, so it grows away from that
+   * edge (expanding on the right grows leftwards). y is kept in storage only for old spots. */
+  place(x) {
     const r = this.panel.getBoundingClientRect();
     if (!r.width) return; // hidden: placed when it opens
     const left = clamp(x, MARGIN, innerWidth - r.width - MARGIN);
-    const top = clamp(y, MARGIN, innerHeight - r.height - MARGIN);
-    this.panel.style.inset = `${Math.round(top)}px auto auto ${Math.round(left)}px`;
+    const s = this.panel.style;
+    s.inset = "";
+    if (this.w.dataset.side === "left") s.left = `${Math.round(left)}px`;
+    else s.right = `${Math.round(innerWidth - left - r.width)}px`;
   }
 
   save() {
@@ -95,12 +100,12 @@ export class Placement {
   }
 
   nudge(e) {
-    const step = { ArrowLeft: [-STEP, 0], ArrowRight: [STEP, 0], ArrowUp: [0, -STEP], ArrowDown: [0, STEP] }[e.key];
+    const step = { ArrowLeft: [-STEP, 0], ArrowRight: [STEP, 0] }[e.key];
     // In the text field Alt + arrows belong to the caret (word moves on a Mac).
     if (!e.altKey || !step || !this.movable || e.target.localName === "textarea") return;
     e.preventDefault();
     const r = this.panel.getBoundingClientRect();
-    this.place(r.left + step[0], r.top + step[1]);
+    this.place(r.left + step[0]);
     this.save();
   }
 
@@ -120,7 +125,7 @@ export class Placement {
       dragged = true;
       this.w.dataset.dragging = "";
       if (phone) this.panel.style.height = `${Math.max(0, r.height - dy)}px`;
-      else this.place(r.left + dx, r.top + dy);
+      else this.place(r.left + dx);
     };
     const up = (u) => {
       part.removeEventListener("pointermove", move);

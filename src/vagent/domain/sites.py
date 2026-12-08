@@ -167,6 +167,8 @@ class WidgetTheme(BaseModel):
     radius_px: int | None = Field(default=None, ge=0, le=28)
     # The physical side the launcher and panel start on; None: the page's reading side.
     side: Literal["left", "right"] | None = None
+    # The studio look's voice visual around its disc; None: the widget's default (ring).
+    visualizer: Literal["ring", "radial"] | None = None
 
 
 class Site(BaseModel):

@@ -1,105 +1,442 @@
-/* "studio", the default look: quiet and neutral, drawn in the site's own tokens (its ink,
-   accent, line, surface, font and radius: the bootstrap theme), so the assistant reads as
-   part of the shop rather than a widget on top of it. Solid surfaces, one accent, no glow
-   except where voice is live. Layout and views are widget.css; this file is only the look. */
+/* "studio", the default look: a full voice sheet. A thin ink top (window controls,
+   identity chip, language, and while voice is on the orange wave + state + controls), then a
+   light canvas sheet with rounded top corners holding the conversation and the composer.
+   In the expanded view the voice part moves to the bottom, above the composer.
+   Layout and views are widget.css; this file is only the look. */
 :host([data-look="studio"]) {
-  --va-surface: #f6f6f4;
-  --va-text: #141412;
-  --va-muted: #666661;
-  --va-accent: #141412;
-  --va-radius: 14px;
-  --va-accent-2: var(--va-accent);
-  --va-gradient: linear-gradient(var(--va-text), var(--va-text));
-  --va-glass: var(--va-bg);
-  --va-line: #dfdfdb;
-  --va-launcher-size: 56px;
+  --va-ink: #151515; --va-graphite: #292929; --va-chip: #2b2b2b; --va-canvas: #f5f5f3; --va-orange: #ff5917;
+  --va-hair: #e5e5e2; --va-soft: 0 3px 12px #24241709, 0 1px 3px #2424170b;
+  --va-bg: #ffffff; --va-surface: var(--va-canvas); --va-text: var(--va-ink); --va-muted: #73736f;
+  --va-accent: var(--va-orange); --va-accent-2: var(--va-orange); --va-accent-contrast: #fff;
+  --va-ring: var(--va-orange); --va-line: #dfdfdb; --va-radius: 30px; --va-ok: #29aa6a;
+  --va-gradient: linear-gradient(var(--va-ink), var(--va-ink)); --va-glass: var(--va-canvas);
+  --va-launcher-size: 56px; --va-panel-w: min(426px, calc(100vw - 40px));
+  --va-panel-h: min(724px, calc(100vh - var(--va-offset) - var(--va-above-launcher)));
+  --va-panel-w-xl: min(620px, calc(100vw - 40px));
+  --va-font: "DM Sans", Arial, "Noto Sans Arabic UI", system-ui, sans-serif;
+  /* The KITRA "//" mark, used as a mask so it takes the element's colour. */
+  --va-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 24'%3E%3Cpath d='M10 1h8L8 23H0zm12 0h8L20 23h-8z'/%3E%3C/svg%3E");
+  --va-wave: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 60' preserveAspectRatio='none'%3E%3Cpath d='M0 30C30 6 90 6 120 30S210 54 240 30' fill='none' stroke='%23ff5917' stroke-width='2.4' stroke-linecap='round'/%3E%3Cpath d='M0 30C30 48 90 48 120 30S210 12 240 30' fill='none' stroke='%23ff5917' stroke-opacity='.35' stroke-width='1.6'/%3E%3C/svg%3E");
+  font-family: var(--va-font);
 }
 
-/* ---- launcher: an ink disc with the assistant's mark; lit while voice is on (ambient) ---- */
-:host([data-look="studio"]) .launcher { background: var(--va-text); color: var(--va-bg);
-  box-shadow: 0 8px 24px rgb(20 20 18 / 0.22); }
-:host([data-look="studio"]) .launcher::before { display: none; }
-:host([data-look="studio"]) .launcher .orb { display: none; }
-:host([data-look="studio"]) .launcher .sparkle { display: block; width: 24px; height: 24px; }
-:host([data-look="studio"]) .launcher:hover { transform: translateY(-1px); box-shadow: 0 10px 28px rgb(20 20 18 / 0.28); }
-:host([data-look="studio"][data-view="ambient"]) .launcher { background: var(--va-accent);
-  box-shadow: 0 0 0 calc(4px + var(--va-level, 0) * 12px) color-mix(in srgb, var(--va-accent) 22%, transparent),
-              0 8px 24px rgb(20 20 18 / 0.22);
-  transition: box-shadow 90ms linear; }
-:host([data-look="studio"][data-view="ambient"][data-phase="speaking"]) .launcher { animation: va-studio-live 1.3s ease-in-out infinite; }
-:host([data-look="studio"][data-view="ambient"][data-muted]) .launcher { background: var(--va-muted); animation: none; }
-@keyframes va-studio-live {
-  50% { box-shadow: 0 0 0 12px color-mix(in srgb, var(--va-accent) 14%, transparent), 0 8px 24px rgb(20 20 18 / 0.22); }
-}
+/* ---- launcher: ink circle with the orange mark; × while open ------------------------------ */
+:host([data-look="studio"]) .launcher { background: var(--va-ink); color: #fff; box-shadow: 0 6px 16px #0002; }
+:host([data-look="studio"]) .launcher:hover { background: var(--va-graphite); transform: none; box-shadow: 0 7px 22px #0003; }
+:host([data-look="studio"]) .launcher::before, :host([data-look="studio"]) .launcher :is(.orb, .sparkle) { display: none; }
+:host([data-look="studio"]:not([data-avatar]):is([data-view="closed"], [data-view="ambient"], [data-view="compact"])) .launcher::after {
+  content: ""; position: absolute; inset: 0; margin: auto; width: 24px; height: 19px; background: var(--va-orange);
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"][data-view="ambient"]) .launcher { box-shadow: 0 0 0 calc(2px + var(--va-level, 0) * 10px) rgb(255 89 23 / 0.22), 0 6px 16px #0002; }
+:host([data-look="studio"]) .launcher-x { font-size: 30px; font-weight: 300; }
 
-/* ---- panel: a solid sheet with a hairline border ---------------------------------------- */
-:host([data-look="studio"]) .panel { background: var(--va-bg); border: 1px solid var(--va-line);
-  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 18px 48px rgb(20 20 18 / 0.16), 0 2px 6px rgb(20 20 18 / 0.06); }
+/* ---- panel: ink behind, the canvas sheet in front --------------------------------------- */
+:host([data-look="studio"]) .panel { background: var(--va-ink); border: 0; border-radius: 30px;
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  box-shadow: 0 18px 56px #2424171c, 0 4px 14px #2424170d, 0 0 0 1px #2424170a; }
 :host([data-look="studio"]) .panel::before { display: none; }
-:host([data-look="studio"]) header { gap: 6px; padding: 12px 10px 10px 14px; }
-:host([data-look="studio"]) header .orb { display: none; }
-:host([data-look="studio"]) h2 { font-size: 14px; font-weight: 600; }
-:host([data-look="studio"]) .status { font-size: 11.5px; }
-:host([data-look="studio"]) .langs { border-color: var(--va-line); border-radius: 8px; }
-:host([data-look="studio"]) .langs button { height: 24px; line-height: 24px; min-width: 28px; font-size: 11.5px; }
-:host([data-look="studio"]) .langs button[aria-pressed="true"] { background: var(--va-text); color: var(--va-bg); }
-/* Privacy as an icon (its words stay its accessible name). */
-:host([data-look="studio"]) .forget { width: 32px; height: 32px; border-radius: 50%; justify-content: center; text-decoration: none; }
+:host([data-look="studio"]) header { order: 0; position: relative; height: 62px; box-sizing: border-box; padding: 12px 14px 0;
+  gap: 2px; border: 0; color: #fff; background: var(--va-ink); }
+:host([data-look="studio"]) :is(.close, .minimise, .expand, .forget) { order: -1; width: 31px; height: 33px; border-radius: 50%;
+  background: none; color: #fff; text-decoration: none; }
+:host([data-look="studio"]) :is(.close, .minimise, .expand, .forget):hover { background: #383838; }
+:host([data-look="studio"]) .close { order: -4; font-size: 22px; font-weight: 300; }
+:host([data-look="studio"]) .minimise { order: -3; }
+:host([data-look="studio"]) .expand { order: -2; }
+:host([data-look="studio"]) .forget { display: grid; place-items: center; color: #9a9a95; }
 :host([data-look="studio"]) .forget svg { display: block; width: 16px; height: 16px; }
-:host([data-look="studio"]) .forget-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-:host([data-look="studio"]) :is(.forget, .close):hover { background: var(--va-surface); }
-:host([data-look="studio"]) .close { background: none; width: 32px; height: 32px; font-size: 20px; }
+:host([data-look="studio"]) .forget-text { display: none; }
+/* Identity chip, centred: the mark disc (.orb) and the name block read as one pill. */
+:host([data-look="studio"]) header .orb { position: absolute; inset-inline-start: 50%; translate: calc(-50% - 52px) 0;
+  width: 34px; height: 34px; top: 12px; border-radius: 50%; background: var(--va-ink); box-shadow: 0 0 0 5px var(--va-chip); animation: none; }
+:host([data-look="studio"]) header .orb::after { content: ""; position: absolute; inset: 0; margin: auto; width: 55%; height: 55%;
+  background: var(--va-orange); -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) header > div { flex: none; position: absolute; inset-inline-start: 50%; top: 7px; translate: -36% 0;
+  height: 44px; box-sizing: border-box; padding-inline: 32px 18px; border-radius: 40px; background: var(--va-chip);
+  display: flex; flex-direction: column; justify-content: center; z-index: 0; max-width: 220px; }
+:host([data-look="studio"]:dir(rtl)) header > div { translate: 36% 0; }
+:host([data-look="studio"]:dir(rtl)) header .orb { translate: calc(50% + 52px) 0; }
+:host([data-look="studio"]) header .orb { z-index: 1; }
+:host([data-look="studio"]) h2 { font-size: 14px; line-height: 19px; font-weight: 700; letter-spacing: -.15px; color: #fff; }
+:host([data-look="studio"]) .status-row { margin: 0; gap: 5px; }
+:host([data-look="studio"]) .status { font-size: 11.5px; line-height: 16px; color: #ddd; }
+:host([data-look="studio"]) .conn { width: 7px; height: 7px; }
+:host([data-look="studio"]) .langs { order: 5; margin-inline-start: auto; border: 0; border-radius: 30px; background: #343434; padding: 3px; color: #ccc; }
+:host([data-look="studio"]) .langs button { min-width: 30px; height: 26px; border-radius: 30px; padding: 0 6px; font: 650 11px/26px var(--va-font); }
+:host([data-look="studio"]) .langs button[lang="ar"] { font-size: 14px; }
+:host([data-look="studio"]) .langs button[aria-pressed="true"] { background: #fff; color: var(--va-ink); }
 
-/* ---- conversation --------------------------------------------------------------------- */
-:host([data-look="studio"]) .log { padding: 14px 14px 10px; gap: 8px; }
-:host([data-look="studio"]) .msg { border-radius: 16px; font-size: 14px; line-height: 1.55; }
-:host([data-look="studio"]) .msg.assistant { background: var(--va-surface); color: var(--va-text); border: 0; box-shadow: none;
-  border-end-start-radius: 6px; }
-:host([data-look="studio"]) .msg.user { background: var(--va-text); color: var(--va-bg); box-shadow: none; border-end-end-radius: 6px; }
-:host([data-look="studio"]) .msg.welcome { background: var(--va-bg); border: 1px solid var(--va-line); box-shadow: none;
-  border-radius: var(--va-radius); padding: 14px 16px; border-inline-start: 3px solid var(--va-accent); }
-:host([data-look="studio"]) .msg.welcome.enter::after { display: none; }
-:host([data-look="studio"]) .msg.welcome.speaking { animation: none; border-color: var(--va-line);
-  border-inline-start-color: var(--va-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--va-accent) 14%, transparent); }
-:host([data-look="studio"]) .welcome-head { font-size: 14px; margin-bottom: 4px; }
-:host([data-look="studio"]) .welcome-wave { font-size: 16px; }
-:host([data-look="studio"]) .welcome-text { color: var(--va-muted); font-size: 13.5px; line-height: 1.6; }
+/* ---- voice stage: thin ink band; orange wave, state, // disc, mute and × ---------------- */
+:host([data-look="studio"]) .stage { order: 1; height: 168px; border: 0; background: var(--va-ink); color: #fff; overflow: hidden; }
+:host([data-look="studio"]) .stage::before { content: ""; position: absolute; inset-inline: 0; top: 74px; height: 56px; translate: 0 -50%;
+  background: var(--va-wave) 0 50% / 240px 100% repeat-x; pointer-events: none;
+  transform: scaleY(calc(0.35 + var(--va-level, 0) * 1.7)); transition: transform 90ms linear; animation: va-flow 3.2s linear infinite; }
+:host([data-look="studio"][data-phase="speaking"]) .stage::before { animation-duration: 1.6s; }
+:host([data-look="studio"][data-phase="thinking"]) .stage::before { opacity: .5; }
+:host([data-look="studio"][data-muted]) .stage::before { opacity: .25; transform: scaleY(.2); }
+:host([data-look="studio"]) .stage .face { display: none; }
+:host([data-look="studio"]) .stage canvas { position: absolute; inset: 0; pointer-events: none; }
+:host([data-look="studio"]) .stage-orb { position: absolute; inset: 0; border-radius: 0; }
+:host([data-look="studio"]) .stage-orb::after { content: ""; position: absolute; left: 50%; top: 74px; translate: -50% -50%;
+  width: 60px; height: 60px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff, #f1eeea 70%); transition: transform .2s;
+  box-shadow: 0 8px 18px #000a; }
+:host([data-look="studio"]) .stage { background: radial-gradient(60% 70% at 50% 44%, #3a2016 0%, var(--va-ink) 70%); }
+:host([data-look="studio"]) .stage-orb::before { content: ""; position: absolute; left: 50%; top: 74px; translate: -50% -50%; z-index: 1;
+  width: 26px; height: 21px; background: var(--va-orange); -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) .stage-orb:hover::after { transform: scale(1.05); }
+:host([data-look="studio"]) .stage-label { position: absolute; inset-block: auto 14px; inset-inline: 0; text-align: center; background: none;
+  font-size: 13px; font-weight: 600; color: #fff; letter-spacing: 0; pointer-events: none; }
+:host([data-look="studio"]) .stage-caption { display: none; }
+:host([data-look="studio"]) .stage-ctl { display: contents; }
+:host([data-look="studio"]) .stage :is(.vc-mute, .vc-end) { position: absolute; top: 74px; translate: 0 -50%; z-index: 2; }
+:host([data-look="studio"]) .stage .vc-mute { inset-inline-start: calc(50% - 96px); }
+:host([data-look="studio"]) .stage .vc-end { inset-inline-end: calc(50% - 96px); }
 
-/* ---- voice stage: small, the visualizer at the size of a control ------------------------ */
-:host([data-look="studio"]) .stage { height: 88px; background: none; border-block-end: 1px solid var(--va-line);
-  place-items: center start; padding-inline: 10px; }
-:host([data-look="studio"]) .stage-orb { width: 84px; height: 84px; }
-/* The state beside the visualizer, not over it. */
-:host([data-look="studio"]) .stage-label { inset-block: 0; inset-inline-start: 104px; display: flex; align-items: center;
-  padding: 0; background: none; color: var(--va-muted); font-size: 13px; font-weight: 500; }
-:host([data-look="studio"]) .stage-ctl { inset-block: 0; align-items: center; }
-:host([data-look="studio"][data-phase="speaking"]) .stage-label { color: var(--va-text); }
+/* Mute and end, everywhere: dark discs; mute shows the mark, end is a plain ×. */
+:host([data-look="studio"]) :is(.vc-mute, .vc-end) { width: 40px; height: 40px; border: 0; background: #353535; color: #fff; position: relative; }
+:host([data-look="studio"]) :is(.vc-mute, .vc-end) svg { display: none; }
+:host([data-look="studio"]) .vc-mute::after { content: ""; width: 16px; height: 13px; background: currentColor;
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) .vc-mute[aria-pressed="true"] { background: var(--va-orange); color: #fff; }
+:host([data-look="studio"]) .vc-mute[aria-pressed="true"]::before { content: ""; position: absolute; width: 22px; height: 2px; background: #fff; rotate: -45deg; }
+:host([data-look="studio"]) .vc-end::after { content: "×"; font-size: 24px; font-weight: 300; line-height: 1; }
+:host([data-look="studio"]) :is(.vc-mute, .vc-end):hover { background: #484848; }
+:host([data-look="studio"]) .dock :is(.vc-mute, .vc-end) { background: var(--va-ink); box-shadow: 0 4px 14px #0003; }
 
-/* ---- composer: voice first (the accent disc), typing beside it ------------------------- */
-:host([data-look="studio"]) form { margin: 0 12px 12px; padding: 6px; gap: 6px; border: 1px solid var(--va-line);
-  border-radius: calc(var(--va-radius) + 4px); background: var(--va-bg); align-items: flex-end; }
-:host([data-look="studio"]) form:focus-within { border-color: var(--va-text); }
-:host([data-look="studio"]) textarea { border: 0; background: none; padding: 9px 8px; font-size: 14px; }
-:host([data-look="studio"]) textarea:focus-visible { outline: none; }
-:host([data-look="studio"]) .mic { width: 40px; height: 40px; background: var(--va-accent); color: #fff; border: 0; }
-:host([data-look="studio"]) .mic[aria-pressed="true"] { background: var(--va-text); }
-:host([data-look="studio"]) .send { width: 40px; height: 40px; background: var(--va-surface); color: var(--va-text); border: 0; }
-:host([data-look="studio"]) .send:not(:disabled):hover { background: var(--va-text); color: var(--va-bg); }
+/* ---- the sheet ------------------------------------------------------------------------- */
+:host([data-look="studio"]) .handle { order: 2; display: flex; justify-content: center; align-items: center; flex: none; height: 22px;
+  background: var(--va-canvas); border-radius: 26px 26px 0 0; cursor: default; }
+:host([data-look="studio"]) .handle::before { content: ""; width: 40px; height: 4px; border-radius: 5px; background: #d5d5d1; }
+:host([data-look="studio"]) :is(.notice, .alert, .execution, .debug) { order: 3; }
+:host([data-look="studio"]) :is(.notice, .execution) { background: var(--va-canvas); color: var(--va-muted); }
+:host([data-look="studio"]) .alert { margin: 0; border-radius: 0; background: var(--va-canvas); border: 0; border-block-end: 1px solid var(--va-hair); }
+:host([data-look="studio"]) .log { order: 4; background: var(--va-canvas); padding: 4px 24px 6px; gap: 16px; font-size: 15px; scrollbar-width: none; }
+:host([data-look="studio"]) .jump { order: 5; background: var(--va-ink); color: #fff; border: 0; }
+:host([data-look="studio"]) form { order: 7; background: var(--va-canvas); border: 0; padding: 10px 20px 18px; margin: 0; }
 
-/* ---- compact bar ------------------------------------------------------------------------ */
-:host([data-look="studio"]) .pill { background: var(--va-bg); border: 1px solid var(--va-line); height: 46px; gap: 6px;
-  padding: 0 6px 0 14px; border-radius: 23px; -webkit-backdrop-filter: none; backdrop-filter: none;
-  box-shadow: 0 10px 28px rgb(20 20 18 / 0.16); max-width: min(360px, calc(100vw - 2 * var(--va-offset))); }
-:host([data-look="studio"]) .pill-dot { width: 10px; height: 10px; background: var(--va-accent); }
-:host([data-look="studio"]) .pill-label { color: var(--va-text); font-weight: 600; }
-:host([data-look="studio"]) .pill :is(.vc-mute, .vc-end) { width: 32px; height: 32px; }
+:host([data-look="studio"]) .msg { font-size: 15px; line-height: 1.8; box-shadow: none; border: 0; animation: none; }
+:host([data-look="studio"]) .msg.assistant { position: relative; background: none; padding: 0; padding-inline-start: 38px; max-width: 100%;
+  border-radius: 0; color: var(--va-ink); }
+:host([data-look="studio"]) .msg.assistant::before { content: ""; position: absolute; inset-inline-start: 0; top: 0; width: 28px; height: 28px;
+  border-radius: 50%; background: var(--va-ink); }
+:host([data-look="studio"]) .msg.assistant::after { content: ""; position: absolute; inset-inline-start: 7px; top: 8px; width: 14px; height: 12px;
+  background: var(--va-orange); -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) .msg.assistant.streaming:empty::after { content: "• • •"; position: static; display: inline-block; width: auto; height: auto;
+  -webkit-mask: none; mask: none; background: none; color: var(--va-muted); }
+:host([data-look="studio"]) .msg.assistant.interrupted { border: 0; opacity: .75; }
+:host([data-look="studio"]) .msg.user { background: #e9e9e6; color: var(--va-ink); border-radius: 18px; padding: 10px 17px; line-height: 1.6; }
+:host([data-look="studio"]) .msg.welcome { background: none; border: 0; padding-inline-start: 38px; }
+:host([data-look="studio"]) .welcome-head { font-weight: 700; }
+:host([data-look="studio"]) .welcome-actions { gap: 8px; margin-top: 11px; flex-wrap: wrap; }
+:host([data-look="studio"]) :is(.welcome-actions button, .msg.note button) { gap: 7px; font: 500 13px var(--va-font); color: var(--va-ink);
+  border: 1px solid #dededb; background: #fff; border-radius: 30px; padding: 6px 13px; box-shadow: none; }
+:host([data-look="studio"]) :is(.welcome-actions button, .msg.note button):hover { border-color: #bbb; box-shadow: var(--va-soft); }
+:host([data-look="studio"]) .card { background: #fff; border: 1px solid #e9e9e6; border-radius: 18px; padding: 9px; padding-inline-end: 15px;
+  gap: 13px; box-shadow: 0 2px 4px #15151504; margin-inline-start: 38px; }
+:host([data-look="studio"]) .card img { width: 56px; height: 56px; border-radius: 12px; background: #f6f6f4; }
+:host([data-look="studio"]) .card div { font-size: 13px; }
+:host([data-look="studio"]) .card strong { font-size: 15px; font-weight: 700; letter-spacing: -.25px; }
+:host([data-look="studio"]) .card button { color: var(--va-ink); }
+:host([data-look="studio"]) .card button.primary { background: var(--va-ink); color: #fff; border-radius: 40px; }
 
-/* A phone: the compact bar is the full-width peek bar (widget.css); only its colours here. */
-@media (max-width: 640px) {
-  :host([data-look="studio"]) .pill { max-width: none; height: calc(68px + env(safe-area-inset-bottom)); padding: 12px 14px env(safe-area-inset-bottom);
-    border-radius: var(--va-radius) var(--va-radius) 0 0; border-inline: 0; border-block-end: 0; }
+/* Composer: a white pill with an ink round send button. */
+:host([data-look="studio"]) form { display: flex; align-items: center; gap: 11px; }
+:host([data-look="studio"]) textarea { border: 1px solid #dfdfdb; border-radius: 36px; background: #fff; padding: 13px 18px;
+  font: 14px/1.5 var(--va-font); color: var(--va-ink); box-shadow: var(--va-soft); min-height: 50px; box-sizing: border-box; }
+:host([data-look="studio"]) textarea:focus-visible { outline: none; border-color: #85857e; }
+:host([data-look="studio"]) textarea::placeholder { color: #888884; }
+:host([data-look="studio"]) .send { width: 38px; height: 38px; background: var(--va-ink); color: #fff; border: 0; position: relative; }
+:host([data-look="studio"]) .mic { width: 38px; height: 38px; background: var(--va-canvas); color: var(--va-ink); border: 1px solid #dfdfdb; }
+:host([data-look="studio"]) .mic svg { display: none; }
+:host([data-look="studio"]) .mic::after { content: ""; width: 16px; height: 13px; background: currentColor;
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) .mic[aria-pressed="true"] { background: var(--va-orange); color: #fff; border-color: transparent; }
+
+/* ---- expanded: header on top, the voice band at the bottom above the composer -------- */
+:host([data-look="studio"][data-view="expanded"]) .stage { order: 6; height: 150px; margin: 0 20px; border-radius: 28px;
+  box-shadow: 0 0 0 20px var(--va-canvas), 0 6px 14px #1515151a; }
+:host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end), :host([data-look="studio"][data-view="expanded"]) .stage-orb::after, :host([data-look="studio"][data-view="expanded"]) .stage-orb::before { top: 64px; }
+:host([data-look="studio"][data-view="expanded"]) .stage::before { top: 64px; }
+:host([data-look="studio"][data-view="expanded"]) :is(.panel, header) { background: var(--va-canvas); }
+:host([data-look="studio"][data-view="expanded"]) header { color: var(--va-ink); border-block-end: 1px solid var(--va-hair); }
+:host([data-look="studio"][data-view="expanded"]) :is(.close, .minimise, .expand) { color: var(--va-ink); }
+:host([data-look="studio"][data-view="expanded"]) :is(.close, .minimise, .expand, .forget):hover { background: #1515150a; }
+:host([data-look="studio"][data-view="expanded"]) header > div { background: #fff; box-shadow: 0 4px 16px #2828200d; }
+:host([data-look="studio"][data-view="expanded"]) header .orb { box-shadow: 0 0 0 5px #fff; }
+:host([data-look="studio"][data-view="expanded"]) h2 { color: var(--va-ink); }
+:host([data-look="studio"][data-view="expanded"]) .status { color: var(--va-muted); }
+:host([data-look="studio"][data-view="expanded"]) .langs { background: #eaeae7; color: #666660; }
+:host([data-look="studio"][data-view="expanded"]) .handle { display: none; }
+:host([data-look="studio"][data-view="expanded"]) form { padding-top: 14px; }
+
+/* ---- compact: a dark capsule — expand, controls, live bars, state, orange disc ------------ */
+:host([data-look="studio"]) .pill { height: 64px; padding: 0 8px; gap: 7px; border: 0; border-radius: 44px; background: var(--va-ink); color: #fff;
+  -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 12px 34px #0003; min-width: 340px; }
+:host([data-look="studio"]) .pill-open { order: 2; gap: 10px; }
+:host([data-look="studio"]) .pill-open:focus-visible { outline-offset: -2px; border-radius: 40px; }
+:host([data-look="studio"]) .pill :is(.vc-mute, .vc-end) { order: 1; width: 38px; height: 38px; }
+:host([data-look="studio"]) .pill .vc-end { order: 0; }
+:host([data-look="studio"]) .pill-label { order: 1; color: #fff; font-size: 13px; font-weight: 600; white-space: nowrap; }
+:host([data-look="studio"]) .pill-caption { display: none; }
+:host([data-look="studio"]) .pill-open::before { content: ""; order: 0; flex: 1; min-width: 40px; height: calc(8px + var(--va-level, 0) * 26px); max-height: 34px;
+  background: repeating-linear-gradient(90deg, var(--va-orange) 0 3px, transparent 3px 7px);
+  -webkit-mask: radial-gradient(closest-side, #000 40%, transparent); mask: radial-gradient(closest-side, #000 40%, transparent);
+  transition: height 90ms linear; }
+:host([data-look="studio"]) .pill-dot { order: 2; width: 48px; height: 48px; background: var(--va-orange); position: relative; animation: none;
+  box-shadow: 0 0 0 calc(var(--va-level, 0) * 6px) rgb(255 89 23 / 0.3); }
+:host([data-look="studio"]) .pill-dot::after { content: ""; position: absolute; inset: 0; margin: auto; width: 22px; height: 17px; background: #fff;
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"][data-phase="error"]) .pill-dot { background: #555; }
+
+/* ---- greeting bubble ---------------------------------------------------------------- */
+:host([data-look="studio"]) .greeting { background: #fff; color: var(--va-ink); border: 1px solid #e8e8e5; border-radius: 22px; box-shadow: 0 12px 40px #19191012; }
+
+@keyframes va-breathe { 50% { scale: 1.06; } }
+@keyframes va-flow { to { background-position-x: 240px; } }
+@media (prefers-reduced-motion: reduce) {
+  :host([data-look="studio"]) .stage::before, :host([data-look="studio"]) .stage-orb::after, :host([data-look="studio"]) .pill-dot { animation: none; transition: none; }
+  :host([data-look="studio"]) .pill-open::before { transition: none; }
 }
 
+/* ---- composer as one white pill: text, the voice disc and send inside it ------------- */
+:host([data-look="studio"]) form { margin: 0 16px 16px; padding: 5px; gap: 6px; background: #fff; border: 1px solid #dfdfdb;
+  border-radius: 999px; box-shadow: 0 2px 10px rgb(21 21 21 / 0.05), 0 0 0 18px var(--va-canvas); }
+:host([data-look="studio"]) form:focus-within { border-color: #85857e; }
+:host([data-look="studio"]) textarea { border: 0; background: none; padding: 10px 12px; }
+:host([data-look="studio"]) .mic { display: grid; place-items: center; width: 40px; height: 40px; }
+:host([data-look="studio"]) .mic::after { content: none; }
+:host([data-look="studio"]) .mic::before { content: ""; width: 17px; height: 14px; background: currentColor;
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) .mic[aria-pressed="true"] { box-shadow: 0 0 0 calc(3px + var(--va-level, 0) * 8px) rgb(255 89 23 / 0.22); }
+/* The welcome card's talk button carries the mark too, never a microphone. */
+:host([data-look="studio"]) .welcome-talk svg { display: none; }
+:host([data-look="studio"]) .welcome-talk::before { content: ""; width: 14px; height: 11px; background: var(--va-orange);
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+/* Ink behind the sheet's rounded top, canvas behind its bottom corners. */
+:host([data-look="studio"]:not([data-view="expanded"])) .panel { background: linear-gradient(var(--va-ink) 0 50%, var(--va-canvas) 50%); }
+
+/* The visitor speaking tints the launcher and compact halos light; the assistant keeps orange. */
+:host([data-look="studio"][data-speaker="visitor"][data-view="ambient"]) .launcher { box-shadow: 0 0 0 calc(2px + var(--va-level, 0) * 10px) rgb(255 255 255 / 0.35), 0 6px 16px #0002; }
+:host([data-look="studio"][data-speaker="visitor"]) .mic[aria-pressed="true"] { box-shadow: 0 0 0 calc(3px + var(--va-level, 0) * 8px) rgb(200 200 196 / 0.45); }
+:host([data-look="studio"][data-speaker="visitor"]) .pill-open::before { filter: grayscale(1) brightness(1.6); }
+
+/* ---- expanded: the agent's own space — product cards as shop tiles, notes as quiet tags ---- */
+:host([data-look="studio"][data-view="expanded"]) .card { background: #fff; border: 0; border-radius: 14px; padding: 8px;
+  box-shadow: 0 0 0 1px rgb(21 21 21 / 0.06); }
+:host([data-look="studio"][data-view="expanded"]) .card img { background: var(--va-canvas); border-radius: 10px; mix-blend-mode: multiply; }
+:host([data-look="studio"][data-view="expanded"]) .card strong { font-size: 14.5px; letter-spacing: -0.02em; color: var(--va-ink); }
+:host([data-look="studio"][data-view="expanded"]) .card .price { font-size: 14px; font-weight: 700; color: var(--va-ink); }
+:host([data-look="studio"][data-view="expanded"]) .card button { height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid #e4e4e0;
+  background: #fff; color: var(--va-ink); font-weight: 700; font-size: 13px; }
+:host([data-look="studio"][data-view="expanded"]) .card button:hover { border-color: var(--va-ink); }
+:host([data-look="studio"][data-view="expanded"]) .card button.primary { background: var(--va-ink); border-color: var(--va-ink); color: #fff; }
+:host([data-look="studio"][data-view="expanded"]) .card.mini { flex-basis: 148px; }
+:host([data-look="studio"][data-view="expanded"]) .card.mini button { width: 100%; }
+:host([data-look="studio"][data-view="expanded"]) .msg.note { font-size: 12px; color: #6b6b66; }
+:host([data-look="studio"][data-view="expanded"]) .msg.note::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--va-orange); flex: none; }
+
+/* ---- compact bar: a voice ruler — fine ticks with a resting baseline, rounded tick ends ---- */
+:host([data-look="studio"]) .pill { padding: 0 8px 0 10px; }
+:host([data-look="studio"]) .pill-open::before { min-height: 6px;
+  background: repeating-linear-gradient(90deg, var(--va-orange) 0 3px, transparent 3px 6px); border-radius: 2px; }
+
+/* ---- launcher alive: a soft light ring that breathes while idle; voice states in the ring --- */
+:host([data-look="studio"]:not([data-avatar]):is([data-view="closed"], [data-view="ambient"])) .launcher::before {
+  display: block; content: ""; position: absolute; inset: -7px; border-radius: 50%; z-index: -1; pointer-events: none;
+  background: radial-gradient(closest-side, transparent 72%, rgb(255 89 23 / 0.28) 82%, transparent);
+  animation: va-glow 3.6s ease-in-out infinite; }
+:host([data-look="studio"][data-view="closed"]) .launcher { box-shadow: 0 0 0 1px rgb(255 89 23 / 0.35), 0 0 22px rgb(255 89 23 / 0.22), 0 6px 16px #0002; }
+@keyframes va-glow { 0%, 100% { scale: .94; opacity: .55; } 50% { scale: 1.08; opacity: 1; } }
+/* Ambient: the ring stops breathing and follows the real level of whoever speaks. */
+:host([data-look="studio"][data-view="ambient"]) .launcher::before { animation: none; transition: scale 90ms linear, opacity 90ms linear;
+  inset: -12px; scale: calc(0.9 + var(--va-level, 0) * 0.3); opacity: calc(0.35 + var(--va-level, 0) * 0.65); }
+/* Speaking (the assistant): slanted bars in the logo's slant around the disc, orange rings, the mark swelling. */
+:host([data-look="studio"][data-view="ambient"]:is([data-speaker="agent"], [data-phase="speaking"])) .launcher::before {
+  background: repeating-linear-gradient(110deg, var(--va-orange) 0 3px, transparent 3px 7px);
+  -webkit-mask: radial-gradient(closest-side, transparent 66%, #000 70%, #000 92%, transparent);
+  mask: radial-gradient(closest-side, transparent 66%, #000 70%, #000 92%, transparent); }
+:host([data-look="studio"][data-view="ambient"]:is([data-speaker="agent"], [data-phase="speaking"])) .launcher {
+  box-shadow: 0 0 0 calc(2px + var(--va-level, 0) * 6px) rgb(255 89 23 / 0.35), 0 0 0 calc(4px + var(--va-level, 0) * 18px) rgb(255 89 23 / 0.14), 0 6px 16px #0002; }
+:host([data-look="studio"][data-view="ambient"]) .launcher::after { transition: scale 90ms linear; scale: calc(1 + var(--va-level, 0) * 0.35); }
+/* Listening / hearing (the visitor): a calmer light ring on the visitor's level. */
+:host([data-look="studio"][data-view="ambient"][data-speaker="visitor"]:not([data-phase="speaking"])) .launcher::before {
+  background: radial-gradient(closest-side, transparent 74%, rgb(255 255 255 / 0.6) 82%, transparent); }
+:host([data-look="studio"][data-view="ambient"][data-speaker="visitor"]:not([data-phase="speaking"])) .launcher::after { scale: calc(1 + var(--va-level, 0) * 0.12); }
+/* Thinking: motion inside the disc only — the two slashes lean back and forth. */
+:host([data-look="studio"][data-view="ambient"][data-phase="thinking"]) .launcher::after,
+:host([data-look="studio"][data-phase="thinking"]) header .orb::after { animation: va-think 1.1s ease-in-out infinite; }
+@keyframes va-think { 0%, 100% { transform: skewX(0); opacity: 1; } 50% { transform: skewX(-14deg) translateX(2px); opacity: .55; } }
+/* Muted: still and dim. */
+:host([data-look="studio"][data-muted="true"][data-view="ambient"]) .launcher::before { opacity: .15; scale: 1; }
+:host([data-look="studio"][data-muted="true"][data-view="ambient"]) .launcher::after { scale: 1; opacity: .5; animation: none; }
+/* Header chip mark: swells with the assistant's voice, a light ring for the visitor. */
+:host([data-look="studio"]) header .orb::after { transition: scale 90ms linear; }
+:host([data-look="studio"]:is([data-speaker="agent"], [data-phase="speaking"])) header .orb::after { scale: calc(1 + var(--va-level, 0) * 0.4); }
+:host([data-look="studio"]:is([data-speaker="agent"], [data-phase="speaking"])) header .orb {
+  box-shadow: 0 0 0 5px var(--va-chip), 0 0 0 calc(5px + var(--va-level, 0) * 5px) rgb(255 89 23 / 0.45); }
+:host([data-look="studio"][data-speaker="visitor"]:not([data-phase="speaking"])) header .orb {
+  box-shadow: 0 0 0 5px var(--va-chip), 0 0 0 calc(5px + var(--va-level, 0) * 4px) rgb(255 255 255 / 0.3); }
+:host([data-look="studio"][data-muted="true"]) header .orb::after { scale: 1; opacity: .5; }
 @media (prefers-reduced-motion: reduce) {
-  :host([data-look="studio"]) .launcher, :host([data-look="studio"]) .panel { animation: none; transition: none; }
+  :host([data-look="studio"]) .launcher::before, :host([data-look="studio"]) .launcher::after, :host([data-look="studio"]) header .orb::after { animation: none; transition: none; }
+}
+
+/* ---- microphone: a plain mic line icon only on the mic on/off controls (slashed while muted) - */
+:host([data-look="studio"]) :is(.mic, .vc-mute) svg { display: block; width: 18px; height: 18px; }
+:host([data-look="studio"]) .vc-mute svg { width: 17px; height: 17px; }
+:host([data-look="studio"]) :is(.mic, .vc-mute)::before, :host([data-look="studio"]) :is(.mic, .vc-mute)::after { content: none; }
+:host([data-look="studio"]) .vc-mute { display: grid; place-items: center; }
+
+/* ---- bubbles: the assistant speaks on the sheet; the visitor's words sit in an ink bubble ---- */
+:host([data-look="studio"]) .msg.user { align-self: flex-end; max-width: 80%; background: var(--va-ink); color: #fff;
+  border-radius: 18px; border-end-end-radius: 6px; padding: 10px 16px; }
+:host([data-look="studio"]) .msg.user.interim { background: #3a3a3a; color: #ddd; }
+:host([data-look="studio"]) .msg.assistant { align-self: flex-start; color: var(--va-ink); }
+
+/* ---- privacy popover (from the privacy button) ------------------------------------------- */
+:host([data-look="studio"]) .privacy { position: absolute; top: 58px; inset-inline: 12px; z-index: 20; width: auto; max-width: 320px;
+  box-sizing: border-box; padding: 14px 16px; border-radius: 16px; background: #fff; color: var(--va-ink);
+  box-shadow: 0 14px 40px #0003, 0 0 0 1px #0000000d; text-align: start; }
+:host([data-look="studio"]) .privacy[hidden] { display: none; }
+:host([data-look="studio"]) .privacy strong { display: block; font-size: 14px; margin-bottom: 4px; }
+:host([data-look="studio"]) .privacy p { margin: 0 0 12px; font-size: 13px; line-height: 1.5; color: #5b5b56; }
+:host([data-look="studio"]) .privacy div { display: flex; flex-wrap: wrap; gap: 8px; }
+:host([data-look="studio"]) .privacy button { flex: 1 1 auto; padding: 0 12px; white-space: nowrap; height: 34px; border-radius: 10px; font: 600 12.5px var(--va-font); cursor: pointer;
+  border: 1px solid #dfdfdb; background: #fff; color: var(--va-ink); }
+:host([data-look="studio"]) .privacy .delete { background: var(--va-ink); border-color: var(--va-ink); color: #fff; }
+:host([data-look="studio"]) .privacy button:hover { border-color: var(--va-ink); }
+
+/* ---- welcome card: an orange eyebrow, a larger heading, calm help, quote-style chips ------- */
+:host([data-look="studio"]) .welcome-head { flex-wrap: wrap; font-size: 19px; line-height: 1.3; letter-spacing: -0.02em; margin-bottom: 6px; }
+:host([data-look="studio"]) .welcome-head::before { content: "SHOP BY VOICE"; flex-basis: 100%; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .14em; color: var(--va-orange); }
+:host([data-look="studio"]) .msg.welcome:dir(rtl) .welcome-head::before { content: "تسوّق بصوتك"; letter-spacing: 0; font-size: 12px; }
+:host([data-look="studio"]) .welcome-text { color: #6b6b66; font-size: 14px; }
+:host([data-look="studio"]) .welcome-ask::before { content: "“"; color: var(--va-orange); font-weight: 700; }
+:host([data-look="studio"]) .welcome-ask::after { content: "”"; color: var(--va-orange); font-weight: 700; }
+:host([data-look="studio"]) .welcome-ask { border-radius: 12px; background: #fff; }
+
+/* ---- ambient, voice live: ripples like a stone in water while the assistant speaks ---------
+   The launcher's two idle spans (.orb, .launcher-face; unused without an avatar) become rings
+   that spawn at the disc edge, spread and fade; their strength is the real --va-level. */
+:host([data-look="studio"][data-view="ambient"]) .launcher { overflow: visible; }
+:host([data-look="studio"][data-view="ambient"]:not([data-avatar])) .launcher > :is(.orb, .launcher-face) {
+  display: block; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; z-index: -1;
+  border: 2px solid var(--va-orange); background: none; box-shadow: none; opacity: 0; }
+:host([data-look="studio"][data-view="ambient"]:not([data-avatar]):not([data-muted="true"]):is([data-speaker="agent"], [data-phase="speaking"])) .launcher > :is(.orb, .launcher-face) {
+  --va-rip: calc(0.15 + var(--va-level, 0) * 0.85); animation: va-ripple 1.6s cubic-bezier(.2,.6,.3,1) infinite; }
+:host([data-look="studio"][data-view="ambient"]) .launcher > .launcher-face { animation-delay: .8s !important; }
+@keyframes va-ripple { 0% { scale: 1; opacity: var(--va-rip); } 100% { scale: 2.1; opacity: 0; } }
+:host([data-look="studio"][data-view="ambient"]:not([data-muted="true"]):is([data-speaker="agent"], [data-phase="speaking"])) .launcher {
+  box-shadow: 0 0 0 calc(2px + var(--va-level, 0) * 5px) rgb(255 89 23 / 0.4), 0 0 calc(12px + var(--va-level, 0) * 34px) rgb(255 89 23 / calc(0.25 + var(--va-level, 0) * 0.5)), 0 6px 16px #0002; }
+:host([data-look="studio"][data-view="ambient"]:is([data-speaker="agent"], [data-phase="speaking"])) .launcher::before { inset: -14px; opacity: calc(0.5 + var(--va-level, 0) * 0.5); }
+/* The centre: the slashes swell and lean with the voice. */
+:host([data-look="studio"][data-view="ambient"]:is([data-speaker="agent"], [data-phase="speaking"])) .launcher::after {
+  scale: calc(1 + var(--va-level, 0) * 0.45); transform: skewX(calc(var(--va-level, 0) * -10deg)); transition: scale 90ms linear, transform 90ms linear; }
+/* Listening: outer rings steady, the centre moves a little with the visitor's level. */
+:host([data-look="studio"][data-view="ambient"]:not([data-avatar])[data-speaker="visitor"]:not([data-phase="speaking"]):not([data-phase="thinking"])) .launcher > .orb {
+  opacity: .5; scale: 1.3; border-color: rgb(255 255 255 / 0.55); border-width: 1.5px; }
+@media (prefers-reduced-motion: reduce) {
+  :host([data-look="studio"]) .launcher > :is(.orb, .launcher-face) { animation: none !important; opacity: 0 !important; }
+}
+:host([data-look="studio"][data-view="ambient"]:not([data-avatar])) .launcher > :is(.orb, .launcher-face) {
+  width: auto; height: auto; margin: 0; top: 0; left: 0; right: 0; bottom: 0; translate: none; transform: none; filter: none; }
+
+/* ---- closed launcher: a soft white ring hugging the ink disc, a faint
+   outer hairline that breathes slowly; no orange glow, no ripple. ------------------------ */
+:host([data-look="studio"]:is([data-view="closed"], [data-view="ambient"])) .launcher {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 4px rgb(21 21 21 / 0.08), 0 10px 28px -6px rgb(20 20 18 / 0.45); }
+:host([data-look="studio"][data-view="closed"]:not([data-avatar])) .launcher::before {
+  inset: -9px; background: none; border: 1px solid rgb(255 255 255 / 0.85); filter: none;
+  box-shadow: 0 0 0 1px rgb(21 21 21 / 0.06); animation: va-idle-breathe 4.8s ease-in-out infinite; }
+@keyframes va-idle-breathe { 0%, 100% { scale: 1; opacity: .35; } 50% { scale: 1.05; opacity: .8; } }
+/* Speaking keeps orange, on top of the white ring. */
+:host([data-look="studio"][data-view="ambient"]:not([data-muted="true"]):is([data-speaker="agent"], [data-phase="speaking"])) .launcher {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 calc(4px + var(--va-level, 0) * 5px) rgb(255 89 23 / 0.55), 0 10px 28px -6px rgb(20 20 18 / 0.45); }
+/* Listening: clearly visible but calmer — a crisp ink-edged white ring that widens with the
+   visitor's real level, and a steady second ring. */
+:host([data-look="studio"][data-view="ambient"][data-speaker="visitor"]:not([data-phase="speaking"])) .launcher {
+  box-shadow: 0 0 0 3px #fff, 0 0 0 calc(4px + var(--va-level, 0) * 7px) rgb(21 21 21 / 0.55), 0 10px 28px -6px rgb(20 20 18 / 0.45); }
+:host([data-look="studio"][data-view="ambient"]:not([data-avatar])[data-speaker="visitor"]:not([data-phase="speaking"]):not([data-phase="thinking"])) .launcher > .orb {
+  opacity: .9; scale: calc(1.28 + var(--va-level, 0) * 0.25); border: 2px solid #fff; box-shadow: 0 0 0 1px rgb(21 21 21 / 0.25);
+  transition: scale 90ms linear; }
+:host([data-look="studio"][data-view="ambient"][data-speaker="visitor"]:not([data-phase="speaking"])) .launcher::before { opacity: 0; }
+/* The stage disc while listening: a crisp light ring on the visitor's level. */
+:host([data-look="studio"][data-speaker="visitor"]:not([data-phase="speaking"])) .stage-orb::after {
+  box-shadow: 0 0 0 3px rgb(255 255 255 / 0.9), 0 0 0 calc(6px + var(--va-level, 0) * 14px) rgb(255 255 255 / 0.22), 0 8px 18px #000a; transition: box-shadow 90ms linear; }
+:host([data-look="studio"]:is([data-speaker="agent"], [data-phase="speaking"])) .stage-orb::after {
+  box-shadow: 0 0 0 3px var(--va-orange), 0 0 0 calc(6px + var(--va-level, 0) * 16px) rgb(255 89 23 / 0.3), 0 8px 18px #000a; transition: box-shadow 90ms linear; }
+@media (prefers-reduced-motion: reduce) {
+  :host([data-look="studio"]) .launcher::before, :host([data-look="studio"]) .launcher > .orb { animation: none !important; transition: none; }
+}
+
+/* ---- compact bar: slanted orange dashes in the "//" slant, each its own height on the real level */
+:host([data-look="studio"]) .pill-open::before { flex: 0 0 auto; width: 74px; min-width: 0; height: 28px; max-height: none; min-height: 0;
+  -webkit-mask: none; mask: none; border-radius: 0; transform: skewX(-22deg);
+  --l: var(--va-level, 0);
+  background-image: linear-gradient(var(--va-orange), var(--va-orange)), linear-gradient(var(--va-orange), var(--va-orange)),
+    linear-gradient(var(--va-orange), var(--va-orange)), linear-gradient(var(--va-orange), var(--va-orange)),
+    linear-gradient(var(--va-orange), var(--va-orange)), linear-gradient(var(--va-orange), var(--va-orange)),
+    linear-gradient(var(--va-orange), var(--va-orange));
+  background-repeat: no-repeat;
+  background-position: 2px 50%, 12px 50%, 22px 50%, 32px 50%, 42px 50%, 52px 50%, 62px 50%;
+  background-size: 5px calc(14% + var(--l) * 40%), 5px calc(14% + var(--l) * 75%), 5px calc(14% + var(--l) * 58%),
+    5px calc(14% + var(--l) * 86%), 5px calc(14% + var(--l) * 48%), 5px calc(14% + var(--l) * 70%), 5px calc(14% + var(--l) * 35%);
+  transition: background-size 90ms linear; }
+:host([data-look="studio"][data-speaker="visitor"]:not([data-phase="speaking"])) .pill-open::before { filter: grayscale(1) brightness(2.2); }
+:host([data-look="studio"][data-muted="true"]) .pill-open::before { opacity: .35; }
+:host([data-look="studio"]) .pill-label { min-width: 72px; }
+@media (prefers-reduced-motion: reduce) { :host([data-look="studio"]) .pill-open::before { transition: none; } }
+
+/* ---- header: controls, then the identity chip (disc + name block) in the row, no overlap -- */
+:host([data-look="studio"]) header { display: flex; align-items: center; padding: 0 12px; }
+:host([data-look="studio"]) header .orb { position: relative; inset: auto; top: auto; translate: none !important; flex: none; order: 0;
+  margin-inline-start: auto; margin-inline-end: -40px; }
+:host([data-look="studio"]) header > div { position: relative; inset: auto; top: auto; translate: none !important; order: 1; flex: 0 1 auto;
+  min-width: 0; max-width: 230px; padding-inline: 48px 18px; }
+:host([data-look="studio"]) header h2, :host([data-look="studio"]) .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- voice first: one big talk button on the dark top while voice is off ------------------ */
+.talk-cta[hidden] { display: none !important; }
+:host([data-look="studio"]) .talk-cta { order: 1; display: flex; align-items: center; justify-content: center; gap: 10px; flex: none;
+  margin: 4px 16px 14px; height: 52px; border: 0; border-radius: 999px; cursor: pointer; background: var(--va-orange); color: #fff;
+  font: 700 15px var(--va-font); box-shadow: 0 0 0 4px rgb(255 89 23 / 0.18); }
+:host([data-look="studio"]) .talk-cta:hover { background: #ff6a2e; }
+:host([data-look="studio"]) .talk-cta:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+:host([data-look="studio"]) .talk-cta-mark { width: 18px; height: 14px; background: #fff;
+  -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"][data-view="expanded"]) .talk-cta { order: 6; margin: 8px 20px; }
+
+/* ---- expanded: nearly the whole page, centred, docked above the bottom; products as a grid -- */
+:host([data-look="studio"]) { --va-panel-w-xl: min(1100px, calc(100vw - 48px)); }
+@media (min-width: 641px) {
+  :host([data-look="studio"][data-view="expanded"]:not([data-side="left"])) .panel { left: auto !important; right: calc((100vw - var(--va-panel-w-xl)) / 2) !important; }
+  :host([data-look="studio"][data-view="expanded"][data-side="left"]) .panel { right: auto !important; left: calc((100vw - var(--va-panel-w-xl)) / 2) !important; }
+  :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: 40px; }
+  :host([data-look="studio"][data-view="expanded"]) .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); overflow: visible; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini { flex: none; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini img { height: 140px; object-fit: contain; }
+}
+
+/* ---- polish: one talk control (the big one), quiet focus, welcome rhythm, readable type ---- */
+:host([data-look="studio"]) .welcome-talk { display: none; }
+:host([data-look="studio"]) .talk-cta { box-shadow: 0 6px 18px rgb(255 89 23 / 0.28); }
+:host([data-look="studio"][data-view="expanded"]) .talk-cta { align-self: center; width: min(420px, calc(100% - 40px)); margin: 6px auto 24px; }
+:host([data-look="studio"]) .pill-open:focus-visible { outline: 1.5px solid rgb(255 255 255 / 0.45); }
+:host([data-look="studio"]) .pill-open::before { height: 30px; background-size: 4px calc(22% + var(--l) * 40%), 4px calc(22% + var(--l) * 75%),
+  4px calc(22% + var(--l) * 58%), 4px calc(22% + var(--l) * 78%), 4px calc(22% + var(--l) * 48%), 4px calc(22% + var(--l) * 70%), 4px calc(22% + var(--l) * 35%); }
+:host([data-look="studio"]) .msg.welcome { padding-block: 4px; }
+:host([data-look="studio"]) .welcome-head { margin-bottom: 8px; row-gap: 4px; }
+:host([data-look="studio"]) .welcome-text { color: #55554f; font-size: 14px; line-height: 1.7; }
+:host([data-look="studio"]) .welcome-actions { margin-top: 14px; gap: 8px; }
+:host([data-look="studio"]) .msg.assistant { font-size: 15px; line-height: 1.75; color: var(--va-ink); }
+:host([data-look="studio"]) .msg.user { font-size: 14.5px; line-height: 1.6; font-weight: 500; }
+:host([data-look="studio"]) textarea::placeholder { color: #6f6f6a; }
+:host([data-look="studio"]) .status { color: #e4e4e0; }
+@media (min-width: 641px) {
+  :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: max(40px, calc((100% - 860px) / 2)); }
+}
+/* A phone: the compact bar spans the bottom edge and is the way back; the launcher waits. */
+@media (max-width: 640px) {
+  :host([data-look="studio"][data-view="compact"]) .launcher { display: none; }
 }

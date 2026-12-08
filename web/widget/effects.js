@@ -6,6 +6,18 @@
 export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
                               "show_cart_proposal", "show_return_proposal", "go_to_page", "highlight_section", "navigate"]);
 const RING_MS = 9000; // a highlight fades after this, or earlier when replaced or stale
+// KITRA highlight look, set inline so the host page's own styles cannot weaken it: a thin
+// orange ring with one soft shadow, and a black numbered badge in the order the agent named the products.
+const ORANGE = "#ff5917";
+const RING_LOOK = {
+  border: `2px solid ${ORANGE}`,
+  boxShadow: "0 6px 22px rgb(255 89 23 / 0.22)", background: "rgb(255 89 23 / 0.04)",
+};
+const BADGE_LOOK = {
+  position: "absolute", zIndex: "1", display: "grid", placeItems: "center", boxSizing: "border-box",
+  width: "19px", height: "19px", insetBlockStart: "-9px", insetInlineStart: "-9px", background: "#151515",
+  color: "#fff", font: "700 11px/1 system-ui, sans-serif", boxShadow: "0 0 0 1.5px #fff",
+};
 const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
 
 export class Effects {
@@ -167,11 +179,15 @@ export class Effects {
         const badge = document.createElement("span");
         badge.className = "badge";
         badge.textContent = String(i + 1);
+        Object.assign(badge.style, BADGE_LOOK);
         ring.append(badge);
       }
       ring.style.animationDelay = this.reduceMotion ? "0ms" : `${i * 80}ms`;
+      Object.assign(ring.style, RING_LOOK, { borderRadius: `${(parseFloat(getComputedStyle(element).borderTopLeftRadius) || 8) + 6}px` });
+      ring.style.zIndex = String(targets.length - i); // earlier badges stay on top where cards touch
+      const saved = this.lift(element);
       this.layer.append(ring);
-      this.rings.push({ ring, element });
+      this.rings.push({ ring, element, saved });
     });
     this.highlighted = targets.map((t) => t.id);
     this.follow();
@@ -202,10 +218,24 @@ export class Effects {
     place();
   }
 
+  /** Scale the card up a little (transform only: no layout shift); returns its inline style to restore. */
+  lift(element) {
+    const s = element.style;
+    const saved = { transform: s.transform, transformOrigin: s.transformOrigin, transition: s.transition, zIndex: s.zIndex, position: s.position };
+    if (this.reduceMotion) return saved; // reduced motion: the glow alone, no scale
+    if (getComputedStyle(element).position === "static") s.position = "relative";
+    Object.assign(s, { transition: "transform 250ms ease-out", transformOrigin: "center", zIndex: "5" });
+    requestAnimationFrame(() => { if (this.rings.some((r) => r.element === element)) s.transform = "scale(1.06)"; });
+    return saved;
+  }
+
   clear() {
     clearTimeout(this.timer);
     cancelAnimationFrame(this.frame);
-    for (const { ring } of this.rings) ring.remove();
+    for (const { ring, element, saved } of this.rings) {
+      ring.remove();
+      Object.assign(element.style, saved); // the card returns to exactly its own inline style
+    }
     this.rings = [];
     this.highlighted = [];
   }

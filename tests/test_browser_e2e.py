@@ -282,7 +282,8 @@ def test_the_panel_moves_off_a_highlighted_card_it_would_cover(tmp_path: Path) -
         ask(page, "the fifth one?")
         shot(page, "5-panel-docked")
         assert rings(page) == [covered]
-        assert page.locator("agent-widget").get_attribute("data-dock") == "start"
+        # The panel moves to the other side, away from the card.
+        assert page.locator("agent-widget").get_attribute("data-dock") == "flip"
         assert page.locator("agent-widget .msg.user").first.get_attribute("dir") == "auto"
 
 

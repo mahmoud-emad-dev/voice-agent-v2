@@ -12,6 +12,7 @@ import { Reveal, textDirection } from "./render.js";
 import { Failure, Outbox, Status, fromError, fromStreamError, recover } from "./runtime.js";
 import { AgentApi } from "./stream.js";
 import { Toasts } from "./toast.js";
+import { Visualizer } from "./visualizer.js";
 import { VoiceLink } from "./voice.js";
 
 // This module's own folder (the stylesheet and the voice worklet are beside it), the
@@ -31,8 +32,8 @@ const SPARKLE_ICON = `<svg class="sparkle" viewBox="0 0 24 24" width="24" height
   <path d="M19 15.5c.3 1.9 1.1 2.7 3 3-1.9.3-2.7 1.1-3 3-.3-1.9-1.1-2.7-3-3 1.9-.3 2.7-1.1 3-3z" opacity=".8"/></svg>`;
 const MIN_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
   stroke-width="2.2" stroke-linecap="round"><path d="M6 13h12"/></svg>`;
-const TRASH_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
-  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>`;
+const SHIELD_ICON = `<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"/></svg>`;
 const RETRY_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor"
   stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>`;
 const EXPAND_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor"
@@ -60,7 +61,9 @@ const TEXT = {
                busy: "Busy right now: try again in a few seconds.",
                demo_resting: "The demo is resting for today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
     outOfStock: "Out of stock",
-    forget: "Delete my data", forgetSure: "Delete everything? Click again",
+    forget: "Your privacy", forgetSure: "Delete everything? Click again",
+    privacy: { title: "Your privacy", body: "We keep the conversation so you can pick up where you left off.",
+               keep: "Keep conversation", del: "Delete conversation" },
     forgotten: "Deleted: this conversation and your saved preferences are gone.",
     add: "Add to cart", notNow: "Not now", adding: "Adding…",
     offer: { added: "Added to your cart", already_added: "Already added", changed: "The price or stock changed: ask again",
@@ -118,7 +121,9 @@ const TEXT = {
                busy: "الخدمة مشغولة الآن: حاول مرة أخرى بعد ثوانٍ.",
                demo_resting: "العرض التجريبي في استراحة اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
     outOfStock: "غير متوفر",
-    forget: "احذف بياناتي", forgetSure: "حذف كل شيء؟ اضغط مرة أخرى",
+    forget: "خصوصيتك", forgetSure: "حذف كل شيء؟ اضغط مرة أخرى",
+    privacy: { title: "خصوصيتك", body: "نحتفظ بالمحادثة لتكمل من حيث توقفت.",
+               keep: "احتفظ بالمحادثة", del: "احذف المحادثة" },
     forgotten: "تم الحذف: لم تعد المحادثة ولا تفضيلاتك المحفوظة موجودة.",
     add: "أضف إلى السلة", notNow: "ليس الآن", adding: "جارٍ الإضافة…",
     offer: { added: "أضيف إلى سلتك", already_added: "أضيف من قبل", changed: "تغير السعر أو المخزون: اطلب مرة أخرى",
@@ -224,10 +229,12 @@ class AgentWidget extends HTMLElement {
         <div class="handle" aria-hidden="true"></div>
         <header><span class="orb"></span><div><h2></h2><p class="status-row"><span class="conn" aria-hidden="true"></span><span class="status" role="status" aria-live="polite"></span></p></div>
           <span class="langs" role="group"><button type="button" lang="ar" data-lang="ar">ع</button><button type="button" lang="en" data-lang="en">EN</button></span>
-          <button class="forget" type="button">${TRASH_ICON}<span class="forget-text"></span></button><button class="expand" type="button">${EXPAND_ICON}</button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
+          <button class="forget" type="button">${SHIELD_ICON}<span class="forget-text"></span></button><button class="expand" type="button">${EXPAND_ICON}</button><button class="minimise" type="button">${MIN_ICON}</button><button class="close" type="button">×</button></header>
+        <div class="privacy" role="dialog" hidden><strong></strong><p></p><div><button class="keep" type="button"></button><button class="delete" type="button"></button></div></div>
         <p class="execution" dir="ltr" hidden><span class="langs modes" role="group" aria-label="Voice execution mode"><button type="button" data-mode="direct">Direct</button><button type="button" data-mode="hybrid">Hybrid</button><button type="button" data-mode="auto">Auto</button></span><output></output></p>
         <p class="notice" hidden></p>
         <p class="alert" role="alert" hidden><span class="alert-text"></span><button class="alert-retry" type="button" hidden></button></p>
+        <button class="talk-cta" type="button" hidden><span class="talk-cta-mark" aria-hidden="true"></span><span class="talk-cta-text"></span></button>
         <div class="stage" hidden><button class="stage-orb" type="button"><canvas aria-hidden="true"></canvas></button>
           <div class="face" aria-hidden="true"></div><p class="stage-label" aria-hidden="true"></p>
           <p class="stage-caption" aria-hidden="true" dir="auto"></p><div class="stage-ctl" role="group"><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div></div>
@@ -240,7 +247,7 @@ class AgentWidget extends HTMLElement {
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
                 notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
-                forget: $(".forget"), langs: $(".langs"), mic: $(".mic"), stage: $(".stage"), stageLabel: $(".stage-label"),
+                forget: $(".forget"), langs: $(".langs"), mic: $(".mic"), stage: $(".stage"), talk: $(".talk-cta"), stageLabel: $(".stage-label"),
                 stageCaption: $(".stage-caption"), face: $(".face"), header: $("header"), handle: $(".handle"),
                 minimise: $(".minimise"), pill: $(".pill"), pillLabel: $(".pill-label"), pillCaption: $(".pill-caption"),
                 execution: $(".execution"), alert: $(".alert"), alertText: $(".alert-text"), alertRetry: $(".alert-retry"),
@@ -259,13 +266,17 @@ class AgentWidget extends HTMLElement {
     this.ui.log.addEventListener("scroll", () => {
       const log = this.ui.log;
       this.following = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
-      this.ui.jump.hidden = this.following;
+      this.ui.jump.hidden = this.following || log.childElementCount < 2; // the welcome alone needs no way down
     }, { passive: true });
     this.ui.jump.addEventListener("click", () => this.scrollLog(true));
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                        matchMedia("(prefers-reduced-motion: reduce)").matches,
                        () => this.ui.face.childElementCount > 0);
+    // The studio look draws its own visual around the disc (its centre: the CSS disc's).
+    this.visual = new Visualizer($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
+                                 matchMedia("(prefers-reduced-motion: reduce)").matches, pickViz(null),
+                                 () => ({ x: this.ui.stage.clientWidth / 2, y: this.dataset.view === "expanded" ? 64 : 74 }));
     this.effects = new Effects(this.host, $(".fx"), (card) => this.addCard(card),
                                matchMedia("(prefers-reduced-motion: reduce)").matches,
                                (elements) => this.dockAway(elements));
@@ -274,6 +285,8 @@ class AgentWidget extends HTMLElement {
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
     });
+    // Voice first: with voice off, one big tap starts it again (never on its own).
+    this.ui.talk.addEventListener("click", () => { if (!this.voice?.active) this.toggleVoice(); });
     // Intent (a pointer over the launcher, focus, a touch) opens the application socket ahead
     // of the click, so the first message does not wait for it; idle visitors never open one.
     // It warms only the connection: no model session starts before a message.
@@ -284,7 +297,12 @@ class AgentWidget extends HTMLElement {
     root.querySelector(".greeting-text").addEventListener("click", () => this.toggle(true));
     root.querySelector(".greeting-close").addEventListener("click", () => this.hideGreeting());
     this.ui.close.addEventListener("click", () => this.toggle(false));
-    this.ui.forget.addEventListener("click", () => this.forget());
+    // The privacy button opens a small choice; only "Delete" forgets.
+    this.ui.privacy = root.querySelector(".privacy");
+    this.ui.forget.addEventListener("click", () => this.showPrivacy(this.ui.privacy.hidden));
+    this.ui.privacy.querySelector(".keep").addEventListener("click", () => this.showPrivacy(false));
+    this.ui.privacy.querySelector(".delete").addEventListener("click", () => { this.showPrivacy(false); this.forget(); });
+    this.ui.privacy.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.stopPropagation(); this.showPrivacy(false); } });
     this.ui.langs.addEventListener("click", (e) => { if (e.target.dataset.lang) this.switchLanguage(e.target.dataset.lang); });
     this.ui.execution.addEventListener("click", (e) => {
       if (!e.target.dataset.mode || this.voice?.active) return; // fixed while a connection lasts
@@ -394,6 +412,13 @@ class AgentWidget extends HTMLElement {
   /** On a phone the button is an icon; armed (a second press deletes) it shows its words there
    * too, so the visitor sees what the next press does. */
   paintForget(armed) {
+    const p = this.t.privacy, box = this.ui.privacy;
+    if (box) {
+      box.querySelector("strong").textContent = p.title;
+      box.querySelector("p").textContent = p.body;
+      box.querySelector(".keep").textContent = p.keep;
+      box.querySelector(".delete").textContent = p.del;
+    }
     const text = armed ? this.t.forgetSure : this.t.forget;
     this.ui.forget.querySelector(".forget-text").textContent = text;
     this.ui.forget.setAttribute("aria-label", text);
@@ -435,7 +460,7 @@ class AgentWidget extends HTMLElement {
     else this.launcherFace?.start();
     if (open) this.placement.restore();
     this.refresh();
-    if (open) this.ui.input.focus();
+    if (open) (this.ui.talk.hidden ? this.ui.input : this.ui.talk).focus();
     else this.ui.launcher.focus();
   }
 
@@ -993,7 +1018,7 @@ class AgentWidget extends HTMLElement {
         if (this.lang === "en") return "en-US";
         return this.api.voiceLanguage?.startsWith("ar") ? this.api.voiceLanguage : "ar-SA";
       },
-      level: (rms) => this.style.setProperty("--va-level", Math.min(1, rms * 8).toFixed(2)),
+      level: () => {}, // --va-level follows the active speaker instead (speakerTimer)
       greeting: () => { greetingTurn = true; },
       said: (text) => {
         // The spoken greeting is the welcome card's: it plays, its words are not repeated.
@@ -1034,7 +1059,7 @@ class AgentWidget extends HTMLElement {
         delete this.dataset.thinking;
         clearTimeout(this.interruptTimer);
         this.interruptTimer = null;
-        this.style.setProperty("--va-level", "0");
+        this.stopSpeakerLevel();
         if (reason === "transport_failed") {
           // WebRTC could not reach its server from here: the same voice over the socket.
           this.voiceSocketOnly = true;
@@ -1069,8 +1094,9 @@ class AgentWidget extends HTMLElement {
    * turn's signals (never stored on its own), set as data-phase for the orb, the face, the
    * labels and the stylesheet. */
   phase() {
-    if (this.ui.panel.hidden && !this.minimised) return "launcher";
     const voice = this.dataset.voice || "off";
+    // Closed with voice live is ambient: the launcher shows the voice's real phase.
+    if (this.ui.panel.hidden && !this.minimised && voice === "off") return "launcher";
     if (voice === "off") return this.voiceProblem || (this.busy ? "thinking" : "idle");
     if (this.interruptTimer) return "interrupted";
     if (voice === "connecting") return "opening";
@@ -1094,7 +1120,9 @@ class AgentWidget extends HTMLElement {
     const failed = phase === "error" || phase === "text-fallback";
     this.status.set({ voice: this.voiceState(phase) });
     this.ui.stageLabel.textContent = failed ? "" : label; // the row above says it, with its retry
-    this.ui.pillLabel.textContent = voice !== "off" ? `${this.t.conn.micOn} · ${label}` : label;
+    this.ui.pillLabel.textContent = label;
+    this.ui.talk.hidden = !this.api.voice || voice !== "off";
+    this.ui.talk.querySelector(".talk-cta-text").textContent = v.talk;
     this.dataset.view = this.view();
     this.ui.dock.hidden = this.dataset.view !== "ambient";
     const muted = !!this.voice?.muted;
@@ -1117,11 +1145,14 @@ class AgentWidget extends HTMLElement {
     const on = (voice !== "off" || this.dataset.look === "orb") && open && !this.ui.mic.hidden;
     this.ui.stage.hidden = !on;
     this.ui.stage.querySelector(".stage-orb").setAttribute("aria-label", voice !== "off" ? v.stop : v.start);
+    if (voice !== "off") this.startSpeakerLevel();
+    const drawer = this.dataset.look === "studio" ? this.visual : this.orb;
+    (drawer === this.visual ? this.orb : this.visual).stop();
     if (!on) {
       this.face?.stop();
-      return this.orb.stop();
+      return drawer.stop();
     }
-    this.orb.start();
+    drawer.start();
     this.face?.start();
   }
 
@@ -1143,12 +1174,31 @@ class AgentWidget extends HTMLElement {
     this.scrollLog();
   }
 
-  /** The site's look (bootstrap `theme`): its colours, type and radius as --va-* tokens, and
-   * the side it starts on. Kept for the next page, so the launcher is drawn right at once. */
+  /** --va-level and data-speaker follow whoever is talking (the assistant while it speaks,
+   * else the visitor), so the launcher and compact halos answer the assistant's voice too.
+   * A 10 Hz timer that runs only while voice is on. */
+  startSpeakerLevel() {
+    if (this.speakerTimer) return;
+    this.speakerTimer = setInterval(() => {
+      const { mic = 0, agent = 0 } = this.voice?.levels?.() ?? {};
+      const agentTalks = this.dataset.phase === "speaking";
+      this.dataset.speaker = agentTalks ? "agent" : "visitor";
+      this.style.setProperty("--va-level", Math.min(1, (agentTalks ? agent : mic) * 8).toFixed(2));
+    }, 100);
+  }
+
+  stopSpeakerLevel() {
+    clearInterval(this.speakerTimer);
+    this.speakerTimer = null;
+    delete this.dataset.speaker;
+    this.style.setProperty("--va-level", "0");
+  }
+
   /** The site's look (bootstrap `theme`): its colours, type and radius as --va-* tokens, and
    * the side it starts on. Kept for the next page, so the launcher is drawn right at once. */
   applyTheme(theme) {
     if (!theme) return;
+    this.visual.kind = pickViz(theme.visualizer);
     try { localStorage.setItem(`vagent:${SITE}:theme`, JSON.stringify(theme)); } catch { /* storage blocked */ }
     const tokens = { accent: "--va-accent", text: "--va-text", muted: "--va-muted", line: "--va-line",
                      surface: "--va-surface", font: "--va-font" };
@@ -1636,16 +1686,17 @@ class AgentWidget extends HTMLElement {
     this.ui.jump.hidden = true;
   }
 
-  /** Delete this visitor on the server (two clicks), then everything this tab kept. */
+  /** Open or close the privacy choice. */
+  showPrivacy(open) {
+    this.paintForget(false);
+    this.ui.privacy.hidden = !open;
+    this.ui.forget.setAttribute("aria-expanded", String(open));
+    if (open) this.ui.privacy.querySelector(".keep").focus();
+    else this.ui.forget.focus();
+  }
+
   /** Delete this visitor on the server (confirmed in the privacy popover), then everything this tab kept. */
   async forget() {
-    if (!this.forgetArmed) {
-      this.forgetArmed = true;
-      this.paintForget(true);
-      setTimeout(() => { this.forgetArmed = false; this.paintForget(false); }, 5000);
-      return;
-    }
-    this.forgetArmed = false;
     const ok = await this.api.forgetMe().catch(() => false);
     if (!ok) { this.setStatus(this.t.failed, "error"); return; }
     for (const key of [this.sessionKey, this.logKey]) sessionStorage.removeItem(key);
@@ -1693,6 +1744,16 @@ function pickLook(host) {
   if (LOOKS.includes(asked)) sessionStorage.setItem("vagent:look", asked);
   const kept = sessionStorage.getItem("vagent:look");
   return LOOKS.includes(kept) ? kept : LOOKS.includes(host) ? host : "studio";
+}
+
+/** The studio look's voice visual: `?vagent_viz=` on the page (kept for the tab), else the
+ * site theme's, else "ring". */
+const VIZ = ["ring", "radial"];
+function pickViz(host) {
+  const asked = new URLSearchParams(location.search).get("vagent_viz");
+  if (VIZ.includes(asked)) sessionStorage.setItem("vagent:viz", asked);
+  const kept = sessionStorage.getItem("vagent:viz");
+  return VIZ.includes(kept) ? kept : VIZ.includes(host) ? host : "ring";
 }
 
 /** The assistant's face: `?vagent_avatar=` on the page (kept for the tab; "off" removes it),

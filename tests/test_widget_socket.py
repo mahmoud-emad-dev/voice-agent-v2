@@ -346,6 +346,7 @@ def test_a_greeting_is_short_plain_text_with_approved_events_only(bad: dict[str,
         {"font": "url(https://evil.example/f.woff)"},
         {"radius_px": 99},
         {"side": "top"},
+        {"visualizer": "bars"},
     ],
 )
 def test_a_theme_takes_plain_colours_and_font_names_only(bad: dict[str, Any]) -> None:
