@@ -27,7 +27,6 @@ import base64
 import hashlib
 import hmac
 import html
-import json
 import random
 import re
 import secrets
@@ -41,6 +40,18 @@ from urllib.parse import quote, urlsplit
 import httpx2
 import structlog
 
+from vagent.domain.checkout import (
+    Address,
+    CartOp,
+    CheckoutLine,
+    CheckoutView,
+    Coupon,
+    ShippingRate,
+    Totals,
+)
+from vagent.domain.checkout import (
+    cart_id as _cart_id,
+)
 from vagent.domain.commerce import (
     CommerceError,
     EffectOutcomeUnknown,
@@ -62,6 +73,7 @@ from vagent.domain.commerce import (
 logger = structlog.stdlib.get_logger("vagent.woo")
 
 STORE = "/wp-json/wc/store/v1"
+CHECKOUT_S = 45.0  # under the store's own 60 s read limit
 REST = "/wp-json/wc/v3"
 PAGE_SIZE = 100  # the most either API returns per page
 MAX_RETRY_AFTER_S = 1.0  # a longer pause asked for by a 429 fails the read instead
@@ -148,12 +160,19 @@ class WooClient:
             accept_4xx=True,
         )
 
-    async def store_effect(self, resource: str, json: Any, cart_token: str) -> httpx2.Response:
+    async def store_effect(
+        self, resource: str, json: Any, cart_token: str, read_s: float | None = None
+    ) -> httpx2.Response:
         """One Store API POST that changes state: sent once, never retried."""
         path = STORE + resource
         started = time.perf_counter()
         try:
-            response = await self._http.post(path, json=json, headers={"Cart-Token": cart_token})
+            response = await self._http.post(
+                path,
+                json=json,
+                headers={"Cart-Token": cart_token},
+                timeout=read_s or httpx2.USE_CLIENT_DEFAULT,
+            )
         except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as error:
             # Never reached the store: nothing can have happened.
             self._log(path, None, started, type(error).__name__)
@@ -361,6 +380,65 @@ class WooCommerce:
         self, proof: OrderProof, item: str, quantity: int, reason: ReturnReason, reference: str
     ) -> ReturnReceipt:
         raise CommerceError("rejected", "this shop does not take return requests")
+
+    # The guided checkout (application/checkout.py): the shopper's own Store API cart.
+    async def checkout_view(self, handle: str) -> CheckoutView:
+        response = await self._client.store("GET", "/cart", cart_token=handle)
+        if response.status_code != 200:
+            raise _store_error(response)
+        return checkout_view(_json_dict(response))
+
+    async def change_cart(
+        self, handle: str, op: CartOp, value: str, quantity: int = 0
+    ) -> CheckoutView:
+        """One cart edit, sent once; the reply is the cart after it."""
+        edits: dict[str, tuple[str, dict[str, Any]]] = {
+            "set_quantity": ("/cart/update-item", {"key": value, "quantity": quantity}),
+            "remove": ("/cart/remove-item", {"key": value}),
+            "apply_coupon": ("/cart/apply-coupon", {"code": value}),
+            "remove_coupon": ("/cart/remove-coupon", {"code": value}),
+        }
+        resource, body = edits[op]
+        return await self._checkout_effect(resource, body, handle)
+
+    async def set_customer(self, handle: str, address: Address) -> CheckoutView:
+        fields = _woo_address(address)
+        body = {
+            "billing_address": fields,
+            "shipping_address": {k: v for k, v in fields.items() if k != "email"},
+        }
+        return await self._checkout_effect("/cart/update-customer", body, handle)
+
+    async def select_rate(self, handle: str, package_id: int, rate_id: str) -> CheckoutView:
+        body = {"package_id": package_id, "rate_id": rate_id}
+        return await self._checkout_effect("/cart/select-shipping-rate", body, handle)
+
+    async def place_order(
+        self, handle: str, address: Address, payment_method: str
+    ) -> dict[str, Any]:
+        """Create the order from this cart (sent once, never retried): the store's reply."""
+        fields = _woo_address(address)
+        body = {
+            "billing_address": fields,
+            "shipping_address": {k: v for k, v in fields.items() if k != "email"},
+            "payment_method": payment_method,
+        }
+        # Placing an order runs payment, stock and email hooks: far slower than a cart edit.
+        response = await self._client.store_effect("/checkout", body, handle, read_s=CHECKOUT_S)
+        if response.status_code not in (200, 201):
+            raise _store_error(response)
+        data = _json_dict(response)
+        return {"order_id": str(data.get("order_id", "")), "status": str(data.get("status", ""))}
+
+    async def _checkout_effect(
+        self, resource: str, body: dict[str, Any], handle: str
+    ) -> CheckoutView:
+        response = await self._client.store_effect(resource, body, handle)
+        if response.status_code in (401, 403):
+            raise CommerceError("rejected", "cart_expired", status=response.status_code)
+        if response.status_code not in (200, 201):
+            raise _store_error(response)
+        return checkout_view(_json_dict(response))
 
     async def _cart(self, response: httpx2.Response, sent: str | None) -> ProviderCart:
         handle = response.headers.get("Cart-Token") or sent
@@ -581,21 +659,87 @@ def _offer(ref: ItemRef, item: Mapping[str, Any]) -> LiveOffer:
         raise CommerceError("malformed", "product") from error
 
 
+def checkout_view(data: Mapping[str, Any]) -> CheckoutView:
+    """A Store API cart as the guided checkout shows it (amounts in major units)."""
+    try:
+        totals = data.get("totals") or {}
+        unit = totals.get("currency_minor_unit")
+        lines = tuple(
+            CheckoutLine(
+                key=str(item["key"]),
+                product_id=str(item["id"]),
+                name=html.unescape(str(item.get("name", ""))),
+                options={
+                    str(v.get("attribute", "")): str(v.get("value", ""))
+                    for v in item.get("variation", [])
+                },
+                quantity=int(item["quantity"]),
+                unit_price=_money((item.get("prices") or {}).get("price", 0), unit),
+                line_total=_money((item.get("totals") or {}).get("line_total", 0), unit),
+                image=next(
+                    (
+                        str(i.get("thumbnail"))
+                        for i in item.get("images") or []
+                        if i.get("thumbnail")
+                    ),
+                    None,
+                ),
+            )
+            for item in data.get("items", [])
+        )
+        coupons = tuple(
+            Coupon(
+                code=str(c["code"]),
+                discount=_money((c.get("totals") or {}).get("total_discount", 0), unit),
+            )
+            for c in data.get("coupons", [])
+        )
+        rates = tuple(
+            ShippingRate(
+                package_id=int(package.get("package_id", 0)),
+                rate_id=str(rate["rate_id"]),
+                name=html.unescape(str(rate.get("name", ""))),
+                price=_money(rate.get("price", 0), rate.get("currency_minor_unit", unit)),
+                selected=bool(rate.get("selected")),
+            )
+            for package in data.get("shipping_rates", [])
+            for rate in package.get("shipping_rates", [])
+        )
+        b = data.get("billing_address") or {}
+        address = Address(
+            **{k: str(b.get(k) or "") for k in Address.model_fields if k != "country"},
+            country=str(b.get("country") or "SA"),
+        )
+        shipping = totals.get("total_shipping")
+        return CheckoutView(
+            lines=lines,
+            coupons=coupons,
+            totals=Totals(
+                items=_money(totals.get("total_items", 0), unit),
+                discount=_money(totals.get("total_discount", 0), unit),
+                shipping=None if shipping is None else _money(shipping, unit),
+                tax=_money(totals.get("total_tax", 0), unit),
+                total=_money(totals.get("total_price", 0), unit),
+                currency=totals.get("currency_code"),
+            ),
+            shipping_rates=rates,
+            payment_methods=tuple(str(m) for m in data.get("payment_methods", [])),
+            address=address,
+            needs_shipping=bool(data.get("needs_shipping")),
+            errors=tuple(
+                str(e.get("code", "")) for e in data.get("errors", []) if isinstance(e, dict)
+            ),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise CommerceError("malformed", "checkout cart") from error
+
+
+def _woo_address(address: Address) -> dict[str, str]:
+    return address.model_dump()
+
+
 def _token(response: httpx2.Response) -> str | None:
     return response.headers.get("cart-token")
-
-
-def _cart_id(token: str) -> str:
-    """The cart a Cart-Token names: the session id in its claims (Woo signs a JWT whose
-    `user_id` is the cart session, re-issued with a new `iat` each second). Read without
-    checking the signature: only to tell carts apart, never to trust anything. A token that
-    is not a JWT names itself."""
-    try:
-        payload = token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        return str(claims["user_id"])
-    except IndexError, ValueError, KeyError, TypeError:
-        return token
 
 
 def _store_error(response: httpx2.Response) -> CommerceError:

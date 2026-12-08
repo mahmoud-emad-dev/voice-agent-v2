@@ -6,11 +6,13 @@ know. Commands come only from the InteractionDispatcher, which derives them from
 DomainEvents, so the same event gives the same commands whichever model was asked.
 """
 
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from vagent.domain.comparison import Comparison, ComparisonFocus, ComparisonTarget
 from vagent.domain.events import MAX_CUE_PRODUCTS, PageKind, ProductCue, SearchFilters
+from vagent.domain.page import ProductId
 
 
 class _Command(BaseModel):
@@ -154,6 +156,93 @@ class Navigate(_Command):
     topic: str | None = None
 
 
+class QuickViewTarget(_Command):
+    product_id: ProductId
+
+
+class SpecTarget(QuickViewTarget):
+    spec: str = Field(min_length=1, max_length=80, description="Exact catalog spec label.")
+
+
+class ImageTarget(QuickViewTarget):
+    image: int = Field(strict=True, ge=1, le=100, description="Image number, starting at 1.")
+
+
+class VariantTarget(QuickViewTarget):
+    variant_id: ProductId
+
+
+class TabTarget(QuickViewTarget):
+    tab: Literal["overview", "specs"]
+
+
+class OpenQuickView(QuickViewTarget):
+    type: Literal["open_quick_view"] = "open_quick_view"
+
+
+class CloseQuickView(QuickViewTarget):
+    type: Literal["close_quick_view"] = "close_quick_view"
+
+
+class FocusSpec(SpecTarget):
+    type: Literal["focus_spec"] = "focus_spec"
+
+
+class ShowImage(ImageTarget):
+    type: Literal["show_image"] = "show_image"
+
+
+class SelectVariant(VariantTarget):
+    type: Literal["select_variant"] = "select_variant"
+
+
+class SwitchTab(TabTarget):
+    type: Literal["switch_tab"] = "switch_tab"
+
+
+class OpenProductPage(QuickViewTarget):
+    type: Literal["open_product_page"] = "open_product_page"
+
+
+QuickViewCommand = Annotated[
+    OpenQuickView
+    | CloseQuickView
+    | FocusSpec
+    | ShowImage
+    | SelectVariant
+    | SwitchTab
+    | OpenProductPage,
+    Field(discriminator="type"),
+]
+QUICK_VIEW_COMMAND_TYPES = frozenset(
+    cls.model_fields["type"].default for cls in get_args(get_args(QuickViewCommand)[0])
+)
+
+
+class ShowComparison(Comparison):
+    type: Literal["show_comparison"] = "show_comparison"
+
+
+class FocusCriterion(ComparisonFocus):
+    type: Literal["focus_criterion"] = "focus_criterion"
+
+
+class NextComparisonCriterion(ComparisonTarget):
+    type: Literal["next_comparison_criterion"] = "next_comparison_criterion"
+
+
+class CloseComparison(ComparisonTarget):
+    type: Literal["close_comparison"] = "close_comparison"
+
+
+ComparisonCommand = Annotated[
+    ShowComparison | FocusCriterion | NextComparisonCriterion | CloseComparison,
+    Field(discriminator="type"),
+]
+COMPARISON_COMMAND_TYPES = frozenset(
+    cls.model_fields["type"].default for cls in get_args(get_args(ComparisonCommand)[0])
+)
+
 UICommand = Annotated[
     ShowProducts
     | HighlightProducts
@@ -163,7 +252,9 @@ UICommand = Annotated[
     | ShowReturnProposal
     | GoToPage
     | HighlightSection
-    | Navigate,
+    | Navigate
+    | QuickViewCommand
+    | ComparisonCommand,
     Field(discriminator="type"),
 ]
 UI_COMMAND_TYPES = frozenset(
@@ -177,5 +268,7 @@ UI_COMMAND_TYPES = frozenset(
         "go_to_page",
         "highlight_section",
         "navigate",
+        *QUICK_VIEW_COMMAND_TYPES,
+        *COMPARISON_COMMAND_TYPES,
     }
 )

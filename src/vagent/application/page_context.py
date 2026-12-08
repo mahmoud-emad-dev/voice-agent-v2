@@ -131,6 +131,18 @@ def _lines(
             lines.append("prices and stock: not shown here; ask get_product or search_products")
     if page.product:
         lines.append("product page open: " + _product_line(page, catalog))
+    if page.capabilities and page.capabilities.quick_view:
+        lines.append("The shop supports quick view; expanded mode does not present it.")
+    if (qv := page.quick_view) is not None:
+        variant = f", selected variant {qv.variant_id}" if qv.variant_id else ""
+        image = f", image {qv.image}" if qv.image else ""
+        lines.append(f"Quick view open: {qv.product_id}, {qv.tab}{variant}{image}.")
+    if (comparison := page.comparison) is not None:
+        lines.append(
+            f"Comparison open: {comparison.comparison_id} ({comparison.presentation}); "
+            f"products {', '.join(comparison.product_ids)}; "
+            f"criteria {', '.join(comparison.criteria)}."
+        )
     if page.highlighted:
         lines.append("highlighted: " + ", ".join(page.highlighted))
     if page.cart_count is not None:

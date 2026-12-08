@@ -1,0 +1,402 @@
+// The comparison surface presents only resolved data, in canonical SKU and criterion order.
+export const COMPARISON = new Set(["show_comparison", "focus_criterion", "next_comparison_criterion", "close_comparison"]);
+
+const COPY = {
+  en: {
+    title: "Compare your options", close: "Close comparison", criteria: "Comparison criteria", unknown: "Not listed",
+    differences: "Differences only", none: "No confirmed differences in these criteria.",
+    inStock: "In stock", outOfStock: "Out of stock", backorder: "On backorder", stockUnknown: "Stock unknown", priceUnknown: "Price unknown",
+    preview: "Quick View", product: "View product", articleLink: "Read the comparison", native: "Open full comparison",
+    previous: "Previous", next: "Next", chat: "Back to chat", resume: "Resume comparison", count: (n) => `${n} products`,
+    quick: "Quick comparison", guided: "Guided comparison", full: "Full specifications",
+    needs: "Needs-based comparison", article: "Comparison article",
+  },
+  ar: {
+    title: "قارن بين خياراتك", close: "إغلاق المقارنة", criteria: "معايير المقارنة", unknown: "غير مذكور",
+    differences: "الاختلافات فقط", none: "لا توجد اختلافات مؤكدة في هذه المعايير.",
+    inStock: "متوفر", outOfStock: "غير متوفر", backorder: "متاح بالطلب المسبق", stockUnknown: "التوفر غير معروف", priceUnknown: "السعر غير معروف",
+    preview: "عرض سريع", product: "عرض المنتج", articleLink: "اقرأ المقارنة", native: "افتح المقارنة الكاملة",
+    previous: "السابق", next: "التالي", chat: "العودة للمحادثة", resume: "متابعة المقارنة", count: (n) => `${n} منتجات`,
+    quick: "مقارنة سريعة", guided: "مقارنة موجّهة", full: "المواصفات الكاملة",
+    needs: "مقارنة حسب احتياجاتك", article: "مقال المقارنة",
+  },
+};
+
+// Labels double as bilingual cue aliases; values and their units are always supplied by the backend.
+const CRITERIA = {
+  noise_cancellation: ["Noise cancellation", "إلغاء الضوضاء", "ANC", "العزل", "عزل الضوضاء"],
+  anc: ["Noise cancellation", "إلغاء الضوضاء", "ANC", "العزل", "عزل الضوضاء"],
+  battery: ["Battery", "البطارية", "battery life", "عمر البطارية"],
+  battery_life: ["Battery life", "عمر البطارية", "battery", "البطارية"],
+  price: ["Price", "السعر", "cost", "التكلفة"],
+  stock: ["Availability", "التوفر", "stock", "متوفر"],
+  availability: ["Availability", "التوفر", "stock", "متوفر"],
+  comfort: ["Comfort", "الراحة", "مريح"],
+  portability: ["Portability", "سهولة الحمل", "التنقل"],
+  travel: ["Travel", "السفر"],
+  travel_experience: ["Travel", "السفر"],
+  foldable: ["Foldable", "قابلية الطي", "الطي"],
+  weight: ["Weight", "الوزن"],
+  build: ["Build", "جودة التصنيع"],
+  connectivity: ["Connectivity", "الاتصال"],
+  bluetooth: ["Bluetooth", "بلوتوث"],
+  compatibility: ["Compatibility", "التوافق"],
+  microphone: ["Microphone", "الميكروفون", "mic"],
+  latency: ["Latency", "زمن الاستجابة", "lag", "التأخير"],
+  audio: ["Audio", "الصوت"],
+  sound: ["Sound", "الصوت"],
+  drivers: ["Drivers", "وحدات الصوت"],
+  codec: ["Codec", "ترميز الصوت"],
+  charging: ["Charging", "الشحن"],
+  display: ["Display", "الشاشة", "screen"],
+  camera: ["Camera", "الكاميرا"],
+  performance: ["Performance", "الأداء", "processor", "المعالج"],
+  storage: ["Storage", "التخزين"],
+  ram: ["RAM", "الذاكرة"],
+  water_resistance: ["Water resistance", "مقاومة الماء"],
+  warranty: ["Warranty", "الضمان"],
+};
+const humanize = (key) => key.replaceAll("_", " ").replace(/^\p{L}/u, (s) => s.toUpperCase());
+const criterionNames = (key) => Object.hasOwn(CRITERIA, key) ? CRITERIA[key] : [humanize(key)];
+export const comparisonCueLabels = ({ criterion, labels }) => criterion ? [...(labels || []), ...criterionNames(criterion)] : [];
+
+function node(tag, className = "", text = "") {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text) el.textContent = text;
+  return el;
+}
+
+function safeUrl(value, image = false) {
+  if (typeof value !== "string" || !value) return null;
+  try {
+    const url = new URL(value, location.href);
+    if (!["http:", "https:"].includes(url.protocol)) return null;
+    return image || url.origin === location.origin ? url.href : null;
+  } catch { return null; }
+}
+
+const validPayload = (c) => {
+  const ids = c.product_ids, rows = c.rows;
+  return typeof c.comparison_id === "string" && Array.isArray(ids) && ids.length >= 2 && ids.length <= 4 &&
+    new Set(ids).size === ids.length && Array.isArray(c.products) && c.products.length === ids.length &&
+    c.products.every((p, i) => p?.product_id === ids[i] && (p.name || p.name_ar)) &&
+    Array.isArray(rows) && rows.length === c.criteria?.length && new Set(c.criteria).size === rows.length &&
+    rows.every((r, i) => typeof r?.criterion === "string" && r.criterion === c.criteria[i] &&
+      Array.isArray(r.values) && r.values.length === ids.length &&
+      r.values.every((v) => v == null || typeof v === "string"));
+};
+
+const normalize = (value) => value?.trim().toLowerCase().replace(/\s+/g, " ") || null;
+const differs = (row) => new Set(row.values.map(normalize).filter(Boolean)).size > 1;
+const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+export class Comparison {
+  constructor(root, { language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct }) {
+    Object.assign(this, { language, change, backToChat, quickView, canQuickView, quickViewOpen, openProduct });
+    this.revision = 0;
+    this.cueEpoch = 0;
+    this.dialog = node("dialog", "va-comparison");
+    this.dialog.setAttribute("aria-labelledby", "va-comparison-title");
+    this.dialog.addEventListener("cancel", (e) => { e.preventDefault(); this.dismiss(); });
+    this.dialog.addEventListener("close", () => { if (!this.dialog.open && !this.suspended) this.dismiss(); });
+    root.append(this.dialog);
+    this.resumeButton = node("button", "va-comparison-resume");
+    this.resumeButton.type = "button";
+    this.resumeButton.hidden = true;
+    this.resumeButton.dataset.comparisonAction = "resume";
+    this.resumeButton.addEventListener("click", () => { this.resume(); this.change(); });
+    root.querySelector(".panel")?.insertBefore(this.resumeButton, root.querySelector(".log"));
+  }
+
+  get open() { return this.dialog.open; }
+  get context() {
+    const c = this.command;
+    return c ? { comparison_id: c.comparison_id, product_ids: c.product_ids,
+                 criteria: c.criteria, presentation: c.presentation } : null;
+  }
+
+  dismiss() {
+    if (!this.command && !this.open) return;
+    this.revision += 1;
+    this.command = null;
+    this.criterion = this.productId = null;
+    this.suspended = false;
+    this.resumeButton.hidden = true;
+    this.dialog.close();
+    this.change();
+  }
+
+  suspend(manual = true) {
+    this.revision += 1;
+    this.suspended = true;
+    this.resumeButton.hidden = false;
+    this.dialog.close();
+    if (manual) {
+      this.change();
+      this.backToChat();
+    }
+  }
+
+  resume() {
+    if (!this.command || this.open || this.quickViewOpen()) return;
+    this.suspended = false;
+    this.resumeButton.hidden = true;
+    this.dialog.showModal();
+  }
+
+  cancelCues() {
+    this.cueEpoch += 1;
+    if (!this.automatic || !this.command) return;
+    this.criterion = this.productId = null;
+    this.paintFocus();
+  }
+
+  async run(command, where, valid) {
+    const type = command.type;
+    if (type === "show_comparison") {
+      if (!validPayload(command)) return { status: "failed", detail: "invalid comparison data" };
+      if (this.quickViewOpen()) return { status: "stale", detail: "quick view is open" };
+      const filters = this.command?.comparison_id === command.comparison_id && this.filtered;
+      this.command = command;
+      this.automatic = false;
+      this.manualUntil = 0;
+      this.criterion = this.productId = null;
+      this.filtered = !!filters;
+      this.render();
+      this.resume();
+      if (this.open) this.dialog.querySelector("[data-comparison-action=close]").focus({ preventScroll: true });
+      this.change();
+      return { status: "done", detail: command.comparison_id, shown: command.product_ids };
+    }
+
+    const c = this.command;
+    if (!c || c.comparison_id !== command.comparison_id) return { status: "stale", detail: "comparison changed" };
+    if (type === "close_comparison") {
+      this.dismiss();
+      return { status: "done", detail: c.comparison_id };
+    }
+    if (this.quickViewOpen()) return { status: "stale", detail: "quick view is open" };
+    const criterion = type === "next_comparison_criterion" ? this.step(1) : command.criterion;
+    const productId = command.product_id;
+    if (criterion && !this.visibleRows().some((r) => r.criterion === criterion)) {
+      return { status: "skipped", detail: "criterion unavailable or filtered" };
+    }
+    if ((!criterion && !productId) || (productId && !c.product_ids.includes(productId))) {
+      return { status: "skipped", detail: "comparison focus target unavailable" };
+    }
+    const epoch = this.cueEpoch;
+    const expired = () => valid() || (this.command !== c ? "comparison changed" :
+      this.cueEpoch !== epoch ? "cancelled" : this.quickViewOpen() ? "quick view is open" : null);
+    const products = c.products.filter((p) => p.product_id === productId);
+    const row = c.rows.find((r) => r.criterion === criterion);
+    const cue = { type: "focus_criterion", criterion, products, labels: [row?.label, row?.label_ar].filter(Boolean) };
+    const timing = where.comparisonCue ? await where.comparisonCue(cue, expired) : null;
+    const reason = expired() || (typeof timing === "string" ? timing : null);
+    if (reason) return { status: ["interrupted", "cancelled", "mode expanded"].includes(reason) ? "cancelled" : "stale", detail: reason };
+    this.resume();
+    this.focus(criterion, productId, true);
+    return { status: "done", detail: [c.comparison_id, criterion, productId].filter(Boolean).join(" "),
+             ...(productId && { shown: [productId] }), ...(timing && { timing }) };
+  }
+
+  visibleRows() {
+    const rows = this.command.rows;
+    return this.filtered ? rows.filter(differs) : rows;
+  }
+
+  step(delta) {
+    const rows = this.visibleRows();
+    const i = rows.findIndex((r) => r.criterion === this.criterion);
+    return rows[i + delta]?.criterion;
+  }
+
+  focus(criterion, productId, automatic = false) {
+    this.automatic = automatic;
+    this.criterion = criterion;
+    this.productId = productId;
+    this.paintFocus();
+    if (!automatic || performance.now() > (this.manualUntil ?? 0)) this.reveal();
+  }
+
+  reveal() {
+    const target = this.criterion ? this.rowElements.get(this.criterion) : this.productElements.get(this.productId);
+    if (!target) return;
+    const bounds = this.scroll.getBoundingClientRect(), rect = target.getBoundingClientRect();
+    if (rect.top >= bounds.top && rect.bottom <= bounds.bottom && rect.left >= bounds.left && rect.right <= bounds.right) return;
+    target.scrollIntoView({ behavior: reduced() ? "instant" : "smooth", block: "nearest", inline: "nearest" });
+  }
+
+  paintFocus() {
+    for (const [k, el] of this.rowElements) {
+      el.dataset.active = String(k === this.criterion);
+      if (k === this.criterion) el.querySelector("th").setAttribute("aria-current", "true");
+      else el.querySelector("th").removeAttribute("aria-current");
+    }
+    for (const [k, el] of this.productElements) el.dataset.active = String(k === this.productId);
+    const keys = this.visibleRows().map((r) => r.criterion);
+    const index = keys.indexOf(this.criterion);
+    this.previous.disabled = index < 1;
+    this.next.disabled = index >= keys.length - 1;
+    this.progress.textContent = keys.length ? `${index + 1} / ${keys.length}` : "—";
+  }
+
+  render() {
+    const c = this.command;
+    if (!c) return;
+    const lang = this.language(), t = COPY[lang] || COPY.en;
+    this.resumeButton.textContent = t.resume;
+    // A short "A vs B" title names the products; the generic title is kept for larger sets.
+    const names = c.products.map(p => (lang === "ar" && p.name_ar) || p.name || p.name_ar).filter(Boolean);
+    const title = node("h2", "", names.length === 2 ? names.join(lang === "ar" ? " مقابل " : " vs ") : t.title);
+    title.dir = "auto";
+    title.id = "va-comparison-title";
+    const header = node("div", "va-comparison-header"), heading = node("div");
+    heading.append(title, node("p", "", `${t.count(c.product_ids.length)} · ${t[c.presentation] || t.guided}`));
+    const button = (action, text, click) => {
+      const b = node("button", "", text);
+      b.type = "button";
+      b.dataset.comparisonAction = action;
+      b.addEventListener("click", click);
+      return b;
+    };
+    const close = button("close", "×", () => this.dismiss());
+    close.setAttribute("aria-label", t.close);
+    close.autofocus = true;
+    header.append(heading, close);
+
+    const bar = node("div", "va-comparison-toolbar");
+    const filter = button("differences", t.differences, () => {
+      this.revision += 1;
+      this.filtered = !this.filtered;
+      if (!this.visibleRows().some((r) => r.criterion === this.criterion)) this.criterion = null;
+      filter.setAttribute("aria-pressed", String(this.filtered));
+      drawRows();
+      this.change();
+    });
+    filter.setAttribute("aria-pressed", String(this.filtered));
+    bar.append(node("strong", "", t.criteria), filter);
+    this.scroll = node("div", "va-comparison-scroll");
+    this.scroll.tabIndex = 0;
+    this.scroll.setAttribute("role", "region");
+    this.scroll.setAttribute("aria-label", t.criteria);
+    const manual = () => { this.manualUntil = performance.now() + 4000; };
+    for (const event of ["wheel", "pointerdown", "touchstart", "keydown"]) this.scroll.addEventListener(event, manual, { passive: true });
+
+    const table = node("table", "va-comparison-table");
+    table.style.setProperty("--products", c.product_ids.length);
+    const head = node("thead"), productRow = node("tr");
+    const first = node("th");
+    first.scope = "col";
+    first.append(node("span", "va-comparison-sr", t.criteria));
+    productRow.append(first);
+    this.productElements = new Map();
+    for (const p of c.products) {
+      const th = node("th", "va-comparison-product");
+      th.scope = "col";
+      th.dataset.productId = p.product_id;
+      const card = node("div", "va-comparison-card");
+      const name = node("strong", "", (lang === "ar" && p.name_ar) || p.name || p.name_ar);
+      name.dir = "auto";
+      const image = safeUrl(p.image_url || p.image, true);
+      if (image) {
+        const img = node("img");
+        img.src = image;
+        img.alt = "";
+        card.append(img);
+      }
+      card.append(name);
+      let price = t.priceUnknown;
+      // The store's own card format ("1,799 SAR"), as in the widget's product cards.
+      if (Number.isFinite(p.price) && p.currency) price = `${p.price.toLocaleString("en")} ${p.currency}`;
+      card.append(node("b", "", price));
+      const state = p.stock_status ?? (p.in_stock === true ? "instock" : p.in_stock === false ? "outofstock" : null);
+      const stock = node("small", "", { instock: t.inStock, outofstock: t.outOfStock, onbackorder: t.backorder }[state] || t.stockUnknown);
+      stock.dataset.stock = state || "unknown";
+      card.append(stock);
+      if (this.canQuickView()) {
+        const quick = button("quick-view", t.preview, async () => {
+          this.revision += 1;
+          if (quick.disabled) return;
+          quick.disabled = true;
+          try { await this.quickView(p.product_id); }
+          finally { quick.disabled = false; }
+        });
+        quick.dataset.productId = p.product_id;
+        quick.setAttribute("aria-label", `${t.preview}: ${name.textContent}`);
+        card.append(quick);
+      }
+      const product = button("product", t.product, () => this.openProduct(p.product_id));
+      product.setAttribute("aria-label", `${t.product}: ${name.textContent}`);
+      card.append(product);
+      th.append(card);
+      productRow.append(th);
+      this.productElements.set(p.product_id, th);
+    }
+    head.append(productRow);
+    const body = node("tbody");
+    table.append(head, body);
+    this.scroll.append(table);
+
+    const foot = node("div", "va-comparison-footer");
+    const links = node("div", "va-comparison-links");
+    links.append(button("chat", t.chat, () => this.suspend()));
+    for (const [action, raw, label] of [["article", c.article_url, t.articleLink], ["native", c.native_url, t.native]]) {
+      const href = safeUrl(raw);
+      if (!href) continue;
+      const link = node("a", "", label);
+      link.href = href;
+      link.dataset.comparisonAction = action;
+      links.append(link);
+    }
+    const nav = node("div", "va-comparison-nav");
+    const step = (direction) => {
+      const criterion = this.step(direction);
+      if (!criterion) return;
+      this.revision += 1;
+      this.focus(criterion, null);
+    };
+    this.previous = button("previous", t.previous, () => step(-1));
+    this.next = button("next", t.next, () => step(1));
+    this.progress = node("output");
+    this.progress.setAttribute("aria-live", "polite");
+    nav.append(this.previous, this.progress, this.next);
+    foot.append(links, nav);
+    const drawRows = () => {
+      const rows = this.visibleRows();
+      this.rowElements = new Map();
+      body.replaceChildren();
+      for (const row of rows) {
+        const tr = node("tr", "va-comparison-row");
+        tr.dataset.criterion = row.criterion;
+        tr.dataset.different = String(differs(row));
+        const label = lang === "ar" ? row.label_ar || criterionNames(row.criterion)[1] || row.label :
+          row.label || criterionNames(row.criterion)[0];
+        const th = node("th", "", label || humanize(row.criterion));
+        th.scope = "row";
+        tr.append(th);
+        for (const value of row.values) {
+          const known = typeof value === "string" && !!value.trim();
+          const td = node("td", known ? "" : "va-comparison-unknown", known ? value : t.unknown);
+          td.dir = "auto";
+          tr.append(td);
+        }
+        this.rowElements.set(row.criterion, tr);
+        body.append(tr);
+      }
+      if (!rows.length) {
+        const empty = node("tr"), cell = node("td", "va-comparison-empty", this.filtered ? t.none : t.unknown);
+        cell.colSpan = c.product_ids.length + 1;
+        empty.append(cell);
+        body.append(empty);
+      }
+      this.paintFocus();
+    };
+    drawRows();
+    this.dialog.dataset.comparisonId = c.comparison_id;
+    this.dialog.dataset.presentation = c.presentation;
+    this.dialog.lang = lang;
+    this.dialog.dir = lang === "ar" ? "rtl" : "ltr";
+    this.dialog.replaceChildren(header, bar, this.scroll, foot);
+  }
+}

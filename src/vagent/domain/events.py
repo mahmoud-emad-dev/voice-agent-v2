@@ -9,6 +9,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from vagent.domain.comparison import Comparison, ComparisonFocus
+
 
 class _Event(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -113,7 +115,9 @@ class DocsSectionShown(_Event):
 
 
 # The pages a visitor may ask for (open_page); the agent also shows a policy's page itself.
-ShopPage = Literal["product", "quick_view", "category", "cart", "checkout", "home"]
+ShopPage = Literal[
+    "product", "quick_view", "category", "cart", "checkout", "guided_checkout", "home"
+]
 PageKind = Literal[ShopPage, "policy"]
 
 
@@ -128,6 +132,42 @@ class PageRequested(_Event):
     category: str | None = None
 
 
+class QuickViewRequested(_Event):
+    """Verified product and semantic presentation request, not a browser outcome."""
+
+    kind: Literal["quick_view_requested"] = "quick_view_requested"
+    action: Literal[
+        "open_quick_view",
+        "close_quick_view",
+        "focus_spec",
+        "show_image",
+        "select_variant",
+        "switch_tab",
+        "open_product_page",
+    ]
+    product_id: str
+    spec: str | None = None
+    image: int | None = None
+    variant_id: str | None = None
+    tab: Literal["overview", "specs"] | None = None
+
+
+class ComparisonShown(_Event):
+    kind: Literal["comparison_shown"] = "comparison_shown"
+    comparison: Comparison
+
+
+class ComparisonMoved(_Event):
+    kind: Literal["comparison_moved"] = "comparison_moved"
+    action: Literal["next_comparison_criterion", "close_comparison"]
+    comparison_id: str
+
+
+class ComparisonFocused(_Event):
+    kind: Literal["comparison_focused"] = "comparison_focused"
+    target: ComparisonFocus
+
+
 DomainEvent = Annotated[
     ProductsFound
     | ProductViewed
@@ -136,6 +176,10 @@ DomainEvent = Annotated[
     | CartLineProposed
     | ReturnProposed
     | DocsSectionShown
-    | PageRequested,
+    | PageRequested
+    | QuickViewRequested
+    | ComparisonShown
+    | ComparisonMoved
+    | ComparisonFocused,
     Field(discriminator="kind"),
 ]

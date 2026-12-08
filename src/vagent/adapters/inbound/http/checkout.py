@@ -1,0 +1,132 @@
+"""The guided checkout: the shopper's own shop cart, edited and ordered from the widget.
+
+GET  /api/v1/checkout            the cart as the checkout shows it, with its revision
+POST /api/v1/checkout/cart       a cart edit (quantity, remove, coupon) on the visitor's click
+POST /api/v1/checkout/details    address and delivery option
+POST /api/v1/checkout/place      the visitor's explicit confirmation of one revision
+
+Every call carries the visitor token and the storefront's cart token (never logged). Only
+the visitor's own click reaches `place`; the agent can open the checkout but never order.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Header, HTTPException, Request, status
+from pydantic import BaseModel, ConfigDict, Field
+
+from vagent.adapters.inbound.http.visitor import VisitorScope
+from vagent.application.checkout import CheckoutService, CheckoutShop, PlaceResult
+from vagent.domain.checkout import Address, CartOp, CheckoutView
+from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
+
+router = APIRouter(prefix="/api/v1/checkout", tags=["checkout"])
+
+CartToken = Annotated[str, Header(alias="X-Shop-Cart", min_length=8, max_length=1024)]
+
+
+class Checkout(BaseModel):
+    view: CheckoutView
+    revision: str
+
+
+class CartChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    op: CartOp
+    value: str = Field(min_length=1, max_length=64)  # a line key or a coupon code
+    quantity: int = Field(default=0, ge=0, le=99)
+    payment_method: str = Field(default="", max_length=40)
+
+
+class Details(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    address: Address | None = None
+    package_id: int | None = None
+    rate_id: str | None = Field(default=None, max_length=80)
+    payment_method: str = Field(default="", max_length=40)
+
+
+class Place(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revision: str = Field(pattern=r"^[a-f0-9]{16}$")
+    idempotency_key: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
+    payment_method: str = Field(min_length=1, max_length=40)
+    address: Address
+
+
+def _shop(request: Request, scope: Any) -> tuple[CheckoutService, CheckoutShop]:
+    shop = request.app.state.commerce.get(scope.site_id)
+    if shop is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, {"code": "no_shop"})
+    return request.app.state.checkout, shop
+
+
+def _failed(error: CommerceError | EffectOutcomeUnknown) -> HTTPException:
+    if isinstance(error, EffectOutcomeUnknown):
+        return HTTPException(status.HTTP_502_BAD_GATEWAY, {"code": "unknown"})
+    code = (
+        status.HTTP_503_SERVICE_UNAVAILABLE
+        if error.kind == "unavailable"
+        else status.HTTP_409_CONFLICT
+    )
+    return HTTPException(code, {"code": error.detail, "kind": error.kind})
+
+
+@router.get("")
+async def read(
+    scope: VisitorScope, request: Request, cart: CartToken, payment_method: str = ""
+) -> Checkout:
+    service, shop = _shop(request, scope)
+    try:
+        view = await service.view(shop, cart)
+    except CommerceError as error:
+        raise _failed(error) from error
+    return Checkout(view=view, revision=view.revision(payment_method))
+
+
+@router.post("/cart")
+async def change(
+    body: CartChange, scope: VisitorScope, request: Request, cart: CartToken
+) -> Checkout:
+    service, shop = _shop(request, scope)
+    try:
+        view = await service.change(shop, cart, body.op, body.value, body.quantity)
+    except (CommerceError, EffectOutcomeUnknown) as error:
+        raise _failed(error) from error
+    return Checkout(view=view, revision=view.revision(body.payment_method))
+
+
+@router.post("/details")
+async def details(
+    body: Details, scope: VisitorScope, request: Request, cart: CartToken
+) -> Checkout:
+    service, shop = _shop(request, scope)
+    try:
+        view = (
+            await shop.set_customer(cart, body.address)
+            if body.address
+            else await service.view(shop, cart)
+        )
+        if body.package_id is not None and body.rate_id:
+            view = await shop.select_rate(cart, body.package_id, body.rate_id)
+    except (CommerceError, EffectOutcomeUnknown) as error:
+        raise _failed(error) from error
+    return Checkout(view=view, revision=view.revision(body.payment_method))
+
+
+@router.post("/place")
+async def place(body: Place, scope: VisitorScope, request: Request, cart: CartToken) -> PlaceResult:
+    service, shop = _shop(request, scope)
+    try:
+        return await service.place(
+            shop,
+            cart,
+            revision=body.revision,
+            idempotency_key=body.idempotency_key,
+            payment_method=body.payment_method,
+            address=body.address,
+        )
+    except CommerceError as error:
+        raise _failed(error) from error

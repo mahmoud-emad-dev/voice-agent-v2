@@ -70,7 +70,7 @@
 :host([data-look="studio"]) .stage { order: 1; height: 168px; border: 0; background: var(--va-ink); color: #fff; overflow: hidden; }
 :host([data-look="studio"]) .stage::before { content: ""; position: absolute; inset-inline: 0; top: 74px; height: 56px; translate: 0 -50%;
   background: var(--va-wave) 0 50% / 240px 100% repeat-x; pointer-events: none;
-  transform: scaleY(calc(0.12 + var(--va-level, 0) * 1.7)); transition: transform 90ms linear; }
+  transform: scaleY(calc(0.12 + var(--va-level, 0) * 1.7)); }
 :host([data-look="studio"][data-phase="thinking"]) .stage::before { opacity: .5; }
 :host([data-look="studio"][data-muted]:not([data-phase="speaking"])) .stage::before { opacity: .25; }
 :host([data-look="studio"]) .stage .face { display: none; }

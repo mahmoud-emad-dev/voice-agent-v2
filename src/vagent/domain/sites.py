@@ -200,6 +200,8 @@ class Site(BaseModel):
     # policy pages as a policy book (policies.json) and the words shoppers use for its brands
     # and categories, and what it does not sell (vocabulary.json).
     data: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$")
+    # Trusted site configuration, never a browser/model URL. Base of the shop's published JSON.
+    comparison_data_url: str | None = Field(default=None, max_length=300)
     # The core prompt for this site when it is not the deployment's (prompts/<name>.md): a
     # website that is not a shop, such as a help centre.
     prompt: str | None = Field(default=None, pattern=r"^[a-z0-9_]+$")
@@ -239,6 +241,13 @@ class Site(BaseModel):
         for origin in self.allowed_origins:
             if not _matches(_ORIGIN, origin):
                 raise ValueError("allowed_origins holds scheme://host[:port] origins only")
+        if self.comparison_data_url and not any(
+            re.fullmatch(
+                re.escape(origin) + r"(?:/[A-Za-z0-9_-]+)*/data/?", self.comparison_data_url
+            )
+            for origin in self.allowed_origins
+        ):
+            raise ValueError("comparison_data_url must be a /data path on an allowed origin")
         return self
 
 

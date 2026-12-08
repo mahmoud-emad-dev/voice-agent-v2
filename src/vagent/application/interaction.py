@@ -29,12 +29,17 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
+from pydantic import TypeAdapter
+
 from vagent.application.services.catalog import CatalogService, normalize
 from vagent.domain.catalog import Product
 from vagent.domain.events import (
     MAX_CUE_PRODUCTS,
     CartLineProposed,
     CartViewed,
+    ComparisonFocused,
+    ComparisonMoved,
+    ComparisonShown,
     DocsSectionShown,
     DomainEvent,
     PageRequested,
@@ -42,6 +47,7 @@ from vagent.domain.events import (
     ProductCue,
     ProductsFound,
     ProductViewed,
+    QuickViewRequested,
     ReturnProposed,
     SearchFilters,
 )
@@ -49,13 +55,18 @@ from vagent.domain.page import PageState
 from vagent.domain.ui_commands import (
     MAX_CARDS,
     MAX_HIGHLIGHT,
+    CloseComparison,
+    FocusCriterion,
     GoToPage,
     HighlightProducts,
     HighlightSection,
     Navigate,
+    NextComparisonCriterion,
     OpenCart,
     ProductCard,
+    QuickViewCommand,
     ShowCartProposal,
+    ShowComparison,
     ShowProductPreview,
     ShowProducts,
     ShowReturnProposal,
@@ -68,6 +79,7 @@ DEFAULT_SORTS = frozenset({"featured", "price_asc", "price_desc", "newest"})
 
 _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
+_QUICK_VIEW: TypeAdapter[QuickViewCommand] = TypeAdapter(QuickViewCommand)
 
 
 @dataclass
@@ -89,6 +101,8 @@ class InteractionDispatcher:
     _recommended: list[str] = field(default_factory=list)
     _offpage: list[str] = field(default_factory=list)  # looked up, shown as an exact listing
     _listing: ShowProducts | None = None
+    _quick_view: bool = False
+    _comparison: bool = False
 
     def __post_init__(self) -> None:
         if self.page and self.page.view != "product":
@@ -107,7 +121,14 @@ class InteractionDispatcher:
         """Highlight the verified or visible products the reply names; when it names none,
         the products this turn's search listed, in result order. Only the `final` reply
         falls back: a streamed prefix may name them later."""
-        if self.catalog is None or self._browse or self.live_cues:
+        if (
+            self.catalog is None
+            or self._browse
+            or self.live_cues
+            or self._quick_view
+            or self._comparison
+            or (self.page and (self.page.quick_view or self.page.comparison) and not self._listing)
+        ):
             return []
         candidates = list(dict.fromkeys([*self._found, *self._shown]))
         named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
@@ -144,6 +165,25 @@ class InteractionDispatcher:
 
     def _for_event(self, event: DomainEvent) -> list[UICommand]:
         match event:
+            case ComparisonShown(comparison=comparison):
+                self._comparison = True
+                return [ShowComparison(**comparison.model_dump())]
+            case ComparisonFocused(target=target):
+                return [FocusCriterion(**target.model_dump())]
+            case ComparisonMoved(action="next_comparison_criterion", comparison_id=comparison_id):
+                return [NextComparisonCriterion(comparison_id=comparison_id)]
+            case ComparisonMoved(action="close_comparison", comparison_id=comparison_id):
+                return [CloseComparison(comparison_id=comparison_id)]
+            case QuickViewRequested():
+                self._quick_view = True
+                return [
+                    _QUICK_VIEW.validate_python(
+                        {
+                            "type": event.action,
+                            **event.model_dump(exclude={"kind", "action"}, exclude_none=True),
+                        }
+                    )
+                ]
             case ProductsFound():
                 self._browse = event.browse
                 self._results = [] if event.browse else list(event.product_ids)
@@ -175,6 +215,12 @@ class InteractionDispatcher:
                     )
                 return out
             case ProductViewed(product_id=pid):
+                if (
+                    self._quick_view
+                    or self._comparison
+                    or (self.page and (self.page.quick_view or self.page.comparison))
+                ):
+                    return []
                 if event.product:
                     self._cues[pid] = event.product
                 self._found.append(pid)

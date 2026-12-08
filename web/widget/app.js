@@ -4,8 +4,10 @@
 // through host.js, and to the agent only through stream.js. All text is set with
 // textContent; nothing from the server or the page is ever parsed as HTML.
 
-import { Effects, PACED, configureLook } from "./effects.js";
-import { HighlightCues, textPacing } from "./highlight-cues.js";
+import { COMPARISON, Comparison } from "./comparison.js";
+import { GuidedCheckout } from "./checkout.js";
+import { Effects, PACED, QUICK_VIEW, configureLook } from "./effects.js";
+import { HighlightCues, textPacing, textQuickCues } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
 import { Placement, importantRegions } from "./placement.js";
@@ -61,10 +63,11 @@ const TEXT = {
             interrupted: "The reply was cut off.", regenerate: "Regenerate", timeout: "This is taking too long.",
             modelFailed: "The assistant couldn't finish this reply.", refused: "This message couldn't be sent.",
             busyWait: "Busy, retrying in a moment…", micOn: "Microphone on", stopMic: "Stop the microphone" },
-    notice: (days) => `Demo: messages are logged for ${days} days to improve the agent; please don't share personal data.`,
+    notice: (days) => `Messages are kept for ${days} days to improve the assistant; please don't share personal data.`,
+    checkoutHere: "Check out here",
     limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
                busy: "Busy right now: try again in a few seconds.",
-               demo_resting: "The demo is resting for today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
+               demo_resting: "The assistant is unavailable for the rest of today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
     outOfStock: "Out of stock",
     forget: "Your privacy", forgetSure: "Delete everything? Click again",
     privacy: { title: "Your privacy", body: "We keep the conversation so you can pick up where you left off.",
@@ -121,10 +124,11 @@ const TEXT = {
             interrupted: "انقطع الرد.", regenerate: "أعد الرد", timeout: "استغرق الأمر وقتًا أطول من المعتاد.",
             modelFailed: "لم يتمكن المساعد من إكمال هذا الرد.", refused: "تعذر إرسال هذه الرسالة.",
             busyWait: "مشغول، سنعيد المحاولة بعد لحظة…", micOn: "الميكروفون يعمل", stopMic: "أوقف الميكروفون" },
-    notice: (days) => `عرض تجريبي: تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
+    notice: (days) => `تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
+    checkoutHere: "أكمل الطلب هنا",
     limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
                busy: "الخدمة مشغولة الآن: حاول مرة أخرى بعد ثوانٍ.",
-               demo_resting: "العرض التجريبي في استراحة اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
+               demo_resting: "المساعد غير متاح لبقية اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
     outOfStock: "غير متوفر",
     forget: "خصوصيتك", forgetSure: "حذف كل شيء؟ اضغط مرة أخرى",
     privacy: { title: "خصوصيتك", body: "نحتفظ بالمحادثة لتكمل من حيث توقفت.",
@@ -210,6 +214,15 @@ class AgentWidget extends HTMLElement {
     this.api.onTransport = (state) => this.status.set(state);
     this.connect(); // at load: a token now, so the first message does not wait for it
     this.host?.onChange((page) => this.pageChanged(page));
+    this.host?.bindQuickViewModes?.({
+      get: () => this.preferredView(),
+      set: (mode) => {
+        if (mode === "ambient" || mode === "closed") return this.toggle(false);
+        if (this.ui.panel.hidden) this.toggle(true);
+        this.expand(mode === "expanded");
+        this.minimise(mode === "compact");
+      },
+    });
     // During voice the server hears what is on screen after the visitor scrolls (coalesced:
     // once scrolling stops, and only when the products in view changed).
     addEventListener("scroll", () => {
@@ -303,6 +316,31 @@ class AgentWidget extends HTMLElement {
                                (elements) => this.dockAway(elements),
                                // A framed card still under the panel or sheet: fold to the compact bar.
                                () => { if (["standard", "expanded"].includes(this.view())) this.minimise(true); });
+    // The comparison overlay; it reports its open set to the server like any page change.
+    this.effects.comparison = new Comparison(root, {
+      // The overlay sits on the shop page and shows its values: it speaks the page's language.
+      language: () => (document.documentElement.lang || this.lang).slice(0, 2),
+      change: () => {
+        this.refresh();
+        if (this.voice?.active && this.page) this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
+      },
+      backToChat: () => { if (this.ui.panel.hidden) this.toggle(true); },
+      canQuickView: () => !!this.host?.quickView,
+      quickViewOpen: () => !!this.page?.quick_view,
+      quickView: async (id) => {
+        this.effects.comparison.suspend(false);
+        return this.effects.runQuickView({ type: "open_quick_view", product_id: id }, {});
+      },
+      openProduct: (id) => { this.effects.comparison.dismiss(); return this.host?.openProduct(id); },
+    });
+    // The guided checkout on the shop's own cart; the agent opens it, an order needs the visitor's confirmation.
+    this.checkout = new GuidedCheckout(root, {
+      api: this.api,
+      language: () => this.lang,
+      changed: () => this.refresh(),
+      openNative: () => this.effects.run({ type: "navigate", page: "checkout" }, {}),
+    });
+    this.effects.onCheckout = () => this.checkout.show();
     this.ui.launcher.addEventListener("click", () => {
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
@@ -481,8 +519,6 @@ class AgentWidget extends HTMLElement {
     if (open && this.status.get("connection") === "ready") this.api.socket.connect();
     if (!open) this.socketTimer = setTimeout(() => this.api.socket.close(), 60000);
     this.minimised = false;
-    delete this.dataset.minimised;
-    this.ui.pill.hidden = true;
     this.ui.panel.hidden = !open;
     // The launcher stays where it is (the panel opens above it) and closes it again; a phone's
     // sheet covers it instead (widget.css).
@@ -500,8 +536,6 @@ class AgentWidget extends HTMLElement {
   minimise(on) {
     if (this.ui.panel.hidden && !this.minimised) return;
     this.minimised = on;
-    this.toggleAttribute("data-minimised", on);
-    this.ui.pill.hidden = !on;
     this.refresh();
     if (on) this.ui.pillOpen.focus();
     else this.ui.input.focus();
@@ -530,6 +564,7 @@ class AgentWidget extends HTMLElement {
       this.highlightCues?.cancel("the visitor moved the page");
     }
     this.effects.pageMoved(page.route);
+    if (!!before?.quick_view !== !!page.quick_view) this.refresh();
     const step = before && describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
     // During voice, the conversation follows the page: later spoken turns plan against it.
@@ -557,6 +592,7 @@ class AgentWidget extends HTMLElement {
     const visible = this.page?.visible?.map((item) => (index.get(item.id)?.inView ? { ...item, in_view: true } : item));
     return { ...this.page, ...(visible && { visible }), lang: this.lang, highlighted: this.effects.highlighted.slice(0, 8), recent: this.recent,
              widget: this.view(), // what the widget itself shows: the agent points only at that
+             ...(this.effects.comparison?.context && { comparison: this.effects.comparison.context }),
              ...(this.host?.capabilities && { capabilities: this.host.capabilities }) }; // what its listing can do
   }
 
@@ -606,6 +642,7 @@ class AgentWidget extends HTMLElement {
     let turn = null;
     let accepted = false;
     const reveal = new Reveal(reply, { lang: this.lang, onPaint: () => this.scrollLog() });
+    const quickCue = textQuickCues(reveal);
     let chain = Promise.resolve(); // page commands run one after another, in order
     const acks = [];
     const presentations = [];
@@ -630,14 +667,14 @@ class AgentWidget extends HTMLElement {
         case "ui_commands":
           event.commands.forEach((command, i) => {
             const received = performance.now();
-            const ticket = this.effects.ticket(); // the page as it is now, before the wait
+            const ticket = this.effects.ticket(command); // the page as it is now, before the wait
             chain = chain.then(async () => {
               // Text first: wait for the reply's first words, but never long.
               await Promise.race([reveal.started, new Promise((r) => setTimeout(r, 1500))]);
               // A highlight follows the reply's visible words (textPacing).
               const pacing = (c) => textPacing(reveal, c.products);
               const outcome = turn === this.turnId
-                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket, pacing })
+                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket, pacing, quickCue, comparisonCue: quickCue })
                 : { status: "stale" };
               this.feedback(command, outcome);
               const { settled, ...facts } = outcome;
@@ -1046,20 +1083,22 @@ class AgentWidget extends HTMLElement {
       if (turn === this.voice.latestReply) this.turnId = turn;
       const jobs = msg.commands.map((command, i) => {
         const received = performance.now();
-        const ticket = this.effects.ticket();
+        const ticket = this.effects.ticket(command);
         const seq = msg.seq + i;
-        const spa = command.type === "show_products" || command.type === "navigate";
+        const quick = QUICK_VIEW.has(command.type) || COMPARISON.has(command.type);
+        const spa = command.type === "show_products" || command.type === "navigate" || command.type === "open_product_page";
         const category = !!(command.search?.category || command.page === "category" || command.category);
         const paced = PACED.has(command.type);
         const previousNav = navigation;
         const run = async () => {
           let sound;
-          if (spa || paced) sound = await this.voice?.whenHeard(turn);
-          if (paced) await previousNav;
+          if (spa || paced || quick && !command.type.startsWith("close_")) sound = await this.voice?.whenHeard(turn);
+          if (paced || quick) await previousNav;
           const current = () => turn === this.turnId && turn === this.voice?.latestReply;
           const expired = () => {
             if (!current()) return "newer turn";
-            if ((spa || paced) && (sound === "timeout" || this.voice.replies.get(turn)?.drained)) return "playback ended";
+            if ((spa || paced || quick && !command.type.startsWith("close_")) &&
+                (sound === "timeout" || this.voice.replies.get(turn)?.drained)) return "playback ended";
             if (paced && sound === "ended") return "no reply audio";
             return null;
           };
@@ -1069,21 +1108,23 @@ class AgentWidget extends HTMLElement {
             category: browse,
             validSection: () => !expired() && !browse() && !this.highlightCues.reply?.cancelled,
             stage: (candidate) => this.highlightCues.stageHighlight(turn, candidate),
+            quickCue: (candidate, valid) => this.highlightCues.quickCue(turn, candidate, valid),
+            comparisonCue: (cue, valid) => this.highlightCues.quickCue(turn, cue, valid),
           };
           if (spa) this.voicePageMoves = (this.voicePageMoves || 0) + 1;
           let outcome;
           try {
             outcome = await this.effects.run(command, where);
-            if (spa && ["done", "partial"].includes(outcome.status) && current()) this.highlightCues.stage(turn, command, category);
+            if (spa && !quick && ["done", "partial"].includes(outcome.status) && current()) this.highlightCues.stage(turn, command, category);
           } finally {
             if (spa) this.voicePageMoves -= 1;
           }
           this.feedback(command, outcome);
           return outcome;
         };
-        const job = (spa ? navigation : paced ? cueCommands : chain).then(run);
-        if (spa) navigation = job.catch(() => {});
-        else if (paced) cueCommands = job.catch(() => {});
+        const job = (quick || paced ? cueCommands : spa ? navigation : chain).then(run);
+        if (quick || paced) cueCommands = job.catch(() => {});
+        else if (spa) navigation = job.catch(() => {});
         else chain = job.catch(() => {});
         return job.then(async (outcome) => ({
           seq, type: String(command.type).slice(0, 40), ...(await (outcome.confirmation || outcome)),
@@ -1206,12 +1247,14 @@ class AgentWidget extends HTMLElement {
         const acks = [];
         msg.commands.forEach((command, i) => {
           const received = performance.now();
-          const ticket = this.effects.ticket();
+          const ticket = this.effects.ticket(command);
           chain = chain.then(async () => {
             const where = { turn: msg.turn_id, seq: msg.seq + i, ticket };
             // A highlight points at what is being said: it waits until this reply is heard.
             // Page changes (results, navigation) run at once: the reply speaks about them.
-            if (PACED.has(command.type)) await this.voice?.whenHeard(msg.turn_id);
+            if (PACED.has(command.type) || (QUICK_VIEW.has(command.type) || COMPARISON.has(command.type)) && !command.type.startsWith("close_")) {
+              await this.voice?.whenHeard(msg.turn_id);
+            }
             // A newer turn (spoken or typed) owns the page now.
             const outcome = msg.turn_id === this.turnId ? await this.effects.run(command, where) : { status: "stale" };
             this.feedback(command, outcome);
@@ -1329,12 +1372,17 @@ class AgentWidget extends HTMLElement {
     this.ui.talk.hidden = !this.api.voice || voice !== "off";
     this.ui.talk.querySelector(".talk-cta-text").textContent = v.talk;
     const view = this.view();
-    if (view !== this.dataset.view && this.voice?.active) this.viewMoved();
-    // A highlight in progress moves to what is still visible in the new mode, or stops.
-    if (view !== this.dataset.view && this.dataset.view) {
-      this.effects.reroute(view).then((kept) => { if (!kept) this.highlightCues?.cancel(`mode ${view}`); });
+    if (view !== this.dataset.view) {
+      this.toggleAttribute("data-minimised", view === "compact");
+      this.ui.pill.hidden = view !== "compact";
+      if (view === "expanded") { this.effects.cancelQuickView(); this.effects.cancelComparison(); }
+      if (this.voice?.active) this.viewMoved();
+      // A highlight in progress moves to what is still visible in the new mode, or stops.
+      if (this.dataset.view) {
+        this.effects.reroute(view).then((kept) => { if (!kept) this.highlightCues?.cancel(`mode ${view}`); });
+      }
+      this.dataset.view = view;
     }
-    this.dataset.view = view;
     if (view === "standard" || view === "expanded") this.dropOfferChip(); // its card is in sight
     this.ui.dock.hidden = this.dataset.view !== "ambient";
     const muted = !!this.voice?.muted;
@@ -1352,7 +1400,7 @@ class AgentWidget extends HTMLElement {
     // No button while a cycle runs (it would only join it) or offline (the browser tells us).
     this.ui.alertRetry.hidden = !!this.hint || (conn ? this.status.get("permanent") || ["offline", "reconnecting"].includes(this.status.get("connection"))
       : !failed || this.ui.mic.hidden);
-    const open = !this.ui.panel.hidden && !this.minimised;
+    const open = view === "standard" || view === "expanded";
     // The orb look keeps its orb in view (it is the microphone); the others show it with voice.
     const on = (voice !== "off" || this.dataset.look === "orb") && open && !this.ui.mic.hidden;
     this.ui.stage.hidden = !on;
@@ -1372,6 +1420,13 @@ class AgentWidget extends HTMLElement {
    * the launcher, lit), compact (the small bar), standard or expanded (the panel). One
    * runtime under all of them: changing view never touches the conversation or voice. */
   view() {
+    const preferred = this.preferredView();
+    // The top-layer dialog owns the screen; the normal placement ladder's compact
+    // step is temporary and does not change the visitor's preference or saved position.
+    return preferred === "standard" && (this.page?.quick_view || this.effects?.comparison?.open) ? "compact" : preferred;
+  }
+
+  preferredView() {
     if (this.minimised) return "compact";
     if (!this.ui.panel.hidden) return this.expanded ? "expanded" : "standard";
     return this.voice?.active ? "ambient" : "closed";
@@ -1667,6 +1722,7 @@ class AgentWidget extends HTMLElement {
    * important controls a smaller view, by itself. Never while the visitor types, talks or drags,
    * and never after they moved it themselves (their spot wins until they reset it). */
   autoPlace() {
+    if (this.page?.quick_view) return;
     const p = this.placement;
     if (!p.movable || p.moved) return; // a phone's sheet keeps its own logic
     if (p.tracking || this.ui.input.value.trim() || Date.now() - (this.typedAt || 0) < 2000
@@ -1920,6 +1976,12 @@ class AgentWidget extends HTMLElement {
         // Ask the storefront to show its cart (block themes listen for this event); the
         // line is never added a second time through the host.
         if (seen) {
+          const go = document.createElement("button");
+          go.type = "button";
+          go.className = "va-checkout-open";
+          go.textContent = this.t.checkoutHere;
+          go.addEventListener("click", () => this.checkout.show());
+          note.after(go);
           this.toasts.show("success", this.t.done.added);
           document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
           this.host?.showCart?.(); // the shop's own cart drawer, where the host has one

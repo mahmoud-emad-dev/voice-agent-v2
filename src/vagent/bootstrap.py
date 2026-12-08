@@ -21,6 +21,7 @@ from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
 from vagent.adapters.outbound.postgres.returns_workflow import PostgresReturnWorkflows
 from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InMemorySessionStore
+from vagent.adapters.outbound.storefront_data import StorefrontData
 from vagent.application.cart import CartService
 from vagent.application.context import ContextBudget
 from vagent.application.execution import ExecutionPolicy
@@ -52,8 +53,10 @@ from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.tools.comparison import COMPARISON_TOOLS
 from vagent.application.tools.docs import DOCS_TOOLS
 from vagent.application.tools.memory import MEMORY_TOOLS
+from vagent.application.tools.quick_view import QUICK_VIEW_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolRegistry
@@ -276,7 +279,7 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
 
 
 def _tools(settings: Settings) -> ToolRegistry:
-    tools = SHOP_TOOLS + DOCS_TOOLS
+    tools = SHOP_TOOLS + DOCS_TOOLS + QUICK_VIEW_TOOLS + COMPARISON_TOOLS
     if settings.memory.enabled:
         tools += MEMORY_TOOLS
     return tools.only(settings.tools.only) if settings.tools.only else tools
@@ -481,6 +484,11 @@ def build_turn_service(
         docs=docs if docs is not None else load_docs(sites, settings),
         router=build_router(settings, model),
         returns=returns,
+        storefront={
+            site_id: StorefrontData(site.comparison_data_url)
+            for site_id, site in sites.items()
+            if site.comparison_data_url
+        },
         strong=(
             (
                 strong_model,

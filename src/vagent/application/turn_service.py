@@ -56,6 +56,7 @@ from vagent.application.ports import (
     PreferenceStore,
     SessionStore,
     StateUnavailable,
+    StorefrontDataPort,
     TextModelPort,
     ToolDeclaration,
     UnknownSession,
@@ -268,6 +269,7 @@ class TurnService:
         docs: Mapping[str, DocsService] | None = None,
         router: Router | None = None,
         returns: Mapping[str, WorkflowPort] | None = None,
+        storefront: Mapping[str, StorefrontDataPort] | None = None,
         strong: tuple[TextModelPort, ModelProfile] | None = None,
         fallback: tuple[TextModelPort, ModelProfile] | None = None,
         execution: ExecutionPolicy | None = None,
@@ -303,6 +305,7 @@ class TurnService:
         self._page_policy = page_policy
         # Commerce sites' backends: live terms for tools, the cart effect on confirm.
         self._commerce = commerce or {}
+        self._storefront = storefront or {}  # shops' published JSON (comparisons)
         self._docs = docs or {}  # help sites' pages
         self._returns = returns or {}  # sites that take return requests: their workflows
         self._cart = cart or CartService(sessions)
@@ -1032,6 +1035,7 @@ class TurnService:
             shop_cart=request.shop_cart,
             docs=self._docs.get(site.site_id),
             returns=self._returns.get(site.site_id),
+            storefront=self._storefront.get(site.site_id),
         )
         tools = self._tools.for_turn(
             context, site_vocab(catalog, policies), allowed, max_rounds, patience_s

@@ -39,6 +39,7 @@ from vagent.adapters.outbound.speech.deepgram import DeepgramStt
 from vagent.adapters.outbound.speech.inworld import InworldTts
 from vagent.adapters.outbound.voice.gemini_live import GeminiLiveVoice
 from vagent.application.catalog_sync import CatalogSync, InboxProcessor, SiteCatalogs
+from vagent.application.checkout import CheckoutService
 from vagent.application.identity import VisitorTokens
 from vagent.application.ports import StateUnavailable, TextModelPort
 from vagent.application.realtime import RealtimeVoicePort
@@ -190,7 +191,8 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             if syncs:
                 refresher = asyncio.create_task(site_catalogs.run(settings.commerce.refresh_s))
         app.state.inbox = inbox
-        commerce = build_commerce(sites, settings.commerce)
+        commerce = app.state.commerce = build_commerce(sites, settings.commerce)
+        app.state.checkout = CheckoutService()
         # Return requests are durable workflows: only with the database.
         returns = app.state.returns = (
             build_returns(settings, sites, commerce, engine) if engine else {}
@@ -307,7 +309,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
             CORSMiddleware,
             allow_origins=origins,
             allow_methods=["GET", "POST", "DELETE"],
-            allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+            allow_headers=["Authorization", "Content-Type", "X-Request-ID", "X-Shop-Cart"],
             expose_headers=["X-Request-ID"],
         )
     app.add_middleware(BodyLimitMiddleware, max_bytes=settings.limits.max_body_bytes)

@@ -22,13 +22,18 @@ import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import NoneType, UnionType
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Annotated, Any, Literal, Union, get_args, get_origin
 
 from pydantic import BaseModel
 
 from vagent.application.cart import CartService
 from vagent.application.memory import VisitorMemory
-from vagent.application.ports import CommercePort, ToolDeclaration, WorkflowPort
+from vagent.application.ports import (
+    CommercePort,
+    StorefrontDataPort,
+    ToolDeclaration,
+    WorkflowPort,
+)
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
@@ -65,6 +70,7 @@ class ToolContext:
     shop_cart: str | None = field(default=None, repr=False)  # the shopper's cart token
     docs: DocsService | None = None  # the site's help pages
     returns: WorkflowPort | None = None  # return requests, when the site takes them
+    storefront: StorefrontDataPort | None = None  # the shop's published JSON (comparisons)
 
     def has(self, data: SiteData) -> bool:
         present = {
@@ -161,6 +167,8 @@ def flat_schema(model: type[BaseModel], vocab: Mapping[str, Sequence[str]]) -> d
         annotation = info.annotation
         if get_origin(annotation) in (Union, UnionType):
             annotation = next(a for a in get_args(annotation) if a is not NoneType)
+        if get_origin(annotation) is Annotated:  # a constrained scalar, e.g. a criterion key
+            annotation = get_args(annotation)[0]
         prop: dict[str, Any]
         if get_origin(annotation) is Literal:
             values = list(get_args(annotation))

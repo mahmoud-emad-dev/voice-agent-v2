@@ -13,6 +13,8 @@ TurnService, tools and authority do not change.
 from dataclasses import dataclass
 from typing import Literal
 
+from vagent.domain.ui_commands import QUICK_VIEW_COMMAND_TYPES
+
 RoleName = Literal["general", "sales", "support"]
 # cheap: the deployment's default model. strong: a stronger one, when configured
 # (settings strong_model). A tier changes the model, never what it is allowed to do.
@@ -45,6 +47,11 @@ SALES = RoleProfile(
             "get_cart",
             "propose_add_to_cart",
             "open_page",
+            *QUICK_VIEW_COMMAND_TYPES,
+            "compare_products",
+            "focus_criterion",
+            "next_comparison_criterion",
+            "close_comparison",
             "remember_preference",
             "forget_preference",
         }

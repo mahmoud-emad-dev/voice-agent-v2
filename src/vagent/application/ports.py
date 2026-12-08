@@ -310,6 +310,13 @@ class SessionStore(Protocol):
         ...
 
 
+class StorefrontDataPort(Protocol):
+    """A shop's published JSON (comparison index, product specs). Read-only, best effort:
+    a missing, slow or malformed file returns None so the caller marks values unknown."""
+
+    async def json(self, path: str) -> Any: ...
+
+
 class CommercePort(Protocol):
     """A site's commerce backend: the authority for volatile shop facts and the shopper's cart.
 

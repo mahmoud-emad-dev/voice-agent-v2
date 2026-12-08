@@ -280,14 +280,14 @@ def test_a_conversation_turn_without_tools_leaves_the_page_alone(tmp_path: Path)
     assert acks(tmp_path) == []
 
 
-def test_at_the_daily_cap_the_widget_says_the_demo_is_resting(tmp_path: Path) -> None:
+def test_at_the_daily_cap_the_widget_says_it_is_unavailable_today(tmp_path: Path) -> None:
     with shop([["Hello!"]], tmp_path, limits={"daily_turn_cap": 1}) as (page, model):
         assert ask(page, "hello") == "Hello!"
         page.locator("agent-widget textarea").fill("one more")
         page.keyboard.press("Enter")
         # Said once in a note under the message (the redesign's notes replaced error bubbles).
         note = page.locator("agent-widget .msg.note")
-        playwright.expect(note).to_contain_text("resting")
+        playwright.expect(note).to_contain_text("unavailable for the rest of today")
         assert note.locator("button").count() == 0  # no retry offered today
         assert len(model.calls) == 1
 

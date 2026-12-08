@@ -3,13 +3,18 @@
 // highlight is drawn by the widget around the element the host locates, so it works on
 // sites whose styles we do not own, and it follows the element while the page scrolls.
 
+import { COMPARISON } from "./comparison.js";
+
+export const QUICK_VIEW = new Set(["open_quick_view", "close_quick_view", "focus_spec", "show_image",
+                                   "select_variant", "switch_tab", "open_product_page"]);
 export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart",
-                               "show_cart_proposal", "show_return_proposal", "go_to_page", "highlight_section", "navigate"]);
+                               "show_cart_proposal", "show_return_proposal", "go_to_page", "highlight_section", "navigate",
+                                ...QUICK_VIEW, ...COMPARISON]);
 const RING_MS = 9000; // a single (non-sequence) highlight fades after this, or earlier when replaced or stale
 const PENDING = "vagent:section"; // the section to frame once the page go_to_page opened has loaded
 // Commands that act on the page itself: dropped as stale when the visitor moved the page
 // after they arrived. Cards in the panel (preview, offers, returns) do not depend on the page.
-const ON_PAGE = new Set(["show_products", "highlight_products", "open_cart", "go_to_page", "highlight_section", "navigate"]);
+const ON_PAGE = new Set(["show_products", "highlight_products", "open_cart", "go_to_page", "highlight_section", "navigate", ...QUICK_VIEW, ...COMPARISON]);
 const SEEN_MAX = 200; // (turn, seq) pairs remembered against a second delivery
 // Highlights only point at what is said: one that would replace another sooner than this
 // waits until the first has been seen (a minimum dwell, not a fixed delay: an earlier one that
@@ -78,6 +83,8 @@ export class Effects {
     this.leaving = null; // a page go_to_page will open when the turn ends
     this.seen = new Set(); // "turn:seq" of commands already run: a command runs once
     this.epoch = 0; // bumped by cancel(): commands that arrived before it do not run
+    this.quickEpoch = 0; // entering expanded drops pending native preview cues
+    this.comparisonEpoch = 0;
     this.moves = 0; // page commands done so far, and the last routes they left (trail)
     this.trail = [];
     this.ringAt = 0; // the non-native lane uses this for its dwell
@@ -97,18 +104,37 @@ export class Effects {
     if (turn == null) return;
     this.cut.add(turn);
     if (this.cut.size > SEEN_MAX) this.cut.delete(this.cut.values().next().value);
+    this.host?.clearQuickViewFocus?.();
+    this.comparison?.cancelCues();
   }
 
   /** Taken when a command arrives, before it waits its turn: run() then knows whether the
    * conversation was cancelled or the visitor moved the page in between. */
-  async ticket() {
-    return { epoch: this.epoch, route: await this.route(), moves: this.moves };
+  async ticket(command) {
+    const quick = QUICK_VIEW.has(command?.type) || command?.type === "navigate" && command.page === "quick_view";
+    const preview = quick ? { quickEpoch: this.quickEpoch, revision: this.host?.quickViewContext?.().revision } : null;
+    const compare = COMPARISON.has(command?.type) ?
+      { comparisonEpoch: this.comparisonEpoch, comparisonRevision: this.comparison?.revision } : null;
+    return { epoch: this.epoch, route: await this.route(), moves: this.moves, ...preview, ...compare };
+  }
+
+  cancelQuickView() {
+    this.quickEpoch += 1;
+    this.host?.clearQuickViewFocus?.();
+  }
+
+  cancelComparison() {
+    this.comparisonEpoch += 1;
+    this.comparison?.cancelCues();
+    if (this.comparison?.open) this.comparison.suspend(false);
   }
 
   /** Commands that arrived before this do not run (the visitor ended the conversation). */
   cancel() {
     this.epoch += 1;
     this.leaving = null;
+    this.host?.clearQuickViewFocus?.();
+    this.comparison?.cancelCues();
   }
 
   async route() {
@@ -167,6 +193,8 @@ export class Effects {
 
   async execute(command, where) {
     try {
+      if (QUICK_VIEW.has(command.type)) return await this.runQuickView(command, where);
+      if (COMPARISON.has(command.type)) return await this.runComparison(command, where);
       switch (command.type) {
         case "show_products":
           return await this.showProducts(command);
@@ -194,12 +222,61 @@ export class Effects {
           if (where.timed && where.category()) return { status: "stale", detail: "category browse" };
           return await this.highlightSection(command.section, where.validSection);
         case "navigate":
+          if (command.page === "quick_view" && this.host?.quickView) {
+            return await this.runQuickView({ ...command, type: "open_quick_view" }, where);
+          }
           return await this.navigate(command, where.timed);
       }
     } catch (error) {
       return { status: "failed", detail: String(error?.message || error).slice(0, 120) };
     }
     return { status: "rejected" };
+  }
+
+  async runQuickView(command, where) {
+    if (!this.host?.quickView) return { status: "failed", detail: "host has no quick view" };
+    const ticket = await where.ticket;
+    const revision = ticket?.revision ?? this.host.quickViewContext?.().revision;
+    const close = command.type === "close_quick_view";
+    const expired = () => {
+      if (this.cut.has(where.turn) || ticket && ticket.epoch !== this.epoch) return "interrupted";
+      if (!close && (ticket && ticket.quickEpoch !== this.quickEpoch ||
+                     this.layer.getRootNode().host?.dataset.view === "expanded")) return "mode expanded";
+      if (this.host.quickViewContext?.().revision !== revision) return "visitor changed the preview";
+      return where.expired?.();
+    };
+    let why = expired();
+    if (!why && where.quickCue && !close) why = await where.quickCue(command, expired);
+    why ||= expired() || await this.stale(command, ticket);
+    if (why) return { status: why === "interrupted" || why === "mode expanded" ? "cancelled" : "stale", detail: why };
+    if (command.type === "open_quick_view") this.cancelPresentation("opening quick view");
+    const result = await this.host.quickView(command, {
+      valid: () => !expired(),
+      look: { width: LOOK.frame.width, transitionMs: LOOK.transitionMs,
+              color: LOOK.frame.color.replace("var(--va-highlight, var(--va-accent, #ff5917))", "#ff5917"),
+              reduceMotion: matchMedia("(prefers-reduced-motion: reduce)").matches },
+    });
+    return { status: result.stale ? (expired() === "interrupted" ? "cancelled" : "stale") : result.ok ? "done" : "failed",
+             detail: result.error, shown: result.shown, missing: result.missing };
+  }
+
+  async runComparison(command, where) {
+    if (!this.comparison) return { status: "failed", detail: "comparison surface unavailable" };
+    const ticket = await where.ticket;
+    const close = command.type === "close_comparison";
+    const valid = () => {
+      if (this.cut.has(where.turn) || ticket && ticket.epoch !== this.epoch) return "interrupted";
+      if (!close && (ticket && ticket.comparisonEpoch !== this.comparisonEpoch ||
+                     this.layer.getRootNode().host?.dataset.view === "expanded")) return "mode expanded";
+      if (ticket && ticket.comparisonRevision !== this.comparison.revision) return "visitor changed comparison";
+      return where.expired?.();
+    };
+    const reason = valid();
+    if (reason) return { status: ["interrupted", "mode expanded"].includes(reason) ? "cancelled" : "stale", detail: reason };
+    if (command.type === "show_comparison") this.cancelPresentation("opening comparison");
+    const outcome = await this.comparison.run(command, where, valid);
+    if (command.type === "show_comparison" && outcome.status === "done") this.comparisonRoute = await this.route();
+    return outcome;
   }
 
   /** The agent's search on the page. `match_policy` filter: the site's listing with these filters
@@ -256,6 +333,7 @@ export class Effects {
   async navigate(command, timed) {
     this.clear();
     this.unlisted = new Set(); // another page: the last listing no longer applies
+    if (command.page === "guided_checkout") return this.onCheckout ? (this.onCheckout(), { status: "done" }) : { status: "rejected", detail: "no guided checkout" };
     let result;
     if (this.host?.navigate) result = await this.host.navigate(command);
     else if (command.page === "product") result = await this.host.openProduct(command.product_id);
@@ -469,6 +547,10 @@ export class Effects {
   pageMoved(route) {
     const p = this.presentation;
     if (p?.route && route !== p.route && !this.revealing) this.cancelPresentation("the visitor moved the page");
+    if (this.comparisonRoute != null && route !== this.comparisonRoute) {
+      this.comparisonRoute = null;
+      this.comparison?.dismiss();
+    }
   }
 
   /** The widget changed mode. Expanded: the workspace is the surface, host cards are not

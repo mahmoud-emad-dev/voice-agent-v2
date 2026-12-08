@@ -685,3 +685,110 @@ textarea:focus-visible, button:focus-visible { outline: 2px solid var(--va-accen
   border: 1px solid var(--va-line); background: var(--va-bg); color: var(--va-text); font: 500 12px var(--va-font);
   box-shadow: 0 6px 18px rgb(20 20 18 / 0.14); animation: rise var(--va-motion-fast) ease-out; }
 .jump[hidden] { display: none; }
+
+/* Comparison overlay: a top-layer dialog; rows stay readable at 390 px (the table scrolls). */
+dialog.va-comparison {
+  box-sizing: border-box; width: min(960px, calc(100vw - 24px)); max-height: min(600px, calc(100dvh - 24px));
+  padding: 0; border: 0; border-radius: 18px; background: #fff; color: #14161a;
+  box-shadow: 0 24px 64px rgb(0 0 0 / .28); font: 14px/1.45 system-ui, sans-serif; overflow: hidden;
+}
+dialog.va-comparison[open] { display: flex; flex-direction: column; }
+dialog.va-comparison::backdrop { background: rgb(10 12 16 / .45); backdrop-filter: blur(2px); }
+.va-comparison-header, .va-comparison-toolbar, .va-comparison-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 18px;
+}
+.va-comparison-header > div { min-width: 0; }
+/* By id: the widget looks style the chat header's h2 (white in studio), not this one. */
+#va-comparison-title { margin: 0; font-size: 18px; line-height: 1.3; color: inherit; white-space: normal; overflow-wrap: anywhere; }
+.va-comparison-header p { margin: 2px 0 0; color: #5b616b; font-size: 12px; }
+.va-comparison-toolbar { padding-block: 6px; border-block: 1px solid #eceef1; }
+.va-comparison button, .va-comparison a {
+  font: inherit; border: 1px solid #d5d9df; border-radius: 999px; padding: 5px 12px; background: #fff;
+  color: inherit; cursor: pointer; text-decoration: none;
+}
+.va-comparison [data-comparison-action="close"] { border: 0; font-size: 22px; line-height: 1; padding: 4px 10px; }
+.va-comparison button[aria-pressed="true"] { background: var(--va-accent); border-color: var(--va-accent); color: var(--va-accent-contrast); }
+.va-comparison button:disabled { opacity: .4; cursor: default; }
+.va-comparison-scroll { overflow: auto; flex: 1; min-height: 120px; overscroll-behavior: contain; }
+.va-comparison-table { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: calc(110px + var(--products) * 130px); }
+.va-comparison-table th, .va-comparison-table td { padding: 10px 12px; border-bottom: 1px solid #f0f1f3; text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+.va-comparison-table thead th { position: sticky; top: 0; background: #fff; z-index: 1; }
+.va-comparison-table tbody th { width: 110px; color: #3d434c; font-weight: 600; }
+.va-comparison-card { display: grid; gap: 4px; justify-items: start; }
+.va-comparison-card img { width: clamp(72px, 12vw, 120px); height: clamp(72px, 12vw, 120px); object-fit: contain; }
+.va-comparison-card small[data-stock="outofstock"] { color: #b42318; }
+.va-comparison-product[data-active="true"] .va-comparison-card { outline: 2px solid var(--va-accent); outline-offset: 4px; border-radius: 8px; }
+.va-comparison-row { transition: background-color .25s; }
+.va-comparison-row[data-active="true"] { background: color-mix(in srgb, var(--va-accent) 12%, transparent); box-shadow: inset 3px 0 var(--va-accent); }
+.va-comparison[dir="rtl"] .va-comparison-row[data-active="true"] { box-shadow: inset -3px 0 var(--va-accent); }
+.va-comparison-unknown, .va-comparison-empty { color: #8a9099; }
+.va-comparison-links, .va-comparison-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.va-comparison-footer { border-top: 1px solid #eceef1; flex-wrap: wrap; }
+.va-comparison-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.va-comparison-resume { margin: 6px 12px; }
+@media (max-width: 520px) {
+  dialog.va-comparison { width: calc(100vw - 12px); max-height: calc(100dvh - 12px); border-radius: 14px; }
+  .va-comparison-header, .va-comparison-toolbar, .va-comparison-footer { padding-inline: 12px; }
+  .va-comparison-table tbody th { width: 92px; }
+}
+@media (prefers-reduced-motion: reduce) { .va-comparison-row { transition: none; } }
+
+/* Guided checkout: a non-modal side sheet on the start side, so the assistant stays usable. */
+dialog.va-checkout {
+  position: fixed; inset-block: 16px; inset-inline-start: 16px; inset-inline-end: auto; margin: 0;
+  box-sizing: border-box; width: min(460px, calc(100vw - 24px)); max-height: calc(100dvh - 32px);
+  padding: 0; border: 0; border-radius: 18px; background: #fff; color: #14161a; z-index: 2147483000;
+  box-shadow: 0 24px 64px rgb(0 0 0 / .24); font: 14px/1.45 var(--va-font); overflow: hidden;
+}
+dialog.va-checkout[open] { display: flex; flex-direction: column; }
+dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
+.va-checkout-head, .va-checkout-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; }
+.va-checkout-head { justify-content: space-between; border-block-end: 1px solid #eceef1; }
+.va-checkout-head h2 { margin: 0; font-size: 18px; }
+.va-checkout-foot { border-block-start: 1px solid #eceef1; flex-wrap: wrap; }
+.va-checkout-foot .va-link { margin-inline-end: auto; }
+.va-checkout-steps { display: flex; gap: 4px; margin: 0; padding: 10px 18px; list-style: none; font-size: 12px; color: #6b717b; }
+.va-checkout-steps li { flex: 1; padding-block-start: 6px; border-block-start: 3px solid #e4e7ec; }
+.va-checkout-steps li.done { border-color: var(--va-accent); color: #14161a; }
+.va-checkout-steps li.current { border-color: var(--va-accent); color: var(--va-accent); font-weight: 600; }
+.va-checkout-steps .va-link { display: block; font-size: 11px; padding: 0; }
+.va-checkout-body { flex: 1; overflow: auto; padding: 8px 18px 12px; }
+.va-checkout button { font: inherit; cursor: pointer; border-radius: 10px; border: 1px solid #d6dae1; background: #fff; color: inherit; padding: 8px 12px; }
+.va-checkout button:disabled { opacity: .5; cursor: default; }
+.va-checkout .va-primary { background: var(--va-accent); border-color: var(--va-accent); color: var(--va-accent-contrast); font-weight: 600; }
+.va-checkout .va-link, .va-checkout-x { border: 0 !important; background: none !important; color: var(--va-accent) !important; padding: 4px !important; }
+.va-checkout-x { font-size: 22px; line-height: 1; color: #5b616b !important; }
+.va-checkout-lines { list-style: none; margin: 0; padding: 0; }
+.va-line { display: grid; grid-template-columns: 48px 1fr auto auto; grid-template-areas: "img info total x" "img step step step"; gap: 4px 10px; align-items: center; padding: 10px 0; border-block-end: 1px solid #f0f1f4; }
+.va-line img { grid-area: img; width: 48px; height: 48px; object-fit: cover; border-radius: 8px; }
+.va-line-info { grid-area: info; display: flex; flex-direction: column; min-width: 0; }
+.va-line-info small { color: #6b717b; }
+.va-line-total { grid-area: total; font-weight: 600; }
+.va-checkout .va-remove { grid-area: x; border: 0; padding: 2px 6px; color: #6b717b; }
+.va-stepper { grid-area: step; display: inline-flex; align-items: center; justify-self: start; border: 1px solid #d6dae1; border-radius: 999px; }
+.va-checkout .va-step { border: 0; border-radius: 999px; padding: 2px 12px; font-size: 16px; }
+.va-stepper output { min-width: 24px; text-align: center; font-weight: 600; }
+.va-coupon { display: flex; gap: 8px; margin-block: 12px 4px; }
+.va-coupon input, .va-details input { flex: 1; min-width: 0; font: inherit; padding: 8px 10px; border: 1px solid #d6dae1; border-radius: 10px; }
+.va-coupon-chip { display: flex; align-items: center; justify-content: space-between; margin: 4px 0; padding: 4px 10px; border-radius: 10px; background: #eef6ee; color: #1d5b2a; }
+.va-details { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.va-details label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: #4b515b; }
+.va-details label:has([name="address_1"]), .va-details label:has([name="email"]) { grid-column: 1 / -1; }
+.va-details input[aria-invalid="true"] { border-color: var(--va-danger); }
+.va-invalid { color: var(--va-danger); min-height: 1em; }
+.va-options { display: grid; gap: 8px; }
+.va-checkout .va-option { display: flex; flex-direction: column; align-items: flex-start; text-align: start; gap: 2px; padding: 12px 14px; }
+.va-checkout .va-option.selected { border-color: var(--va-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--va-accent) 25%, transparent); }
+.va-option small, .va-checkout-note { color: #6b717b; }
+.va-review { margin: 0 0 8px; padding-inline-start: 18px; }
+.va-checkout .va-place { width: 100%; padding: 12px; margin-block-start: 8px; font-size: 15px; }
+.va-checkout-error { color: var(--va-danger); background: #fdf0ef; padding: 8px 10px; border-radius: 10px; }
+.va-checkout-summary { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin: 0; padding: 10px 18px; background: #f7f8fa; }
+.va-checkout-summary dd { margin: 0; text-align: end; }
+.va-checkout-summary .total { font-weight: 700; font-size: 15px; }
+.va-checkout-done { padding: 28px 18px; text-align: center; }
+.va-done-mark { width: 52px; height: 52px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; background: #e7f6ea; color: #1d7a35; font-size: 28px; }
+.va-checkout-open { margin-block-start: 4px; }
+@media (max-width: 600px) {
+  dialog.va-checkout { inset: auto 0 0 0; width: 100vw; max-height: 86dvh; border-radius: 18px 18px 0 0; }
+}

@@ -297,6 +297,25 @@ export class AgentApi {
     return done;
   }
 
+  /** The guided checkout on the storefront's own cart: GET without a body, POST with one.
+   * Resolves to {ok, status, data}; never throws (a network error is {ok: false, status: 0}). */
+  async checkout(path, body) {
+    const cart = await this.shopCart();
+    if (!cart) return { ok: false, status: 0, data: { detail: { code: "no_cart" } } };
+    try {
+      const token = await this.visitorToken();
+      const response = await fetch(`${this.base}/api/v1/checkout${path}`, {
+        method: body ? "POST" : "GET",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "X-Shop-Cart": cart },
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+      return { ok: response.ok, status: response.status, data: await response.json().catch(() => ({})) };
+    } catch {
+      return { ok: false, status: 0, data: {} };
+    }
+  }
+
   /** The visitor confirmed a cart offer. One retry on a network error, with the same key, so a
    * lost answer cannot add twice. Resolves to the server's result or {status: "error"}. */
   async confirm(proposalId, sessionId, key) {

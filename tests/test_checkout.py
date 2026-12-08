@@ -1,0 +1,191 @@
+"""The guided checkout: an order only for the revision the visitor confirmed, at most once."""
+
+import asyncio
+from typing import Any
+
+import pytest
+
+from vagent.adapters.outbound.commerce.woocommerce import checkout_view
+from vagent.application.checkout import CheckoutService, PlaceResult
+from vagent.domain.checkout import Address, CartOp, CheckoutView
+from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
+
+pytestmark = pytest.mark.anyio
+
+ADDRESS = Address(
+    first_name="Sara",
+    last_name="Ali",
+    email="sara@example.com",
+    phone="0500000000",
+    address_1="King Fahd Rd 1",
+    city="Riyadh",
+)
+
+
+def store_cart(quantity: int = 2, price: str = "450", coupon: bool = False) -> dict[str, Any]:
+    total = int(price) * quantity - (50 if coupon else 0)
+    return {
+        "items": [
+            {
+                "key": "k1",
+                "id": 7,
+                "name": "Sony WH-1000XM5 &amp; case",
+                "quantity": quantity,
+                "variation": [{"attribute": "Color", "value": "Black"}],
+                "prices": {"price": price},
+                "totals": {"line_total": str(int(price) * quantity)},
+                "images": [{"thumbnail": "https://shop.example/t.jpg"}],
+            }
+        ],
+        "coupons": [{"code": "SAVE50", "totals": {"total_discount": "50"}}] if coupon else [],
+        "totals": {
+            "total_items": str(int(price) * quantity),
+            "total_discount": "50" if coupon else "0",
+            "total_shipping": "25",
+            "total_tax": "0",
+            "total_price": str(total + 25),
+            "currency_code": "SAR",
+            "currency_minor_unit": 0,
+        },
+        "shipping_rates": [
+            {
+                "package_id": 0,
+                "shipping_rates": [
+                    {"rate_id": "flat_rate:1", "name": "Standard", "price": "25", "selected": True}
+                ],
+            }
+        ],
+        "payment_methods": ["cod", "cheque"],
+        "billing_address": ADDRESS.model_dump(),
+        "needs_shipping": True,
+    }
+
+
+class FakeShop:
+    def __init__(self) -> None:
+        self.cart = store_cart()
+        self.orders = 0
+        self.fail: Exception | None = None
+        self.gate: asyncio.Event | None = None
+
+    async def checkout_view(self, handle: str) -> CheckoutView:
+        return checkout_view(self.cart)
+
+    async def change_cart(
+        self, handle: str, op: CartOp, value: str, quantity: int = 0
+    ) -> CheckoutView:
+        if op == "apply_coupon" and value != "SAVE50":
+            raise CommerceError("rejected", "woocommerce_rest_cart_coupon_error")
+        q = quantity if op == "set_quantity" else self.cart["items"][0]["quantity"]
+        self.cart = store_cart(q, coupon=op == "apply_coupon")
+        return checkout_view(self.cart)
+
+    async def set_customer(self, handle: str, address: Address) -> CheckoutView:
+        return checkout_view(self.cart)
+
+    async def select_rate(self, handle: str, package_id: int, rate_id: str) -> CheckoutView:
+        return checkout_view(self.cart)
+
+    async def place_order(
+        self, handle: str, address: Address, payment_method: str
+    ) -> dict[str, Any]:
+        if self.gate:
+            await self.gate.wait()
+        if self.fail:
+            raise self.fail
+        self.orders += 1
+        return {
+            "order_id": str(100 + self.orders),
+            "status": "processing",
+            "total": 925.0,
+            "currency": "SAR",
+        }
+
+
+async def place(
+    service: CheckoutService, shop: FakeShop, revision: str, key: str = "key-00000001"
+) -> PlaceResult:
+    return await service.place(
+        shop,
+        "cart-token",
+        revision=revision,
+        idempotency_key=key,
+        payment_method="cod",
+        address=ADDRESS,
+    )
+
+
+def test_store_cart_is_read_in_major_units_and_unescaped() -> None:
+    view = checkout_view(store_cart(coupon=True))
+    assert view.lines[0].name == "Sony WH-1000XM5 & case"
+    assert view.lines[0].options == {"Color": "Black"}
+    assert (view.totals.discount, view.totals.total, view.coupons[0].code) == (50, 875, "SAVE50")
+    assert view.shipping_rates[0].selected and view.payment_methods == ("cod", "cheque")
+
+
+async def test_confirmed_revision_places_one_order_even_when_repeated() -> None:
+    shop, service = FakeShop(), CheckoutService()
+    revision = checkout_view(shop.cart).revision("cod")
+    first = await place(service, shop, revision)
+    again = await place(service, shop, revision)
+    assert first.status == again.status == "placed"
+    assert first.order and again.order and first.order.order_id == again.order.order_id
+    assert shop.orders == 1
+
+
+async def test_a_change_after_review_makes_the_confirmation_stale() -> None:
+    shop, service = FakeShop(), CheckoutService()
+    revision = checkout_view(shop.cart).revision("cod")
+    await service.change(shop, "cart-token", "set_quantity", "k1", 3)
+    stale = await place(service, shop, revision)
+    assert stale.status == "stale" and shop.orders == 0 and stale.revision != revision
+    assert checkout_view(shop.cart).revision("cheque") != checkout_view(shop.cart).revision("cod")
+
+
+async def test_concurrent_confirmations_send_one_order() -> None:
+    shop, service = FakeShop(), CheckoutService()
+    shop.gate = asyncio.Event()
+    revision = checkout_view(shop.cart).revision("cod")
+    first = asyncio.create_task(place(service, shop, revision, "key-00000001"))
+    await asyncio.sleep(0)
+    other = await place(service, shop, revision, "key-00000002")
+    shop.gate.set()
+    assert other.status == "in_progress" and (await first).status == "placed" and shop.orders == 1
+
+
+async def test_refusal_frees_the_key_but_an_unknown_outcome_never_resends() -> None:
+    shop, service = FakeShop(), CheckoutService()
+    revision = checkout_view(shop.cart).revision("cod")
+    shop.fail = CommerceError("rejected", "woocommerce_rest_out_of_stock")
+    assert (await place(service, shop, revision)).status == "refused"
+    shop.fail = None
+    assert (await place(service, shop, revision)).status == "placed"
+    shop2, service2 = FakeShop(), CheckoutService()
+    shop2.fail = EffectOutcomeUnknown("timeout")
+    assert (await place(service2, shop2, revision)).status == "unknown"
+    shop2.fail = None
+    assert (await place(service2, shop2, revision)).status == "unknown" and shop2.orders == 0
+
+
+async def test_incomplete_details_or_unoffered_payment_place_nothing() -> None:
+    shop, service = FakeShop(), CheckoutService()
+    revision = checkout_view(shop.cart).revision("card")
+    result = await service.place(
+        shop,
+        "t",
+        revision=revision,
+        idempotency_key="key-00000001",
+        payment_method="card",
+        address=ADDRESS,
+    )
+    assert result.status == "incomplete" and shop.orders == 0
+
+
+async def test_cart_edits_validate_quantity_and_report_invalid_coupons() -> None:
+    shop, service = FakeShop(), CheckoutService()
+    with pytest.raises(CommerceError):
+        await service.change(shop, "t", "set_quantity", "k1", 0)
+    with pytest.raises(CommerceError):
+        await service.change(shop, "t", "apply_coupon", "BOGUS", 0)
+    view = await service.change(shop, "t", "apply_coupon", "SAVE50", 0)
+    assert view.totals.discount == 50

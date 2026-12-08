@@ -12,6 +12,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from vagent.domain.comparison import ComparisonState
+
 PageView = Literal[
     "home", "listing", "search", "product", "compare", "cart", "policy", "faq", "other"
 ]
@@ -64,6 +66,16 @@ class HostCapabilities(BaseModel):
     sorts: list[ShortText] = Field(default=[], max_length=10)
     exact_ids: bool = False
     page_size: int | None = Field(default=None, ge=1, le=200)
+    quick_view: bool = False
+
+
+class QuickViewState(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    product_id: ProductId
+    variant_id: ProductId | None = None
+    tab: Literal["overview", "specs"] = "overview"
+    image: int | None = Field(default=None, ge=1, le=100)
 
 
 class PageState(BaseModel):
@@ -80,6 +92,8 @@ class PageState(BaseModel):
     total: int | None = Field(default=None, ge=0)  # products matching the listing
     visible: list[VisibleItem] = Field(default=[], max_length=60)
     product: OpenProduct | None = None
+    quick_view: QuickViewState | None = None
+    comparison: ComparisonState | None = None
     highlighted: list[ProductId] = Field(default=[], max_length=8)
     cart_count: int | None = Field(default=None, ge=0)
     # The last few things the visitor did on the page, already compressed by the widget

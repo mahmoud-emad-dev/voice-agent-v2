@@ -270,3 +270,26 @@ listed to the model.
 
 `web/test-host/` is a minimal page implementing this contract over the catalog fixture. The
 browser tests (`tests/test_browser_e2e.py`) run the widget on it.
+### Native quick view (optional)
+
+`capabilities.quick_view: true` declares a store-owned product preview.
+`quickView(command, {valid, look})` handles the seven quick-view commands and resolves to
+`{ok, shown?, missing?, error?, stale?}`. `shown` and `missing` contain canonical
+product IDs; details distinguish a missing image, spec or variant. `look` carries
+the highlight's frame width, accent and transition. Recheck `valid()` after slow loads and
+before changing the UI. Never add to cart from this method.
+
+`quickViewContext()` returns `{element, revision}` (an open surface or null, plus
+a revision incremented by visitor interactions that supersede cues).
+`clearQuickViewFocus()` removes guided focus without dismissing the dialog.
+`getPage().quick_view` reports the current `{product_id, variant_id, tab, image}`,
+separately from the underlying route. `image` is one-based; `variant_id` is the store SKU.
+An optional `bindQuickViewModes({get, set})` lets native modals expose the
+visitor's mode preference even when the background widget is inert.
+
+Ambient and compact present on the host. Standard temporarily uses compact
+while the preview is open, without altering saved placement. Expanded has no
+quick-view renderer: it cancels pending native presentation and declines new
+presentation commands. If selected inside an open modal, expanded takes over
+visually after close; the native surface stays manually usable. Explicit close
+works in any mode. None of these transitions ends voice.

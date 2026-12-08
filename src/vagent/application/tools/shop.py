@@ -468,6 +468,7 @@ class GetProductArgs(_Args):
 
 
 class VariantBrief(BaseModel):
+    sku: str
     options: dict[str, str]
     price: float
     stock: Literal["out_of_stock", "backorder"] | None = None
@@ -517,7 +518,9 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             colors=[catalog.color_name(c) for c in p.colors] or None,
             options=p.options or None,
             variants=[
-                VariantBrief(options=v.options, price=v.price, stock=_stock(v.stock_status))
+                VariantBrief(
+                    sku=v.sku, options=v.options, price=v.price, stock=_stock(v.stock_status)
+                )
                 for v in p.variants[:12]
             ]
             or None,
@@ -717,7 +720,10 @@ class OpenPageArgs(_Args):
     page: ShopPage = Field(
         description=(
             "product: the product's own page; quick_view: the product in a window over the "
-            "page they are on; category: a category listing; cart; checkout; home."
+            "page they are on; category: a category listing; cart; checkout: the shop's own "
+            "checkout page; guided_checkout: the checkout in the assistant, where they "
+            "review the cart, details, delivery and payment and place the order themselves; "
+            "home."
         )
     )
     product_id: str | None = Field(
@@ -1053,11 +1059,12 @@ SHOP_TOOLS = ToolRegistry(
             description=(
                 "Show the visitor a page of this shop in their browser: a product's page "
                 "(with the options they chose selected), a quick view of a product, a "
-                "category, the cart, the checkout or the home page. Use it when they ask to "
-                "open, go to or see one ('open it', 'take me to the cart', 'show me the "
-                "headphones section'). To list, filter or sort products use search_products: "
-                "the page follows a search by itself. It only shows a page: nothing is added, "
-                "bought or paid."
+                "category, the cart, the checkout (the shop's own, or guided_checkout in the "
+                "assistant when they want help checking out) or the home page. Use it when "
+                "they ask to open, go to or see one ('open it', 'take me to the cart', "
+                "'show me the headphones section'). To list, filter or sort products use "
+                "search_products: the page follows a search by itself. It only shows a page: "
+                "nothing is added, bought or paid."
             ),
             args=OpenPageArgs,
             authority="read",

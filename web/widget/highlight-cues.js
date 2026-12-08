@@ -3,6 +3,7 @@
 // clock (timing source "playback"). When the whole reply is known, half of it has played and it
 // names none of its products, they light anyway, one at a time in set order, paced over the
 // audio still to play ("paced"); never after the speech ended. Typed replies: textPacing.
+import { comparisonCueLabels } from "./comparison.js";
 import { LOOK, boundedDwell } from "./effects.js";
 
 const TAIL_MS = 1500;
@@ -49,6 +50,17 @@ function tokens(word) {
 }
 
 const phrase = (text) => (fold(text).match(/[\p{L}\p{N}]+/gu) || []).flatMap(tokens);
+const cueWords = (command) => command.type === "focus_spec" ? [command.spec] :
+  command.type === "focus_criterion" ? [...comparisonCueLabels(command), ...(command.products || []).map((p) => p.name)] :
+  command.type === "show_image" ? ["image", "picture", "photo", "صورة"] : [];
+const quickOffset = (text, labels, from = 0) => {
+  const wanted = labels.map(phrase).filter((words) => words.length);
+  const words = [...text.matchAll(/[\p{L}\p{M}\p{N}]+/gu)].flatMap((m) =>
+    phrase(m[0]).map((t) => ({ t, offset: m.index })));
+  return words.find((w, i) => w.offset >= from && wanted.some((label) =>
+    label.every((t, j) => words[i + j] && same(words[i + j].t, t))))?.offset;
+};
+const tick = () => new Promise((resolve) => setTimeout(resolve, 40));
 // A spoken token stands for a name's token as is or with a leading article/conjunction.
 const same = (said, name) => said === name ||
   (name.length >= 3 && arabic(name) && PREFIXES.some((p) => said === p + name));
@@ -231,6 +243,42 @@ export class HighlightCues {
     return { status: "done", deferred: true, confirmation };
   }
 
+  /** One native presentation cue; shares the highlight's transcript anchors and actual playback clock.
+   * Without a reliable mention, use remaining spoken audio rather than fire after drain. */
+  async quickCue(turn, command, expired) {
+    const r = this.reply, labels = cueWords(command);
+    if (r?.turn !== turn) return "reply no longer active";
+    const deadline = performance.now() + 30_000;
+    for (let why; !(why = expired()); await tick()) {
+      if (r.cancelled || r.drained) return "reply no longer active";
+      if (performance.now() > deadline) return "no playable cue";
+      if (!this.buffering?.() && r.played >= 0) {
+        if (!labels.length) return null;
+        const text = r.spans.map((s) => s.text).join("");
+        const at = quickOffset(text, labels, r.quickOffset ?? 0);
+        let start = 0;
+        for (const [i, span] of r.spans.entries()) {
+          const end = r.spans[i + 1]?.anchor ?? r.end;
+          if (at !== undefined && at < start + span.text.length && end !== undefined) {
+            const sample = span.anchor + (end - span.anchor) * (at - start) / span.text.length;
+            if (r.played >= sample + r.rate * ONSET_MS / 1000) {
+              r.quickOffset = at + 1;
+              return null;
+            }
+            break;
+          }
+          start += span.text.length;
+        }
+        const fallback = Math.max((r.quickPlayed ?? -Infinity) + r.rate * 0.35, (r.end ?? Infinity) * 0.55);
+        if (at === undefined && r.played >= fallback) {
+          r.quickPlayed = r.played;
+          return null;
+        }
+      }
+    }
+    return expired() || "reply no longer active";
+  }
+
   plan(r) {
     r.plan = r.browse || (r.category && !r.highlight) ? [] : mentions(r.spans, r.ids, r.facts);
     r.named = [...new Set(r.plan.map((cue) => cue.id))].slice(0, MAX_SEQUENCE);
@@ -318,10 +366,16 @@ export class HighlightCues {
     } else this.cancel();
   }
 
+  /** Keep a frame already on screen rather than swap it in the final sliver of speech. */
+  nearEnd(r) {
+    return r.lit && this.effects.highlighted.includes(r.lit) && r.end !== undefined &&
+      r.end - r.played < r.rate * LOOK.dwell.cueMin / 1000;
+  }
+
   async advance(r) {
     if (r.cancelled || r.drained || r.sequenced) return;
     if (this.unnamedAtHalf(r)) return this.sequence(r);
-    if (r.final || r.busy || r.played < 0 || this.buffering?.()) return;
+    if (r.final || r.busy || r.played < 0 || this.buffering?.() || this.nearEnd(r)) return;
     for (const next of r.plan) {
       if (next.offset <= r.cursor) continue;
       const { text, anchor } = r.spans[next.span];
@@ -352,7 +406,7 @@ export class HighlightCues {
       try {
         await r.prepared;
         const element = await this.effects.locate(next.id);
-        if (this.buffering?.()) return;
+        if (this.buffering?.() || this.nearEnd(r)) return;
         r.cursor = next.offset;
         if (this.effects.visible(element) && !r.cancelled && !r.drained && !r.final && r.ids.includes(next.id) &&
             !r.browse && (!r.category || r.highlight)) {
@@ -423,4 +477,23 @@ export function textPacing(reveal, products) {
     },
   };
   return pacing;
+}
+
+/** Spec and image cues follow words as they become visible, just as a product highlight does. */
+export function textQuickCues(reveal) {
+  let from = 0;
+  return async (command, expired) => {
+    const labels = cueWords(command);
+    if (!labels.length) return expired();
+    // The reveal is checked before `stopped`: a reply that finished typing between two ticks
+    // also stops the reveal, and its last words still count (only a cancel interrupts).
+    while (!expired()) {
+      const offset = quickOffset(reveal.text, labels, from);
+      if (offset !== undefined && reveal.shown > offset) { from = offset + 1; return null; }
+      if (reveal.complete && reveal.shown >= reveal.text.length) return null;
+      if (reveal.stopped) return "interrupted";
+      await tick();
+    }
+    return expired();
+  };
 }

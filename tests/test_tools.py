@@ -5,11 +5,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cart import CartService
+from vagent.application.interaction import InteractionDispatcher
 from vagent.application.ports import ToolCall
+from vagent.application.tools.quick_view import QUICK_VIEW_TOOLS
 from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import SHOP_TOOLS, SearchProductsArgs, site_vocab
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
@@ -17,6 +19,7 @@ from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.cart import Cart, CartLine
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.sessions import Scope, Session
+from vagent.domain.ui_commands import UI_COMMAND_TYPES, UICommand
 
 CATALOG = load_catalogs(load_sites())["demo-electronics"]
 POLICIES = PolicyBook.model_validate_json(
@@ -73,6 +76,43 @@ def test_declarations_are_flat_with_site_enums() -> None:
 
 def test_without_shop_data_no_tools_are_offered() -> None:
     assert tools(catalog=False).declarations == []
+
+
+async def test_quick_view_tools_request_typed_commands_without_cart_effects() -> None:
+    t = tools(QUICK_VIEW_TOOLS, max_rounds=10)
+    d = InteractionDispatcher(catalog=CATALOG, currency="SAR", page=None)
+    adapter: TypeAdapter[UICommand] = TypeAdapter(UICommand)
+    product = next(p for p in CATALOG.catalog.products if p.variants and p.specs)
+    pid: dict[str, object] = {"product_id": product.id}
+    commands: dict[str, dict[str, object]] = {
+        "open_quick_view": {},
+        "focus_spec": {"spec": next(iter(product.specs))},
+        "show_image": {"image": 2},
+        "select_variant": {"variant_id": product.variants[0].sku},
+        "switch_tab": {"tab": "specs"},
+        "open_product_page": {},
+        "close_quick_view": {},
+    }
+    assert set(commands) <= UI_COMMAND_TYPES
+    assert {decl.name for decl in t.declarations} == set(commands)
+    for action, extra in commands.items():
+        result = await call(t, action, pid | extra, cid=action)
+        assert result["requested"] == action and "shown" not in result
+        if action == "open_quick_view":
+            assert result["variants"][product.variants[0].sku] == product.variants[0].options
+        (command,) = d.on_events(t.executions[-1].events)
+        assert command == adapter.validate_python({"type": action} | pid | extra)
+    assert d.on_reply(product.name.en, final=True) == []
+    assert t.context.session.cart == Cart()
+
+    bad_variant = await call(t, "select_variant", pid | {"variant_id": "not-its-sku"}, "bad-id")
+    assert bad_variant["error"] == "choose_option" and not t.executions[-1].events
+    unknown = await call(t, "open_quick_view", {"product_id": "unknown"}, "unknown")
+    assert unknown["error"] == "unknown_product" and not t.executions[-1].events
+    invalid = await call(t, "show_image", pid | {"image": 0}, "invalid")
+    assert invalid["error"] == "invalid_arguments" and not t.executions[-1].events
+    with pytest.raises(ValidationError):
+        adapter.validate_python({"type": "show_image", **pid, "image": 1, "url": "/photo"})
 
 
 async def test_search_returns_compact_products_and_the_filters_applied() -> None:

@@ -22,13 +22,23 @@ from vagent.application.tools.spec import ToolSpec
 from vagent.domain.delegation import Capability, ExecutionPath, VoiceExecutionMode
 from vagent.domain.roles import ROLES, ModelTier, RoleName, RoleProfile
 from vagent.domain.specialists import SpecialistName, SpecialistProfile, specialist_for
+from vagent.domain.ui_commands import COMPARISON_COMMAND_TYPES, QUICK_VIEW_COMMAND_TYPES
 
 EscalationMode = Literal["off", "auto", "always"]
 
 # The tools behind each kind of work: a site offers the kinds it has a tool for.
 CAPABILITY_TOOLS: dict[Capability, frozenset[str]] = {
     "products": frozenset(
-        {"search_products", "get_product", "get_cart", "propose_add_to_cart", "open_page"}
+        {
+            "search_products",
+            "get_product",
+            "get_cart",
+            "propose_add_to_cart",
+            "open_page",
+            *QUICK_VIEW_COMMAND_TYPES,
+            *COMPARISON_COMMAND_TYPES,
+            "compare_products",
+        }
     ),
     "policies": frozenset({"get_policy"}),
     "orders": frozenset({"lookup_order"}),
