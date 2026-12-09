@@ -1562,12 +1562,12 @@ FAKE_CHECKOUT = """() => {
   const rates = () => (shop.address.city ? [{ package_id: 0, rate_id: 'flat', name: 'Flat rate',
     price: 5, selected: shop.rate === 'flat' }] : []);
   const view = () => ({ lines: shop.lines, coupons: [], needs_shipping: true,
-    payment_methods: shop.methods, shipping_rates: rates(),
+    payment_methods: shop.methods, shipping_rates: rates(), needs_postcode: !!shop.postcode,
     address: { first_name: '', last_name: '', email: '', phone: '', address_1: '', city: '',
                postcode: '', ...shop.address },
     totals: { items: 30, discount: 0, shipping: 0, tax: 0, total: 30, currency: 'USD' } });
   const answer = () => ({ ok: true, status: 200,
-    data: { view: view(), revision: JSON.stringify(view()) } });
+    data: { view: view(), revision: JSON.stringify(view()), payment_method: shop.paid || '' } });
   const setQuantity = (key, quantity) => {
     shop.lines = shop.lines.map((l) => (l.key === key ? line(l.key, l.name, quantity) : l));
   };
@@ -1633,6 +1633,13 @@ def test_the_guided_checkout_has_four_steps_and_follows_a_cart_changed_outside_i
         playwright.expect(name_error).to_have_text("Required")
         co.locator("input[name=first_name]").fill("Ann")
         playwright.expect(name_error).to_have_text("")  # it has a value: nothing left to say
+        # The postcode is asked for, and required, only where the shop needs one.
+        playwright.expect(co.locator("input[name=postcode]")).to_have_count(0)
+        page.evaluate(f"""async () => {{ window.fakeShop.shop.postcode = true;
+          await {WIDGET}.checkout.sync(); }}""")
+        co.locator(".va-next").click()
+        playwright.expect(co.locator(".va-field-postcode .va-invalid")).to_have_text("Required")
+        co.locator("input[name=postcode]").fill("13325")
         details = {"first_name": "Ann", "last_name": "Lee", "phone": "555", "email": "a@b.co"}
         for name, value in {**details, "city": "Town", "address_1": "1 Road"}.items():
             co.locator(f"input[name={name}]").fill(value)
@@ -1766,7 +1773,7 @@ def test_an_order_whose_answer_was_lost_is_asked_about_again_with_the_same_key(
         assert keys[4] != keys[0]  # refused for certain: a new confirmation is a new order
 
 
-def test_esc_in_the_guided_checkout_and_the_assistants_x_close_it_at_its_step(
+def test_esc_and_the_assistants_x_close_the_checkout_and_it_reopens_at_the_items(
     tmp_path: Path,
 ) -> None:
     with shop([], tmp_path) as (page, _):
@@ -1776,10 +1783,13 @@ def test_esc_in_the_guided_checkout_and_the_assistants_x_close_it_at_its_step(
         co = page.locator("agent-widget dialog.va-checkout")
         co.locator(".va-next").click()
         playwright.expect(co.locator(".va-next")).to_have_text("Continue to payment")
+        co.locator("input[name=first_name]").fill("Ann")
         page.keyboard.press("Escape")
         playwright.expect(co).to_be_hidden()
         page.evaluate(open_checkout)
-        playwright.expect(co.locator(".va-next")).to_have_text("Continue to payment")
+        playwright.expect(co.locator(".va-line")).to_have_count(2)
+        co.locator(".va-next").click()
+        playwright.expect(co.locator("input[name=first_name]")).to_have_value("Ann")
         page.locator("agent-widget .close").click()
         playwright.expect(co).to_be_hidden()
         playwright.expect(page.locator("agent-widget .launcher")).to_be_visible()
@@ -1916,6 +1926,53 @@ def test_the_assistants_checkout_change_is_re_read_moved_to_and_marked(tmp_path:
             f"() => {w}.effects.run({{ type: 'checkout_updated', changed: [] }}, {{}})"
         )
         assert ack["status"] == "skipped" and not page.evaluate(f"() => {w}.checkout.open")
+
+
+def test_the_checkout_shows_the_items_before_the_assistant_moves_it_on(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        # A checkout begun earlier in the visit, its details known: the items still come first.
+        page.evaluate("() => sessionStorage.setItem('kitra-checkout', '{\"payment\":\"cod\"}')")
+        page.reload()
+        page.wait_for_function(f"() => !!{WIDGET}?.checkout")
+        page.evaluate(FAKE_CHECKOUT)
+        steps = page.evaluate(f"""async () => {{ const w = {WIDGET}, at = [];
+          Object.assign(window.fakeShop.shop, {{ rate: 'flat', address: {{ first_name: 'A',
+            last_name: 'B', email: 'a@b.co', phone: '5', address_1: '1 Road', city: 'Town' }} }});
+          const run = async (turn, command) => {{ w.turnId = turn;
+            await w.effects.run(command, {{}}); at.push(w.checkout.state().step); }};
+          const open = {{ type: 'navigate', page: 'guided_checkout', surface: 'host' }};
+          const review = {{ type: 'checkout_updated', changed: [], step: 'review' }};
+          await run('t1', {{ ...open, step: 'review' }});
+          await run('t1', {{ ...open, step: 'review' }});
+          await run('t1', review);
+          await run('t2', review);  // the visitor answered
+          window.fakeShop.shop.address = {{}};
+          w.checkout.close();
+          await run('t3', open);
+          await run('t4', review);  // details missing: the next step, never past the gap
+          return at; }}""")
+        assert steps == ["cart", "cart", "cart", "review", "cart", "shipping"]
+
+
+def test_details_typed_and_a_payment_said_need_no_press_of_continue(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        page.evaluate(f"""async () => {{ window.fakeShop.shop.methods = ['cod', 'cheque'];
+          await {WIDGET}.checkout.show(); {WIDGET}.checkout.go(1); }}""")
+        co = page.locator("agent-widget dialog.va-checkout")
+        details = {"first_name": "Ann", "last_name": "Lee", "phone": "555", "email": "a@b.co"}
+        for name, value in {**details, "city": "Town", "address_1": "1 Road"}.items():
+            co.locator(f"input[name={name}]").fill(value)
+        playwright.expect(co.locator(".va-option")).to_have_count(1)  # the shop's delivery options
+        assert page.evaluate("window.fakeShop.shop.address.first_name") == "Ann"
+        playwright.expect(co.locator("input[name=address_1]")).to_be_focused()
+        # "mada", said to the assistant: the backend noted it, and the choice shows.
+        page.evaluate(f"""async () => {{ window.fakeShop.shop.rate = 'flat';
+          window.fakeShop.shop.paid = 'cheque'; {WIDGET}.checkout.go(2);
+          await {WIDGET}.effects.run({{ type: 'checkout_updated', changed: ['payment'],
+            pay_as: 'mada' }}, {{}}); }}""")
+        chosen = co.locator(".va-option.selected")
+        playwright.expect(chosen).to_have_attribute("data-method", "mada")
 
 
 def test_a_product_sheet_the_agent_opened_goes_once_the_conversation_moves_on(

@@ -77,7 +77,6 @@ const COPY = {
   },
 };
 const FIELDS = ["first_name", "last_name", "phone", "email", "city", "address_1", "postcode"];
-const OPTIONAL = new Set(["postcode"]);
 const AUTOCOMPLETE = { first_name: "given-name", last_name: "family-name", email: "email", phone: "tel",
                        address_1: "street-address", city: "address-level2", postcode: "postal-code" };
 // The demonstration shops take no real payment: their one offline method ("cheque" in WooCommerce)
@@ -89,8 +88,9 @@ const PAY_ICON = { cod: "💵", bacs: "🏦", mada: "mada", card: "VISA", applep
 const LAST = 3; // the review: four steps, 0..3
 // The step names the backend uses (the agent's state contract), by index; "placed" is the thank-you.
 export const STEP_IDS = ["cart", "shipping", "payment", "review"];
+const SAVE_AFTER_MS = 900; // details complete and no key pressed for this long: the shop gets them
 const TOUCH_MS = 2000; // how long the assistant's touch stays visible
-const KEY = "kitra-checkout"; // step and payment choice, so a reload resumes where it was
+const KEY = "kitra-checkout"; // the payment choice, kept over a reload
 
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
@@ -135,8 +135,8 @@ export function changedKeys(before, after) {
 
 export class GuidedCheckout {
   /** A view of its own beside the assistant, never inside the workspace. */
-  constructor(root, { api, language, changed, openNative, shopName, ask }) {
-    Object.assign(this, { root, api, language, changed, openNative, shopName, ask });
+  constructor(root, { api, language, changed, openNative, shopName, ask, turn }) {
+    Object.assign(this, { root, api, language, changed, openNative, shopName, ask, turn });
     this.dialog = el("dialog", "va-checkout");
     this.dialog.setAttribute("aria-labelledby", "va-checkout-title");
     this.dialog.addEventListener("cancel", (e) => { e.preventDefault(); this.close(); });
@@ -152,7 +152,7 @@ export class GuidedCheckout {
     });
     root.append(this.dialog);
     const saved = JSON.parse(sessionStorage.getItem(KEY) || "{}");
-    this.step = Math.min(saved.step || 0, LAST);
+    this.step = 0;
     this.payment = saved.payment || "";
     this.payAs = saved.payAs || ""; // which of ONLINE the visitor picked, for the words only
     this.message = "";
@@ -164,14 +164,20 @@ export class GuidedCheckout {
   get open() { return this.dialog.open; }
   get t() { return COPY[this.language() === "ar" ? "ar" : "en"]; }
 
-  /** step: "cart" after the agent edited the cart, "review" when it asked to place the order:
-   * the Place order button is then focused and marked, never pressed (only the visitor does).
+  /** Every opening starts at the items: the visitor sees what they are
+   * ordering before anything is asked of them. While it is open, `step` moves it on: "cart"
+   * after the agent edited the cart, "review" when it asked to place the order: the Place order
+   * button is then focused and marked, never pressed (only the visitor does).
    * Resolves to the command's ack: open on the screen is not enough, the order must be read. */
   async show(step, orderId) {
     const siteHead = document.querySelector("header, .site-header, #masthead")?.getBoundingClientRect();
     this.dialog.style.setProperty("--va-site-top", `${siteHead && siteHead.bottom > 0 ? Math.round(siteHead.bottom) : 0}px`);
     const wasOpen = this.dialog.open && !!this.view;
-    if (!this.dialog.open) this.mount(); // non-modal: the assistant stays usable beside it
+    if (!this.dialog.open) {
+      this.step = 0;
+      this.openedIn = this.turn?.();
+      this.mount(); // non-modal: the assistant stays usable beside it
+    }
     if (step === "placed") { // a spoken confirmation the shop accepted: the same thank-you
       Object.assign(this, { order: { order_id: orderId, lines: this.view?.lines || [] }, step: 0, armed: false, busy: "", message: "" });
       sessionStorage.removeItem(KEY);
@@ -187,23 +193,17 @@ export class GuidedCheckout {
     this.busy = this.t.loading;
     this.render();
     const before = this.view;
-    // A reload resumes past the steps already valid; read before load() saves this visit's state.
-    const resuming = !this.resumed && this.step === 0 && !!sessionStorage.getItem(KEY);
     // The window is open and offers a retry: "failed" would have the assistant say it never opened.
     if (!await this.load(this.read())) return { status: "partial", detail: `checkout open, order not read: ${this.why}` };
     if (wasOpen) this.touch(changedKeys(before, this.view)); // the assistant changed it while open
-    // Resume: skip steps already valid (details complete, a delivery option chosen).
-    if (resuming) this.step = this.firstOpenStep();
-    this.resumed = true;
     if (step === "cart") {
       this.step = 0;
       shopCartChanged(); // the shop's own cart drawer
       this.changed?.();
-    } else if (step === "review" || STEP_IDS.includes(step)) {
-      // "review": as far as it is complete; another step name: that step, never past a gap.
-      const target = step === "review" ? this.firstOpenStep() : Math.min(STEP_IDS.indexOf(step), this.firstOpenStep());
+    } else if (STEP_IDS.includes(step) && wasOpen) {
+      const target = this.reachable(step);
       // The assistant moves the visitor on: Continue shows a short press first.
-      if (wasOpen && target > this.step) await this.pressContinue();
+      if (target > this.step) await this.pressContinue();
       this.step = target;
       this.armed = step === "review" && this.step === LAST;
       // The agent asked to place it but no payment is chosen (its review says missing:
@@ -298,6 +298,13 @@ export class GuidedCheckout {
     this.changed?.();
   }
 
+  /** The step the assistant's `step` leads to: never past a gap, and never past the items in the
+   * same reply that opened them (the visitor has not answered yet). */
+  reachable(step) {
+    if (this.step === 0 && this.openedIn && this.openedIn === this.turn?.()) return 0;
+    return Math.min(STEP_IDS.indexOf(step), this.firstOpenStep());
+  }
+
   firstOpenStep() {
     const v = this.view;
     if (!v?.lines.length) return 0;
@@ -306,7 +313,10 @@ export class GuidedCheckout {
     return this.payment && v.payment_methods.includes(this.payment) ? LAST : 2;
   }
 
-  complete(a) { return FIELDS.every((f) => OPTIONAL.has(f) || (a[f] || "").trim()) && /.+@.+\..+/.test(a.email); }
+  /** Every detail is required, the postcode only where the shop asks for one. */
+  required(field) { return field !== "postcode" || !!this.view?.needs_postcode; }
+
+  complete(a) { return FIELDS.every((f) => !this.required(f) || (a[f] || "").trim()) && /.+@.+\..+/.test(a.email); }
 
   /** Reading changes nothing, so a call lost on a weak connection is made again (three in all). */
   async read() {
@@ -327,7 +337,7 @@ export class GuidedCheckout {
     if (r.ok) {
       this.adopt(r.data);
       this.message = "";
-      this.save(); // not after a failure: a retry would take it for a reload, and skip steps
+      this.save();
     } else {
       this.why = r.data?.detail?.code || r.data?.code || (r.status ? `http ${r.status}` : "network");
       this.message = failText || this.t.failed;
@@ -364,8 +374,7 @@ export class GuidedCheckout {
     const v = this.view;
     const missing = [];
     if (v?.lines.length) {
-      for (const f of FIELDS) if (!OPTIONAL.has(f) && !(v.address[f] || "").trim()) missing.push(f);
-      if (v.needs_postcode && !(v.address.postcode || "").trim()) missing.push("postcode");
+      for (const f of FIELDS) if (this.required(f) && !(v.address[f] || "").trim()) missing.push(f);
       if (v.needs_shipping && !v.shipping_rates.some((r) => r.selected)) missing.push("rate");
       if (!this.payment || !v.payment_methods.includes(this.payment)) missing.push("payment");
     }
@@ -374,10 +383,13 @@ export class GuidedCheckout {
 
   /** The assistant changed the checkout on the backend (`checkout_updated`): read the newest
    * state (never the command's own payload), move to `step` when given, and mark what changed. */
-  async updated({ changed = [], step } = {}) {
+  async updated({ changed = [], step, pay_as } = {}) {
     if (!this.open || this.order) return { status: "skipped", detail: "checkout not open" };
     const before = this.view;
-    const ok = await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }));
+    // A payment the visitor named to the assistant: the backend holds it, not this view.
+    const paid = Array.isArray(changed) && changed.includes("payment");
+    if (paid) this.payAs = pay_as || "";
+    const ok = await this.load(this.api.checkout("/view", { payment_method: paid ? "" : this.payment || "" }));
     if (!ok) return { status: "failed", detail: "checkout view unreadable" };
     const keys = changedKeys(before, this.view);
     for (const c of Array.isArray(changed) ? changed : []) {
@@ -387,8 +399,8 @@ export class GuidedCheckout {
       else if (typeof c === "string") keys.add(c);
     }
     this.touch(keys);
-    const target = STEP_IDS.indexOf(step);
-    if (target >= 0 && target !== this.step) {
+    const target = STEP_IDS.includes(step) ? this.reachable(step) : this.step;
+    if (target !== this.step) {
       if (target > this.step) await this.pressContinue();
       this.go(target);
     } else {
@@ -398,7 +410,7 @@ export class GuidedCheckout {
     return { status: "done", detail: `checkout re-read at ${STEP_IDS[this.step]}` };
   }
 
-  save() { sessionStorage.setItem(KEY, JSON.stringify({ step: this.step, payment: this.payment, payAs: this.payAs })); }
+  save() { sessionStorage.setItem(KEY, JSON.stringify({ payment: this.payment, payAs: this.payAs })); }
 
   /** The chosen payment in the visitor's words ("" when none is chosen). */
   payName() {
@@ -612,6 +624,10 @@ export class GuidedCheckout {
         input.setAttribute("aria-invalid", "false");
         input.nextElementSibling.textContent = "";
       });
+      input.addEventListener("input", () => {
+        clearTimeout(this.saveTimer);
+        this.saveTimer = setTimeout(() => this.saveDetails(), SAVE_AFTER_MS);
+      });
       label.append(input, el("small", "va-invalid"));
       form.append(label);
     }
@@ -774,6 +790,21 @@ export class GuidedCheckout {
     d.append(box);
   }
 
+  /** Every detail is filled in: the shop gets them without waiting for Continue, so a visitor
+   * who tells the assistant "I'm done" is taken on. Quiet: Continue still checks each field. */
+  async saveDetails() {
+    if (!this.open || this.step !== 1 || this.busy) return;
+    const sent = { ...this.draft };
+    const address = { ...this.view.address, ...sent };
+    if (!this.complete(address)) return;
+    const r = await this.api.checkout("/details", { address, payment_method: this.payment });
+    if (!r.ok || !this.open || this.order) return;
+    for (const f of FIELDS) if (this.draft[f] === sent[f]) delete this.draft[f];
+    this.adopt(r.data);
+    this.render(); // the delivery options follow the address
+    this.changed?.();
+  }
+
   async continue() {
     if (this.step === 1) {
       const address = {};
@@ -781,7 +812,7 @@ export class GuidedCheckout {
       for (const input of this.form.querySelectorAll("input")) {
         const value = input.value.trim();
         address[input.name] = value;
-        const bad = !OPTIONAL.has(input.name) && !value ? this.t.required
+        const bad = this.required(input.name) && !value ? this.t.required
           : input.name === "email" && !/.+@.+\..+/.test(value) ? this.t.badEmail : "";
         input.setAttribute("aria-invalid", String(!!bad));
         input.nextElementSibling.textContent = bad;

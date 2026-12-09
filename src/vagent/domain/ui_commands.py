@@ -125,7 +125,7 @@ class OpenCart(_OnSurface):
 
 class CheckoutUpdated(_Command):
     """The agent changed the order while the guided checkout is open (a cart line, a code, a
-    new read-out; later, details it filled). The widget re-reads the checkout from the shop
+    new read-out, details it filled). The widget re-reads the checkout from the shop
     (never this command's payload), tints `changed` and moves to `step` when given; it opens
     nothing. Opening stays `navigate` to guided_checkout, on the visitor's ask."""
 
@@ -139,6 +139,9 @@ class CheckoutUpdated(_Command):
         ]
     ] = Field(default=[], max_length=20)
     step: CheckoutStep | None = None
+    # The online choice the visitor named ("mada"), with "payment" in `changed`: words only,
+    # the shop's method is the one the backend noted.
+    pay_as: str | None = Field(default=None, max_length=20)
 
 
 class CartUpdated(_Command):
@@ -210,9 +213,9 @@ class Navigate(_OnSurface):
     options: dict[str, str] = Field(default_factory=dict)
     category: str | None = None
     topic: str | None = None
-    # guided_checkout only: open at the cart (after an agent edit) or at the review, with the
-    # Place order button focused (the visitor still presses it).
-    step: Literal["cart", "review", "placed"] | None = None
+    # guided_checkout only: open at this step (never past one that is incomplete). At the review
+    # the Place order button is focused (the visitor still presses it).
+    step: CheckoutStep | None = None
     order_id: str | None = None  # step "placed": the shop's order number, once it confirmed
 
 

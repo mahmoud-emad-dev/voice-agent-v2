@@ -25,6 +25,7 @@ from vagent.application.tools.memory import RememberPreferenceArgs
 from vagent.application.tools.shop import (
     CheckReturnArgs,
     ConfirmOrderArgs,
+    FillCheckoutArgs,
     GetCartArgs,
     GetPolicyArgs,
     GetProductArgs,
@@ -372,12 +373,19 @@ FACADES: tuple[Facade, ...] = (
     ),
     Facade(
         "checkout",
-        "When the visitor wants to finish or place the order: returns the order summary and opens "
-        "the checkout at its review. It never places the order. Read the summary and ask its "
-        "`ask` question; call it again after any change. To only show the checkout use open_page "
-        "guided_checkout.",
+        "When the visitor wants to finish the order, and again each time they agree to go on: "
+        "opens the checkout one step at a time (products, details, payment, review) and gives the "
+        "one question to ask, `ask`. It never places the order. Call it again after any change.",
         ReviewOrderArgs,
         *_same("review_order"),
+    ),
+    Facade(
+        "fill_checkout",
+        "Enter in the open checkout the delivery details they asked you to enter, or the payment "
+        "they named. Only what they said, never a guess, never card details. It never places the "
+        "order.",
+        FillCheckoutArgs,
+        *_same("fill_checkout"),
     ),
     Facade(
         "confirm_order",

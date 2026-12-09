@@ -141,13 +141,27 @@ logger = structlog.stdlib.get_logger("vagent.turns")
 
 
 # Tool arguments that are the visitor's verbatim words (the memory tools' quote) or a proof
-# of who they are (an order's key and billing email): used during the turn, never written to
-# records or spans.
-_NOT_RECORDED = frozenset({"quote", "order_key", "email"})
+# of who they are (an order's key and billing email, the details of a delivery): used during the
+# turn, never written to records or spans.
+_DELIVERY_DETAILS = frozenset(
+    {"first_name", "last_name", "phone", "email", "city", "address_1", "postcode"}
+)
+_NOT_RECORDED = frozenset({"quote", "order_key"}) | _DELIVERY_DETAILS
 
 
 def recorded_args(args: dict[str, object] | None) -> dict[str, object] | None:
     return None if args is None else {k: v for k, v in args.items() if k not in _NOT_RECORDED}
+
+
+def kept_words(words: str, calls: Sequence[ToolExecution]) -> str:
+    """What the conversation keeps of a visitor's turn. One whose delivery details the agent
+    entered in the checkout is kept as that, without the details themselves."""
+    filled = [c.args or {} for c in calls if c.name == "fill_checkout"]
+    gave = any(value for args in filled for k, value in args.items() if k in _DELIVERY_DETAILS)
+    if not gave:
+        return words
+    arabic = re.search("[\u0600-\u06ff]", words)
+    return "[أعطى بيانات التوصيل]" if arabic else "[gave the delivery details]"
 
 
 class UnknownSite(Exception):
@@ -1049,10 +1063,11 @@ class TurnService:
                 self._page_answers.pop(turn_id, None)
 
         now = datetime.now(UTC)
-        stored = [SessionMessage(role="user", content=request.message, channel="voice", at=now)]
+        words = kept_words(request.message, tools.executions if tools else ())
+        stored = [SessionMessage(role="user", content=words, channel="voice", at=now)]
         if not spoken:
             stored = [
-                SessionMessage(role="user", content=request.message, at=now),
+                SessionMessage(role="user", content=words, at=now),
                 SessionMessage(role="assistant", content=response.text, at=now),
             ]
         # A spoken reply is stored by its speaker once played (voice_append): as far as the
@@ -1074,7 +1089,7 @@ class TurnService:
                     turn_id,
                     dispatcher.recommended,
                     dispatcher.page,
-                    words=request.message,
+                    words=words,
                     calls=tools.executions if tools else (),
                 )
         completed = _completed(record, response, result, _ms_since(started)).model_copy(

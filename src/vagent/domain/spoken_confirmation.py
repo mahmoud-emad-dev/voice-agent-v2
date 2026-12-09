@@ -56,13 +56,17 @@ def _words(text: str) -> list[str]:
 # The model reads the meaning and asks for the add; this check then looks for what a yes
 # cannot carry. Telling us to add ("ضيفها") is not asking whether we will ("أضيفها؟").
 _CART_YES = _YES | {"اه", "اوك", "زين", "ماشي", "موافق", "absolutely", "alright"}  # noqa: RUF001
+_CART_YES |= {"تم", "يس", "اوكيه", "ايواه", "يب"}
 # Beside a word that says to add these agree too; alone they may end the talk ("خلاص").
 _AGREES = _CART_YES | {"خلاص", "go", "ليت", "ياليت", "ياريت", "ابيك"}
-_TELLS = {
-    *("add", "put", "ضيف", "ضيفو", "ضيفي", "اضف", "حط", "حطي"),
-    *("ضيفه", "ضيفها", "ضيفهم", "ضيفيه", "ضيفيها", "اضفه", "اضفها", "اضفهم"),
-    *("حطه", "حطها", "حطهم", "حطيه", "حطيها"),
-}
+# Telling us to add, by the form of the verb and not by a list of spellings: "ضيفها", "ضفها",
+# "أضفه", "ظيفيها", "وحطوها", "ضيفهالي"; or wanting the thing itself: "أبيها", "أبغاه", "باخذها".
+# "أضيفها" (I add it) is not among them: said back to us it may be the question.
+_TELLS = re.compile(
+    r"add|put"
+    r"|[وف]?(?:ا?[ضظ]ف|[ضظ]يف|حط)[يو]?ا?(?P<it>ه|ها|هم)?(?:لي|لنا)?"  # noqa: RUF001
+    r"|[وف]?(?:ابي|ابغي|ابغا|اريد|عايز|عاوز|ب?اخذ|باخد|هاخد)(?P<wanted>ه|ها|هم)"  # noqa: RUF001
+)
 # "I add it", "you add it", and how live transcripts spell a spoken "أضفه" ("أضافه").
 _SAYS_ADD = {
     *("اضيف", "اضيفه", "اضيفها", "اضافه", "اضافها", "تضيف", "تضيفه", "تضيفها", "تحطه", "تحطها"),
@@ -105,14 +109,16 @@ def _cart_answer(text: str, name: str, fixed: bool) -> Verdict:
     """The visitor's turn as an answer to "shall I add it to your cart?". `name`: the offered
     product's, whose words may be said. `fixed`: it has no options, so a word we do not know
     cannot be a change of colour or size."""
-    words = _words(text)
+    # A drawn-out word ("ايييه", "yesss") is that word.
+    words = [re.sub(r"(.)\1{2,}", r"\1", w) for w in _words(text)]
     # "لو سمحت" is a courtesy; any other "لو" is a condition.
     polite = {"لو"} if "سمحت" in words else set()
     if not words or len(words) > 12 or any(w in _NOT_A_YES - polite for w in words):
         return "unclear"
     agrees = any(w in _AGREES for w in words)
-    tells = any(w in _TELLS for w in words)
-    known = _AGREES | _TELLS | _SAYS_ADD | _CART_FILLER
+    told = [m for w in words if (m := _TELLS.fullmatch(w))]
+    tells = bool(told)
+    known = _AGREES | {m[0] for m in told} | _SAYS_ADD | _CART_FILLER
     known |= {w for w in _words(name) if not w.isdigit()}
     other = [w for w in words if w not in known]
     if "?" in text or "؟" in text:
@@ -121,8 +127,7 @@ def _cart_answer(text: str, name: str, fixed: bool) -> Verdict:
         return "explicit" if agrees and tells and not other else "unclear"
     if tells or (agrees and any(w in _SAYS_ADD for w in words)):
         # Said about the offer itself ("ضيفها", "add it"), a stray word more changes nothing.
-        about_it = any(w in _TELLS and w.endswith(("ه", "ها", "هم")) for w in words)  # noqa: RUF001
-        about_it = about_it or "it" in words
+        about_it = "it" in words or any(m["it"] or m["wanted"] for m in told)
         spare = _MAX_OTHER_WORDS if fixed and agrees and about_it else 0
         if len(other) <= spare and not any(any(c.isdigit() for c in w) for w in other):
             return "explicit"

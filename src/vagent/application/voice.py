@@ -96,6 +96,7 @@ from vagent.application.turn_service import (
     VoiceStart,
     command_ids,
     event_record,
+    kept_words,
     recorded_args,
 )
 from vagent.domain.delegation import DelegatedResult, VoiceExecutionMode
@@ -1580,10 +1581,10 @@ class VoiceSession:
     async def _store_turn(self, start: VoiceStart, turn: _Turn) -> None:
         now = datetime.now(UTC)
         messages = []
-        if turn.user_text:
-            messages.append(
-                SessionMessage(role="user", content=turn.user_text, channel="voice", at=now)
-            )
+        calls = turn.tools.executions if turn.tools else ()
+        words = kept_words(turn.user_text, calls)
+        if words:
+            messages.append(SessionMessage(role="user", content=words, channel="voice", at=now))
         said = turn.reply_text
         if turn.heard_bytes is not None and turn.audio_out_bytes:
             # Store what the visitor heard, not what the model went on to generate (the
@@ -1607,8 +1608,8 @@ class VoiceSession:
                 turn.turn_id,
                 turn.dispatcher.recommended,
                 turn.dispatcher.page,
-                words=turn.user_text,
-                calls=turn.tools.executions if turn.tools else (),
+                words=words,
+                calls=calls,
                 heard=said,
             )
         self._record_turn(turn, stored)

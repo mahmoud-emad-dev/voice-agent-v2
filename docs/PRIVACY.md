@@ -1,7 +1,11 @@
 # Privacy, retention and deletion
 
 What the service keeps about a visitor, where, for how long, and how it is deleted. The
-visitor is anonymous: there are no accounts, names, e-mail addresses or payment details.
+visitor is anonymous: there are no accounts and no payment details. Delivery details (name,
+phone, e-mail, address) are given only to order: they go to the shop's cart and are held in
+memory for an hour, never written to a record. When a visitor tells them to the assistant, the
+turn in which it enters them is kept as "gave the delivery details", without them; a detail said
+in another turn stays in that conversation until it expires.
 What can still be personal is what a visitor types, so the rule is to keep little, for a
 stated time, and to be able to delete it.
 

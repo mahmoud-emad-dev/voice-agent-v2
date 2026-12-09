@@ -70,6 +70,8 @@ from vagent.domain.events import (
     CartEdited,
     CartLineProposed,
     CartViewed,
+    CheckoutFilled,
+    CheckoutStepShown,
     OrderPlaced,
     OrderReviewRequested,
     PageRequested,
@@ -81,6 +83,7 @@ from vagent.domain.events import (
     SearchPurpose,
     ShopPage,
 )
+from vagent.domain.page import CheckoutStep
 from vagent.domain.picks import TIERS, Pick
 from vagent.domain.sessions import Scope, SessionMessage
 from vagent.domain.spoken_confirmation import ReadOut, check_reply, classify, misheard
@@ -1200,7 +1203,7 @@ def _not_a_yes(offer: CartProposal, ctx: ToolContext) -> str | None:
 def _which_offer(offer: CartProposal, ctx: ToolContext) -> bool:
     """Whether "yes, add it" could as well mean another product offered in the same turn."""
     words = set(re.findall(r"\w+", normalize(ctx.message)))
-    if words & {"both", "them", "ضيفهم", "اضفهم", "حطهم"}:
+    if words & {"both", "them", "ضيفهم", "ضفهم", "اضفهم", "حطهم"}:
         return False
     return any(
         o.asked_in == offer.asked_in
@@ -1663,15 +1666,243 @@ class ReviewResult(BaseModel):
     ask: str | None = None
     # What still keeps it from being placed, as the checkout sees it now.
     missing: list[Literal["items", "details", "payment"]] | None = None
+    step: CheckoutStep | None = None  # where the guided checkout stands after this call
+    details_missing: list[str] | None = None  # field names only, never what was typed
     note: str
+
+
+_PAYMENT_WORDS = {
+    "cheque": ("دفع إلكتروني", "online payment"),
+    "cod": ("الدفع عند الاستلام", "cash on delivery"),
+    "bacs": ("تحويل بنكي", "bank transfer"),
+}
 
 
 def _payment_said(method: str, lang: str) -> str:
     """What the agent calls it. The checkout sends every online choice of the demonstration
     as "cheque" (web/widget/checkout.js), a word the visitor never saw."""
-    if method == "cheque":
-        return "دفع إلكتروني" if lang == "ar" else "online payment"
-    return method
+    ar, en = _PAYMENT_WORDS.get(method, (method, method))
+    return ar if lang == "ar" else en
+
+
+_DETAILS = ("first_name", "last_name", "phone", "email", "city", "address_1")
+
+
+def _details_missing(view: CheckoutView) -> list[str]:
+    wanted = (*_DETAILS, *(("postcode",) if view.needs_postcode else ()))
+    return [name for name in wanted if not getattr(view.address, name).strip()]
+
+
+def _step_now(
+    view: CheckoutView, token: str, ctx: ToolContext
+) -> Literal["cart", "shipping", "payment"] | None:
+    """The step of the guided checkout to show and ask about now; None: the order's review.
+    The products come first, then the visitor's details, then the payment. Each step
+    is asked about in a turn of its own, so one answer moves one step, and only the review's
+    question can place the order."""
+    page = ctx.session.page
+    seen = page.checkout if page else None
+    if ctx.checkout is None or seen is None or not view.lines:
+        return None  # no guided checkout in this widget, or nothing to walk through
+    if ctx.cart_changed:  # changed in the open checkout: its products again; else not opened
+        return "cart" if seen.open and seen.step != "placed" else None
+    turn = ctx.session.message_count
+    shown, asked = ctx.checkout.shown(token) or (None, -1)
+    if seen.open and seen.step != "placed":
+        at: CheckoutStep = seen.step or "cart"
+        if asked == turn and shown is not None:
+            at = shown  # moved in this very turn: the page has not told us yet
+    elif shown is not None and turn - asked <= 4:
+        at = shown  # asked a moment ago, and the page did not report it open
+    else:
+        return "cart"
+    if at == "cart" and asked != turn:
+        return "shipping"
+    if at in ("cart", "shipping"):
+        # Just shown, just filled in or not complete: still a question about this step.
+        if asked == turn or _details_missing(view) or _no_delivery(view):
+            return "cart" if at == "cart" else "shipping"
+        at = "payment"
+    if ctx.checkout.payment(token) not in view.payment_methods:
+        return "shipping" if _details_missing(view) else "payment"
+    return "shipping" if _details_missing(view) else None
+
+
+def _no_delivery(view: CheckoutView) -> bool:
+    rates = view.shipping_rates
+    return view.needs_shipping and bool(rates) and not any(r.selected for r in rates)
+
+
+def _earlier_step(
+    step: Literal["cart", "shipping", "payment"],
+    view: CheckoutView,
+    lines: list[CartLineNow],
+    token: str,
+    ctx: ToolContext,
+) -> ToolOutput:
+    """A step before the review: what to say and the one question to ask."""
+    assert ctx.checkout is not None
+    ar = ctx.lang == "ar"
+    before = ctx.checkout.shown(token)
+    missing = _details_missing(view)
+    if step == "cart":
+        ask = "كل شيء تمام ونكمل؟" if ar else "Is everything right, shall we go on?"
+        note = (
+            "The checkout is open at their products. Say what they have: each product with its "
+            "option and quantity, and the total. Then ask `ask`. When they agree, call "
+            "review_order again; if they want a change, make it first."
+        )
+    elif step == "shipping" and missing:
+        if before is not None and before[0] == "shipping":  # they already chose who fills it in
+            ask = None
+            note = (
+                "The details are not complete: `details_missing` names what is still empty. "
+                "Ask only for that, or tell them which box is empty on the screen. If they give "
+                "it to you, send it with fill_checkout."
+            )
+        else:
+            ask = (
+                "تحب تدخل بياناتك بنفسك ولا أدخلها لك؟"
+                if ar
+                else "Would you like to fill in your details yourself, or shall I do it for you?"
+            )
+            note = (
+                "The checkout is at their details. Ask `ask`. If they do it themselves, wait; "
+                "when they say they finished, call review_order. If you do it, ask for what "
+                "`details_missing` names in one or two short questions, then fill_checkout."
+            )
+    elif step == "shipping" and _no_delivery(view):
+        ask = "أي توصيل يناسبك؟" if ar else "Which delivery option suits you?"
+        note = "The details are complete; they choose a delivery option on the screen."
+    elif step == "shipping":
+        ask = (
+            "بياناتك قدامك على الشاشة، صحيحة؟"
+            if ar
+            else "Your details are on the screen. Are they right?"
+        )
+        note = (
+            "Their details are filled in already. You do not see the values: do not read them "
+            "out. Ask only `ask`. When they agree, call review_order again."
+        )
+    else:
+        ask = "كيف تحب تدفع؟" if ar else "How would you like to pay?"
+        note = (
+            "The checkout is at the payment. Ask `ask`. They tap a method, or name it and you "
+            "send it with fill_checkout. Never ask for card details."
+        )
+    ctx.checkout.show(token, step, ctx.session.message_count)
+    return ToolOutput(
+        ReviewResult(
+            lines=lines if step == "cart" else [],
+            discount=view.totals.discount,
+            delivery=view.totals.shipping,
+            payment_method=None,
+            total=view.totals.total,
+            currency=view.totals.currency,
+            ask=ask,
+            step=step,
+            details_missing=missing if step == "shipping" and missing else None,
+            note=f"NOT placed, and this question does not place it. {note}",
+        ),
+        (CheckoutStepShown(step=step),),
+    )
+
+
+# What a visitor may call a payment, and the shop's own method for it. The demonstration shops
+# take every online choice as their offline method (web/widget/checkout.js).
+_PAY_METHODS = {"cash_on_delivery": "cod", "bank_transfer": "bacs"}
+_ONLINE = {"mada": "mada", "card": "card", "apple_pay": "applepay", "tabby": "tabby"}
+_ONLINE |= {"tamara": "tamara"}
+_LONG_NUMBER = re.compile(r"(?:\d[ -]?){13,19}")
+
+
+class FillCheckoutArgs(_Args):
+    first_name: str | None = Field(default=None, max_length=80)
+    last_name: str | None = Field(default=None, max_length=80, description="Family name.")
+    phone: str | None = Field(default=None, max_length=40, description="Digits, as they said it.")
+    email: str | None = Field(default=None, max_length=120)
+    city: str | None = Field(default=None, max_length=80)
+    address_1: str | None = Field(default=None, max_length=160, description="District and street.")
+    postcode: str | None = Field(default=None, max_length=20)
+    payment: (
+        Literal["cash_on_delivery", "mada", "card", "apple_pay", "tabby", "tamara", "bank_transfer"]
+        | None
+    ) = Field(default=None, description="The way to pay they named.")
+
+
+class FillCheckoutResult(BaseModel):
+    filled: list[str]
+    details_missing: list[str] | None = None
+    payment: str | None = None
+    ask: str | None = None
+    note: str
+
+
+async def fill_checkout(args: FillCheckoutArgs, ctx: ToolContext) -> ToolOutput:
+    """Enter what the visitor told the agent in the guided checkout. It places nothing, and the
+    values go to the shop's cart only: not to records, nor back to the model."""
+    shop, token = _shop(ctx)
+    if ctx.checkout is None:
+        raise CatalogError("shop_unavailable", "this shop's checkout cannot be filled here")
+    given = {
+        name: value.strip().translate(_TO_LATIN) if name in ("phone", "postcode") else value.strip()
+        for name, value in args.model_dump(exclude={"payment"}, exclude_none=True).items()
+        if value.strip()
+    }
+    if not given and args.payment is None:
+        raise CatalogError("unknown_option", "nothing to enter: ask for a detail or the payment")
+    if any(_LONG_NUMBER.search(value.translate(_TO_LATIN)) for value in given.values()):
+        raise CatalogError(
+            "unknown_option",
+            "that looks like a card number: enter nothing, tell them card details are never "
+            "needed here",
+        )
+    if "phone" in given:
+        given["phone"] = re.sub(r"[\s()-]", "", given["phone"])
+        if not re.fullmatch(r"\+?\d{8,12}", given["phone"]):
+            raise CatalogError("unknown_option", "the phone number is not complete: ask again")
+    if "email" in given and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@.]{2,}", given["email"]):
+        raise CatalogError("unknown_option", "the email is not complete: ask them to spell it")
+    try:
+        view = await ctx.checkout.view(shop, token)
+        if not view.lines:
+            raise CatalogError(
+                "unknown_option", "nothing is in the cart yet: add the product first"
+            )
+        if given:
+            view = await ctx.checkout.fill(shop, token, view, given)
+    except (CommerceError, EffectOutcomeUnknown) as error:
+        raise CatalogError("shop_unavailable", "the shop did not take these details") from error
+    pay_as = None
+    if args.payment is not None:
+        method = _PAY_METHODS.get(args.payment, "cheque")
+        if method not in view.payment_methods:
+            raise CatalogError(
+                "unknown_option", "this shop does not offer that payment: they choose on the screen"
+            )
+        ctx.checkout.note_payment(token, method)
+        pay_as = _ONLINE.get(args.payment)
+    missing, ar, ask = _details_missing(view), ctx.lang == "ar", None
+    if given:
+        # One turn for the visitor to look at what was entered, before anything goes on.
+        ctx.checkout.show(token, "shipping", ctx.session.message_count)
+        if missing:
+            note = "Entered. Ask only for what `details_missing` names."
+        else:
+            ask = "كتبتها لك، شوفها قدامك، صحيحة؟" if ar else "I have entered them. Are they right?"
+            note = "Entered. Ask `ask`, without reading the values. When they agree, review_order."
+    else:
+        note = "The payment is chosen. Call review_order now, in this turn."
+    return ToolOutput(
+        FillCheckoutResult(
+            filled=[*given, *(["payment"] if args.payment else [])],
+            details_missing=missing or None,
+            payment=args.payment,
+            ask=ask,
+            note=f"No order is placed. {note}",
+        ),
+        (CheckoutFilled(fields=tuple(given), payment=args.payment is not None, pay_as=pay_as),),
+    )
 
 
 async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
@@ -1689,6 +1920,8 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
         for ln in view.lines
     ]
     totals = view.totals
+    if (step := _step_now(view, token, ctx)) is not None:
+        return _earlier_step(step, view, lines, token, ctx)
     readout = ctx.checkout.read_out(token, view, ctx.message) if ctx.checkout else None
     missing = None
     if readout is None:
@@ -1718,10 +1951,11 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
         )
     else:
         money = f"{totals.total:g} {'ريال' if ctx.lang == 'ar' else totals.currency or ''}"
+        pay = _payment_said(readout.payment_method, ctx.lang)  # it may be one chosen earlier
         ask = (
-            f"أأكد الطلب بإجمالي {money}؟"
+            f"أأكد الطلب بإجمالي {money}، {pay}؟"
             if ctx.lang == "ar"
-            else f"Shall I place the order for {money.strip()}?"
+            else f"Shall I place the order for {money.strip()}, {pay}?"
         )
         note = (
             "NOT placed. Read the items with quantities, delivery, payment method and the "
@@ -1738,6 +1972,7 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
             total=totals.total,
             currency=totals.currency,
             ask=ask,
+            step=None if ctx.cart_changed else "review",
             note=note
             + (
                 " The checkout was NOT opened: the cart changed in this turn. If their message "
@@ -1838,6 +2073,16 @@ async def confirm_order(args: ConfirmOrderArgs, ctx: ToolContext) -> ToolOutput:
             (OrderPlaced(order_id=order.order_id),),
         )
     ask = None
+    if done.detail == "no_question":
+        # Their yes answered an earlier step ("is everything right?"), or nothing at all.
+        return ToolOutput(
+            ConfirmOrderResult(
+                placed=False,
+                reason="no_question",
+                note="NOT placed: they were not asked to place the order yet. If they agreed to "
+                "go on, call review_order for the next step.",
+            )
+        )
     if done.detail == "misheard":
         open_question = ctx.checkout.readout(token)
         if open_question is not None and len(open_question.asked_again_in) > 1:  # not in a loop
@@ -2165,16 +2410,30 @@ SHOP_TOOLS = ToolRegistry(
         ToolSpec(
             name="review_order",
             description=(
-                "When the visitor wants to finish or place the order: returns the order "
-                "summary and opens the checkout at its review with the Place order button "
-                "ready. It never places the order. Read the summary and ask its `ask` "
-                "question; call it again after any change, so the summary is read again, and "
-                "after an answer that was misheard: then it gives a short question instead."
+                "When the visitor wants to finish the order, and again each time they agree to "
+                "go on: opens the checkout one step at a time (their products, their details, "
+                "the payment, the review) and gives the one question to ask, `ask`. It never "
+                "places the order. At the review read the summary first; call it again after "
+                "any change, and after an answer that was misheard."
             ),
             args=ReviewOrderArgs,
             authority="read",
             group="cart",
             handler=review_order,
+            requires=frozenset({"shop", "orders"}),
+            shop_timeout_s=CART_SHOP_S,
+        ),
+        ToolSpec(
+            name="fill_checkout",
+            description=(
+                "Enter in the open checkout the delivery details the visitor asked you to enter "
+                "for them, or the payment they named. Only what they said in this conversation, "
+                "never a guess. Never card details. It never places the order."
+            ),
+            args=FillCheckoutArgs,
+            authority="edit",
+            group="cart",
+            handler=fill_checkout,
             requires=frozenset({"shop", "orders"}),
             shop_timeout_s=CART_SHOP_S,
         ),

@@ -198,9 +198,14 @@ async def test_a_changed_order_is_read_out_as_a_new_question() -> None:
 CLEAR = "إيه، ضيفها.|أيوه، ضيفها.|أكيد، ضيفه.|تمام، حطه بالسلة.|خلاص، أضفها.|Yes, add it.|Go ahead."
 CLEAR += "|إيه، ضيفها؟|ايه؟ ضيفها؟|تمام حطه بالسلة؟|اه ضيفها|زين ضيفها|يا ليت تضيفها|ايه اضيفها"  # noqa: RUF001
 CLEAR += "|sure, put it in the cart|نعم أضفه إلى السلة لو سمحت|ايه ضيفها عشان الدوام"
+# Ordinary spellings of the same yes, as speech recognition or a visitor writes them.
+CLEAR += "|نعم، ضفها للسلة.|ضفها|ايه ضفه|ضفهم للسلة|ظيفها|أيوه، وضيفها|ضيفوها|ضيفهالي|حطوها بالسلة"
+CLEAR += "|نعم أبيها|أبغاها|إيه أريدها|تمام باخذها|ايييه ضيفها|نعمممم|yesss|تم|أوكيه"
 UNSURE = "إيه؟|وش؟|كيف؟|أضيفها؟|تقصد أضيفها؟|لحظة.|يمكن.|مدري.|لا تضيفها|ايه بس غير اللون|خلاص|شكرا"
 UNSURE += "|ايه ضيفها بس بكم|ضيف الثاني|ايه ضيف اثنين|ايه ضيف 3|ايه ضيف السماعة|لا ضيفها بعدين"
 UNSURE += "|should I add it?|add it? how much is it?|ايه ضيفها لحظة|yes add it but in black|ضيفها؟"
+UNSURE += "|لا تضفها|ما أبيها|مابيها|نعم مابيها|لاتضيفها|أبيها؟|أبيها بكم|ضفها؟|أبي|أبيها بعدين"
+UNSURE += "|إيه ضفها بس كم|أبي غيرها|لا ما أبغاها|شيلها|احذفها"
 
 
 def test_a_cart_answer_is_understood_by_what_it_means() -> None:
@@ -212,5 +217,7 @@ def test_a_cart_answer_is_understood_by_what_it_means() -> None:
 
 
 def test_a_word_more_is_no_yes_when_the_product_has_options_and_its_own_name_is() -> None:
+    assert classify("نعم، ضفها للسلة.", offer="cart", fixed=False) == "explicit"
+    assert classify("أبيها بالأسود", offer="cart", fixed=False) == "unclear"
     assert classify("ايه ضيفها بالأسود", offer="cart", fixed=False) == "unclear"
     assert classify("ايه ضيف السماعة", offer="cart", name="السماعة Sony WH-1000XM6") == "explicit"

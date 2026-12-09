@@ -55,6 +55,8 @@ from vagent.domain.events import (
     CartEdited,
     CartLineProposed,
     CartViewed,
+    CheckoutFilled,
+    CheckoutStepShown,
     ComparisonFiltered,
     ComparisonFocused,
     ComparisonMoved,
@@ -72,7 +74,7 @@ from vagent.domain.events import (
     ReturnProposed,
     SearchFilters,
 )
-from vagent.domain.page import PageState
+from vagent.domain.page import CheckoutStep, PageState
 from vagent.domain.ui_commands import (
     MAX_CARDS,
     MAX_HIGHLIGHT,
@@ -519,6 +521,18 @@ class InteractionDispatcher:
                     # Open already: a new read-out refreshes it in place, never opens it again.
                     return [CheckoutUpdated(step="review")]
                 return [Navigate(page="guided_checkout", step="review", surface=self._surface)]
+            case CheckoutStepShown(step=step):
+                if self._checkout_open:
+                    return [CheckoutUpdated(step=step)]
+                return [Navigate(page="guided_checkout", step=step, surface=self._surface)]
+            case CheckoutFilled(fields=fields, payment=payment, pay_as=pay_as):
+                changed = [f"field:{name}" for name in fields]
+                if payment:
+                    changed.append("payment")
+                if self._checkout_open:
+                    return [CheckoutUpdated(changed=changed, pay_as=pay_as)]
+                at: CheckoutStep = "shipping" if fields else "payment"
+                return [Navigate(page="guided_checkout", step=at, surface=self._surface)]
             case OrderPlaced(order_id=order_id):
                 return [
                     Navigate(

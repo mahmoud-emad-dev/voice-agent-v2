@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,8 +15,10 @@ from vagent.application.services.catalog import CatalogService
 from vagent.application.tools.runner import ToolRunner, TurnTools
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
-from vagent.domain.checkout import CartOp, CheckoutView
+from vagent.application.turn_service import kept_words, recorded_args
+from vagent.domain.checkout import Address, CartOp, CheckoutView
 from vagent.domain.commerce import CommerceError, ItemRef
+from vagent.domain.page import CheckoutState, PageState
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.ui_commands import CartUpdated, Navigate
 
@@ -106,6 +109,10 @@ class FakeShop:
                     self.items[self.items.index(item)] = _item(
                         value, item["id"], item["name"], quantity, price
                     )
+        return self.view()
+
+    async def set_customer(self, handle: str, address: Address) -> CheckoutView:
+        self.address = address.model_dump()
         return self.view()
 
     async def add_to_cart(self, handle: str, ref: ItemRef, quantity: int) -> None:
@@ -304,3 +311,106 @@ async def test_an_order_question_the_agent_repeats_by_itself_can_be_answered(
     t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
     assert (await call(t, "confirm_order", {}))["placed"] is placed
     assert shop.orders == int(placed)
+
+
+# ---- the guided checkout, one step at a time ----------------------------
+
+SAID = {
+    "first_name": "Omar", "last_name": "Ali", "phone": "+966 50 000 0000", "email": "o@example.com",
+    "city": "Riyadh", "address_1": "King Fahd Rd", "postcode": "12211",
+}  # fmt: skip
+
+
+class Walk:
+    """A visitor going through the checkout; the page reports the step the agent last showed."""
+
+    def __init__(self) -> None:
+        self.shop, self.checkout, self.turn = FakeShop(), CheckoutService(), 0
+        self.state = CheckoutState(open=False)
+        self.last: Any = None
+
+    async def says(self, said: str, *calls: tuple[str, dict[str, Any]]) -> dict[str, Any]:
+        self.turn += 1
+        at = datetime.now(UTC)
+        messages = [SessionMessage(role="user", content="hi", at=at)] * self.turn
+        ctx = tools(self.shop, self.checkout, said=said).context
+        page = PageState(view="listing", route="/", checkout=self.state)
+        now = ctx.session.model_copy(update={"page": page, "messages": messages})
+        t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(replace(ctx, session=now), VOCAB)
+        reply: dict[str, Any] = {}
+        for n, (name, args) in enumerate(calls):
+            reply = await call(t, name, args, f"c{n}")
+            for c in InteractionDispatcher(CATALOG, "SAR", page).on_events(t.executions[-1].events):
+                self.last = c
+                if step := getattr(c, "step", None):
+                    self.state = CheckoutState(open=True, step=step)
+        return reply
+
+
+REVIEW: tuple[str, dict[str, Any]] = ("review_order", {})
+
+
+async def test_the_checkout_opens_at_the_products_and_moves_one_step_for_each_answer() -> None:
+    w = Walk()
+    first = await w.says("finish my order", REVIEW, REVIEW)  # twice in a turn: still one step
+    assert (first["step"], w.state.step) == ("cart", "cart") and len(first["lines"]) == 2
+    details = await w.says("yes", REVIEW)
+    assert details["step"] == "shipping" and "yourself" in details["ask"]
+    assert "phone" in details["details_missing"]
+    part = await w.says("you do it", ("fill_checkout", {"first_name": "Omar"}))
+    assert "phone" in part["details_missing"] and w.shop.address == {}  # the shop: only when whole
+    done = await w.says("...", ("fill_checkout", SAID), REVIEW)
+    assert done["step"] == "shipping" and w.shop.address["phone"] == "+966500000000"
+    assert "966500000000" not in str(done)  # the model never gets the values back
+    pay = await w.says("yes", REVIEW)
+    assert pay["step"] == "payment" and pay["ask"] == "How would you like to pay?"
+    review = await w.says("cash", ("fill_checkout", {"payment": "cash_on_delivery"}), REVIEW)
+    assert review["step"] == "review"
+    assert "5200" in review["ask"] and "cash on delivery" in review["ask"]
+
+
+async def test_a_yes_before_the_review_never_places_the_order() -> None:
+    w = Walk()
+    w.shop.address = {**SAID, "country": "SA"}
+    w.checkout.note_payment("cart-token-1", "cod")  # nothing is missing: only the asking is
+    await w.says("finish my order", REVIEW)
+    for step in ("cart", "shipping"):
+        assert w.state.step == step
+        refused = await w.says("yes, confirm the order", ("confirm_order", {}))
+        assert refused["placed"] is False and refused["reason"] == "no_question"
+        assert w.state.step == step  # and it does not jump to the review either
+        known = await w.says("yes", REVIEW)
+    assert known["step"] == "review" and known["ask"]
+    # Back at the products: the order question asked before is closed.
+    w.state = CheckoutState(open=False)
+    w.turn += 9
+    assert (await w.says("finish", REVIEW))["step"] == "cart"
+    assert (await w.says("yes", ("confirm_order", {})))["reason"] == "no_question"
+
+
+async def test_known_details_are_only_confirmed_and_a_card_number_is_never_entered() -> None:
+    w = Walk()
+    w.shop.address = {**SAID, "country": "SA"}
+    await w.says("finish my order", REVIEW)
+    known = await w.says("yes", REVIEW)
+    assert known["ask"].endswith("Are they right?") and "Omar" not in str(known)
+    wrongs: list[dict[str, Any]] = [
+        {"postcode": "4111 1111 1111 1"},
+        {"address_1": "card 4111111111111111"},
+        {"phone": "0500"},
+        {"email": "omar at example"},
+        {"payment": "tabby"},  # not offered by this shop
+        {},
+    ]
+    for wrong in wrongs:
+        assert "error" in await w.says("here", ("fill_checkout", wrong)), wrong
+    w.shop.items.clear()  # an empty cart has nothing to order
+    assert "error" in await w.says("here", ("fill_checkout", {"first_name": "Omar"}))
+
+
+def test_details_told_to_the_agent_are_not_kept() -> None:
+    gave = SimpleNamespace(name="fill_checkout", args={"phone": "0500000000", "payment": "mada"})
+    paid = SimpleNamespace(name="fill_checkout", args={"payment": "mada"})
+    assert "0500" not in kept_words("رقمي 0500000000", [gave])  # type: ignore[list-item]
+    assert kept_words("mada", [paid]) == "mada"  # type: ignore[list-item]
+    assert recorded_args(gave.args) == {"payment": "mada"}

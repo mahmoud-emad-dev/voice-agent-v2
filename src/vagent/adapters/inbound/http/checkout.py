@@ -31,6 +31,7 @@ CartToken = Annotated[str, Field(min_length=8, max_length=1024)]
 class Checkout(BaseModel):
     view: CheckoutView
     revision: str
+    payment_method: str = ""  # the one chosen last, on the screen or said to the agent
 
 
 class Read(BaseModel):
@@ -97,7 +98,10 @@ async def read(body: Read, scope: VisitorScope, request: Request) -> Checkout:
     except CommerceError as error:
         raise _failed(error) from error
     service.note_payment(cart, payment_method)
-    return Checkout(view=view, revision=view.revision(payment_method))
+    payment_method = payment_method or service.payment(cart) or ""
+    return Checkout(
+        view=view, revision=view.revision(payment_method), payment_method=payment_method
+    )
 
 
 @router.post("/cart")

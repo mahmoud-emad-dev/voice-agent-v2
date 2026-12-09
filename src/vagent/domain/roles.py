@@ -49,6 +49,7 @@ SALES = RoleProfile(
             "confirm_add_to_cart",
             "edit_cart",
             "review_order",
+            "fill_checkout",
             "confirm_order",
             "open_page",
             *QUICK_VIEW_COMMAND_TYPES,

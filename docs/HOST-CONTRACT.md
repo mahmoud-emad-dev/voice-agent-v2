@@ -76,7 +76,7 @@ below.
 | `cart_updated` | the agent changed the shop cart (spoken add, quantity, remove, swap, code) | notice, re-read the shop's cart; reload an open guided checkout | `refreshCart()` or the shop's cart event |
 | `open_cart` | "open / show my cart", "what is in my cart" | the shop's side cart | `openCart({view: "drawer"})` |
 | `navigate` `cart` | only "open the cart page" | the full cart page | `openCart()` or `navigate` |
-| `navigate` `guided_checkout` `review` | the visitor asks to check out or review, not in a turn that changed the cart, and the checkout is not open | opens the guided checkout at its review | `checkout = "guided"` |
+| `navigate` `guided_checkout` `review` | the visitor asks to check out or review, not in a turn that changed the cart, and the checkout is not open | opens the guided checkout at its items | `checkout = "guided"` |
 | `checkout_updated` | the agent changed the order while the guided checkout is open (a cart change, a code, a new read-out) | re-reads it from the shop, tints `changed`, moves to `step` if given; opens nothing | `checkout = "guided"` |
 | `navigate` `guided_checkout` `placed` | the shop placed the order on the visitor's checked yes | the success view | `checkout = "guided"` |
 | `navigate` `checkout` | the visitor asks for the shop's own checkout page | that page | `navigate` or the WooCommerce urls |

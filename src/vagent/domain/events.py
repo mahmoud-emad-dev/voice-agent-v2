@@ -101,6 +101,24 @@ class OrderReviewRequested(_Event):
     kind: Literal["order_review_requested"] = "order_review_requested"
 
 
+class CheckoutStepShown(_Event):
+    """The agent takes the visitor through the guided checkout one step at a time: the products,
+    their details, the payment. The last step, the order's review, is OrderReviewRequested."""
+
+    kind: Literal["checkout_step_shown"] = "checkout_step_shown"
+    step: Literal["cart", "shipping", "payment"]
+
+
+class CheckoutFilled(_Event):
+    """The agent entered details the visitor gave, or the payment they named: the names of what
+    changed, never the values."""
+
+    kind: Literal["checkout_filled"] = "checkout_filled"
+    fields: tuple[str, ...] = ()
+    payment: bool = False
+    pay_as: str | None = None  # the online choice they named ("mada")
+
+
 class OrderPlaced(_Event):
     """The shop confirmed an order the visitor confirmed out loud (WooCommerce's id)."""
 
@@ -215,6 +233,8 @@ DomainEvent = Annotated[
     | CartViewed
     | CartEdited
     | OrderReviewRequested
+    | CheckoutStepShown
+    | CheckoutFilled
     | OrderPlaced
     | PolicyViewed
     | CartLineProposed

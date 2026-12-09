@@ -31,6 +31,7 @@ from pydantic import BaseModel
 
 from vagent.domain.checkout import Address, CartOp, CheckoutView, PlacedOrder, cart_id
 from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
+from vagent.domain.page import CheckoutStep
 from vagent.domain.sessions import Scope
 from vagent.domain.spoken_confirmation import ReadOut, Refusal, check_answer, misheard
 
@@ -121,6 +122,7 @@ class CheckoutService:
         # was misheard is asked again, not read the same summary again.
         self._heard: OrderedDict[str, ReadOut] = OrderedDict()
         self._addresses: OrderedDict[str, tuple[Address, datetime]] = OrderedDict()
+        self._shown: OrderedDict[str, tuple[CheckoutStep, int]] = OrderedDict()
 
     def note_payment(self, handle: str, payment_method: str) -> None:
         if payment_method:
@@ -147,6 +149,30 @@ class CheckoutService:
             del self._addresses[cart]
             return view
         return view.model_copy(update={"address": address})
+
+    async def fill(
+        self, shop: CheckoutShop, handle: str, view: CheckoutView, given: dict[str, str]
+    ) -> CheckoutView:
+        """Details the visitor told the agent, on top of what the cart already has. The shop
+        takes an address only when it is whole: until then the part given is remembered (as
+        above) and shown."""
+        address = view.address.model_copy(update=given)
+        if view.takes(address):
+            view = await self.set_address(shop, handle, address)
+            return self.with_address(handle, view)
+        _bounded(self._addresses, _digest(handle), (address, datetime.now(UTC)))
+        return view.model_copy(update={"address": address})
+
+    def shown(self, handle: str) -> tuple[CheckoutStep, int] | None:
+        """The step the agent last showed and asked about, and in which turn."""
+        return self._shown.get(_digest(handle))
+
+    def show(self, handle: str, step: CheckoutStep, turn: int) -> None:
+        """The agent shows an earlier step than the review. A question about the order that was
+        still open is closed: a yes now answers this step, and never places the order."""
+        cart = _digest(handle)
+        self._readouts.pop(cart, None)
+        _bounded(self._shown, cart, (step, turn))
 
     def readout(self, handle: str) -> ReadOut | None:
         return self._readouts.get(_digest(handle))
@@ -327,6 +353,7 @@ class CheckoutService:
         )
         await self._claims.put(scope, cart, order)
         self._addresses.pop(cart, None)
+        self._shown.pop(cart, None)
         logger.info(
             "checkout.order_placed",
             order_id=order.order_id,

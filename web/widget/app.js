@@ -391,6 +391,7 @@ class AgentWidget extends HTMLElement {
     });
     // The guided checkout on the shop's own cart; the agent opens it, an order needs the visitor's confirmation.
     this.checkout = new GuidedCheckout(root, {
+      turn: () => this.turnId,
       api: this.api,
       // Never inside the workspace: the two are each nearly the page.
       language: () => this.lang,
@@ -688,8 +689,8 @@ class AgentWidget extends HTMLElement {
     clearTimeout(this.socketTimer);
     if (open && this.status.get("connection") === "ready") this.api.socket.connect();
     if (!open) this.socketTimer = setTimeout(() => this.api.socket.close(), 60000);
-    // The visitor closed the assistant: its checkout goes with it (its step is kept, so it
-    // reopens where it was), unless the order is being placed.
+    // The visitor closed the assistant: its checkout goes with it (what was typed is
+    // kept; it reopens at the items), unless the order is being placed.
     if (!open) void this.overlays?.close("checkout", "widget closed");
     // A phone opens at the compact bar again, never straight into the full-screen assistant.
     if (!open && PHONE.matches && this.expanded) {
@@ -1831,7 +1832,7 @@ class AgentWidget extends HTMLElement {
     const before = this.preferredView();
     if (on && before !== "expanded") this.beforeExpand = before;
     // One layer: the workspace replaces the shop's preview (it has its own product sheet) and
-    // the guided checkout (which keeps its step and reopens there).
+    // the guided checkout (it reopens at the items).
     if (on) {
       const kept = this.overlays.open().filter((name) => !["quick_view", "checkout"].includes(name));
       if (kept.length < this.overlays.open().length) void this.overlays.closeAll("opening the workspace", kept);
@@ -1883,7 +1884,7 @@ class AgentWidget extends HTMLElement {
     });
     o.register("checkout", {
       isOpen: () => this.checkout.open,
-      close: () => this.checkout.close(), // its step is kept: it reopens where it was
+      close: () => this.checkout.close(), // what was typed is kept; it reopens at the items
       busy: () => this.checkout.busy === this.checkout.t.placing,
     });
     o.register("product_sheet", {

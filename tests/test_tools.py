@@ -363,6 +363,7 @@ def test_only_the_edit_tools_can_change_the_cart_or_order() -> None:
     # when the visitor's own next turn says yes (domain/spoken_confirmation decides).
     assert [name for name, a in authority.items() if a == "edit"] == [
         "edit_cart",
+        "fill_checkout",  # the details and the payment they named; never the order
         "confirm_order",
         "confirm_add_to_cart",
     ]
