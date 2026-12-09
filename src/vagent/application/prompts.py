@@ -191,6 +191,12 @@ def in_other_language(message: str, chosen: Literal["ar", "en"]) -> bool:
     return not arabic and any(w in _ENGLISH for w in re.findall(r"[a-z]+", message.lower()))
 
 
+_SWITCH_HINT = {
+    "ar": "«وإذا تفضّل الإنجليزي، غيّر اللغة من زر ع / EN فوق المحادثة.»",
+    "en": '"If you prefer Arabic, the ع / EN button above the chat changes the language."',
+}
+
+
 def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") -> str:
     """The reply-language rule of a turn: the visitor's choice in the widget (its ع / EN
     switch, else the site's language) decides every reply, typed or spoken. A message in the
@@ -212,9 +218,9 @@ def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") 
     # standing rule, the model added it to most replies, spoken ones included.
     if in_other_language(message, chosen):
         lines.append(
-            f"This message is in {other}: answer it first and fully. Then one short, friendly "
-            "sentence may tell them the ع / EN button at the top of the chat changes the "
-            "language: help, not an announcement, and only this once."
+            f"This message is in {other}. Use every detail in it (who it is for, the budget, "
+            f"the taste) as written, and write one reply, all of it in {language}, after the "
+            f"searches it needs. It may end, only this once, with: {_SWITCH_HINT[chosen]}"
         )
     if chosen == "ar" and site.dialect and site.dialect != "msa":
         lines.append(

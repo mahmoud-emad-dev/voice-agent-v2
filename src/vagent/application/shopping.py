@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from vagent.application.cart import OFFER_TTL
-from vagent.application.interaction import mentioned
+from vagent.application.interaction import recommended_in
 from vagent.application.page_context import NAME_CHARS, SALIENT_TURNS, RecentSet, recommended_lines
 from vagent.application.services.catalog import CatalogService, normalize
 from vagent.application.tools.runner import ToolExecution
@@ -136,8 +136,11 @@ def _joined(parts: Sequence[str]) -> str:
     return "; ".join(kept)
 
 
-def named_in(reply: str, calls: Sequence[ToolExecution], catalog: CatalogService) -> list[str]:
-    """The products this turn's calls verified that the reply names, in its order.
+def named_in(
+    reply: str, calls: Sequence[ToolExecution], catalog: CatalogService, asked: str = ""
+) -> list[str]:
+    """The products this turn's calls verified that the reply names, in its order: the same
+    ones the page lists, by name or by their own price, so "the first" is one product.
 
     Speech writes a model name its own way ("بوز كوايت كمفورت"), so a product whose details
     were read this turn also counts by its brand alone, when no other product explains it."""
@@ -149,7 +152,7 @@ def named_in(reply: str, calls: Sequence[ToolExecution], catalog: CatalogService
         elif isinstance(event, ProductViewed):
             viewed.append(event.product_id)
     known = [p for i in dict.fromkeys([*found, *viewed]) if (p := catalog.find(i))]
-    named = mentioned(reply, known, catalog)
+    named = recommended_in(reply, known, catalog, asked)
     explained = {p.brand for p in known if p.id in named}
     unnamed = [p for p in known if p.id in viewed and p.brand not in explained]
     text = f" {normalize(reply)} "
@@ -161,7 +164,7 @@ def named_in(reply: str, calls: Sequence[ToolExecution], catalog: CatalogService
         if at is not None and [p.brand for p in unnamed].count(product.brand) == 1:
             by_brand.append((at, product.id))
     for n, (at, pid) in enumerate(sorted(by_brand)):
-        named.insert(len(mentioned(text[:at], known, catalog)) + n, pid)
+        named.insert(len(recommended_in(text[:at], known, catalog, asked)) + n, pid)
     return named
 
 
@@ -187,7 +190,10 @@ def render_shopping(
         if made is now and recent:
             continue
         names = ", ".join(_name(i, catalog) for i in made.ordered_ids[:SHOWN_IDS])
-        lines.append(f"recommended earlier for {made.topic_id or 'another subject'}: {names}")
+        if recent and now and made.topic_id == now.topic_id:
+            lines.append(f"your first recommendation here ('back to the first one'): {names}")
+        else:
+            lines.append(f"recommended earlier for {made.topic_id or 'another subject'}: {names}")
     if lines:
         lines.insert(0, "which of these the visitor means now is in their own words, not here")
     if read := [d for d in state.discussed if d.facts][-SHOWN_DETAILS:]:

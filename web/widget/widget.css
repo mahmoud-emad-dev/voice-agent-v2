@@ -900,6 +900,9 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
     height: fit-content; min-height: min(560px, calc(100dvh - var(--va-site-top, 0px) - 2 * var(--va-co-gap)));
     max-height: min(820px, calc(100dvh - var(--va-site-top, 0px) - 2 * var(--va-co-gap))); }
   :host([data-side="left"]) dialog.va-checkout { left: calc(var(--va-co-gap) + var(--va-beside, 0px)); right: var(--va-co-gap); }
+  /* The chat moved to the other side (off a highlighted product): the checkout changes sides too. */
+  :host([data-dock="flip"]:not([data-moved], [data-side="left"])) dialog.va-checkout { left: calc(var(--va-co-gap) + var(--va-beside, 0px)); right: var(--va-co-gap); }
+  :host([data-dock="flip"][data-side="left"]:not([data-moved])) dialog.va-checkout { left: var(--va-co-gap); right: calc(var(--va-co-gap) + var(--va-beside, 0px)); }
   /* The room the assistant takes on its side, by view (its sizes, not a measure mid-animation). */
   :host([data-view="standard"]) { --va-beside: calc(min(var(--va-panel-w), var(--va-available-w)) + var(--va-offset)); }
   :host([data-view="compact"]) { --va-beside: calc(var(--va-compact-w) + var(--va-offset)); }
@@ -1197,4 +1200,9 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
   /* The voice's circle over the guided checkout, above its buttons; the last lines stay reachable. */
   :host([data-in-checkout]) :is(.launcher, .pill) { z-index: calc(var(--va-z) + 1); bottom: calc(var(--va-co-foot, 0px) + 12px); }
   :host([data-in-checkout]) .va-checkout-body::after { content: ""; flex: none; height: 76px; }
+}
+/* A phone's offer: its two buttons keep their words whole; where both do not fit, one goes under the other. */
+@media (max-width: 640px) {
+  :host([data-look][data-view]) .card.offer .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  :host([data-look][data-view]) .card.offer .actions button { flex: 1 0 auto; width: auto; height: auto; min-height: 40px; padding: 8px 12px; white-space: nowrap; }
 }

@@ -752,7 +752,7 @@ class TurnService:
         its search found (those stay when it names none we recognize)."""
         catalog = self._catalogs.get(key.scope.site_id) if self.shopping_state else None
         if catalog and heard:
-            product_ids = named_in(heard, calls, catalog) or product_ids
+            product_ids = named_in(heard, calls, catalog, words) or product_ids
         if not product_ids and not (catalog and calls):
             return
         rev = page.rev if page else None

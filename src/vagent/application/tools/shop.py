@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vagent.application import live
 from vagent.application.cart import MAX_QUANTITY, mirror_cart, options_in, resolve_line
 from vagent.application.checkout import CheckoutShop
+from vagent.application.interaction import recommended_in
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import (
     missing_brand,
@@ -48,6 +49,7 @@ from vagent.application.services.catalog import (
     CatalogService,
     ProductQuery,
     normalize,
+    size_gb,
 )
 from vagent.application.services.discovery import Discovery, discover, read_request
 from vagent.application.services.needs import Fit, NeedRanking, for_someone_else, needs_in
@@ -277,7 +279,13 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
     }
     # Category browse (no highlights) is one section; two kinds asked together is shopping.
     alone = {k for k, v in filters.items() if v is not None} == {"category"}
-    browse = bool(alone and "," not in str(q.category) and not q.query and not args.sort)
+    browse = bool(
+        alone
+        and "," not in str(q.category)
+        and not q.query
+        and not args.sort
+        and q.sort != "price_asc"
+    )
     event = _search_event(
         ctx,
         applied,
@@ -987,13 +995,22 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     # A visitor answering "yes" to an earlier offer of this product often makes the model
     # offer it again; a fresh offer could never be confirmed in its own turn, so the yes was
     # lost while the reply said "added". Their yes confirms the earlier offer instead.
-    if (earlier := _answered_offer(args.product_id, ctx)) is not None:
+    # The yes is to the product the question named, whichever one the model passes now.
+    about = _asked_about(ctx)
+    if (earlier := _answered_offer(about.id if about else args.product_id, ctx)) is not None:
         return await confirm_add_to_cart(ConfirmAddArgs(proposal_id=earlier), ctx)
     # Their yes answers a question the model asked only in words last turn: offering now
     # would wait for yet another yes. That question was the offer.
     asked = await _offer_asked_in_words(ctx, args.product_id, args.quantity, args.variant)
     if asked is not None:
         return await _add_offer(asked, ctx)
+    # "Add Halden Aqua, 120?" "Yes, add it", and the model offered the other product.
+    if about is not None and about.id != _catalog(ctx).get(args.product_id).id:
+        raise CatalogError(
+            "other_product",
+            f"their yes answers your last question, which was about {about.name.en} "
+            f"({about.id}): call propose_add_to_cart for that product, not another one",
+        )
     # The same offer still waiting from an earlier turn: asked to check out, the model offered
     # it once more and the checkout never opened. No second card; it is told to act instead.
     if (same := _pending_offer(args, ctx)) is not None:
@@ -1208,6 +1225,59 @@ _ID_IN_TEXT = re.compile(r"[A-Za-z]{2}(?:-[A-Za-z]{2})?-\d+")
 _TO_LATIN = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789", ",٬")
 
 
+def _asked_the_option(
+    question: str, product: Product, variant: str | None, catalog: CatalogService
+) -> bool:
+    """The question named the option the model now adds, and no other. "It comes in black,
+    silver and blue. Which one?" offered nothing: "yes, add it" was taken for black."""
+    choices = {axis: values for axis, values in product.options.items() if len(values) > 1}
+    if not choices:
+        return not product.variants or variant is not None
+    if variant is None:
+        return False
+    chosen = options_in(product, variant, catalog)
+    said = set(re.sub(r"[^\w]+", " ", normalize(question)).split())
+    said |= {re.sub("^(?:بال|وال|ال|لل)", "", word) for word in said}
+
+    def named(value: str) -> bool:
+        words = {w for name in catalog.color_words(value) for w in re.split(r"[\W_]+", name)}
+        size = size_gb(value)
+        words |= {re.sub("^ال", "", w) for w in words} | ({str(size)} if size else set())
+        return bool(words & said)
+
+    return all(
+        [v for v in values if named(v)] == [chosen.get(axis)] for axis, values in choices.items()
+    )
+
+
+def _asked_about(ctx: ToolContext) -> Product | None:
+    """The one product the agent's last question was about, when the visitor now says a clear
+    yes to add it and names no product themselves. Known by the offer waiting from that turn,
+    else by the name or the price the question said."""
+    catalog = _catalog(ctx)
+    msgs = ctx.session.messages
+    if not msgs or msgs[-1].role != "assistant" or not re.search("[?؟]", msgs[-1].content):
+        return None
+    said_yes = classify(ctx.message, ctx.asr_confidence, offer="cart") == "explicit"
+    if not said_yes or catalog.named_in(ctx.message):
+        return None
+    question = msgs[-1].content
+    offered = [
+        o.line.product_id
+        for o in ctx.session.proposals
+        if not o.confirmed_with and len(msgs) > 1 and o.asked_in == msgs[-2].content
+    ]
+    shopping = ctx.session.shopping
+    known = [
+        *offered,
+        *(ctx.session.recommendation.product_ids if ctx.session.recommendation else ()),
+        *(i for s in (shopping.recommendation_sets if shopping else ()) for i in s.ordered_ids),
+    ]
+    products = [p for i in dict.fromkeys(known) if (p := catalog.find(i))]
+    about = list(dict.fromkeys(offered)) or recommended_in(question, products, catalog, "")
+    return catalog.find(about[0]) if len(about) == 1 else None
+
+
 async def _offer_asked_in_words(
     ctx: ToolContext, product_id: str | None, quantity: int = 1, variant: str | None = None
 ) -> CartProposal | None:
@@ -1227,8 +1297,11 @@ async def _offer_asked_in_words(
         return None
     catalog = _catalog(ctx)
     named = catalog.named_in(question.content)
+    about = _asked_about(ctx)
+    if about is not None and catalog.find(product_id or "") is not about:
+        product_id, variant = about.id, None  # their yes is to that question's product
     found = catalog.find(product_id) if product_id else (named[0] if len(named) == 1 else None)
-    if found is None or (found.variants and variant is None):
+    if found is None or not _asked_the_option(question.content, found, variant, catalog):
         return None
     priced = re.search(rf"(?<![\d.]){found.price:g}(?![\d])", question.content.translate(_TO_LATIN))
     shown = ctx.session.recommendation
@@ -1238,7 +1311,7 @@ async def _offer_asked_in_words(
         and found.id in shown.product_ids
         and not named
     )
-    if found not in named and priced is None and not shown_then:
+    if found not in named and priced is None and not shown_then and found is not about:
         return None
     yes = check_reply(
         question.at, asked.content, ctx.message, ctx.asr_confidence, datetime.now(UTC),

@@ -6,7 +6,7 @@ from typing import Literal
 
 import pytest
 
-from vagent.application.interaction import InteractionDispatcher, mentioned
+from vagent.application.interaction import InteractionDispatcher, mentioned, recommended_in
 from vagent.application.services.catalog import CatalogService
 from vagent.application.tools.price_words import price_words
 from vagent.application.tools.shop import SearchProductsArgs, SearchProductsResult, search_products
@@ -682,11 +682,12 @@ def test_a_product_known_by_its_price_keeps_its_place_before_one_known_by_name()
     assert show.product_ids == [a.id, b.id]
 
 
-def test_a_price_is_known_as_live_transcripts_spell_it() -> None:
+@pytest.mark.parametrize("hundred", ["مية", "مئة", "مائة"])
+def test_a_price_is_known_as_live_transcripts_spell_it(hundred: str) -> None:
     d = dispatcher(page=None)
     phone = CATALOG.get("NB-PH-003")
     d.on_events([found_for("recommend")])
-    words = price_words(phone.price, "ar").replace("ث", "ت")  # "تلاتمية"
+    words = price_words(phone.price, "ar").replace("ث", "ت").replace("مية", hundred)
     d.on_reply(f"أرشح لك فليب ثلاثة ب{words} ريال.", final=True)
     (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
     assert "ث" in price_words(phone.price, "ar") and show.product_ids == [phone.id]
@@ -699,3 +700,70 @@ def test_the_visitors_own_budget_names_no_product() -> None:
     d.on_events([found_for("recommend")])
     d.on_reply(f"Under {price:g}, is it for photos or for games?", final=True)
     assert d.commands == []
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_where_the_page_cannot_list_given_products_the_cards_are_still_the_ones_named(
+    live: bool,
+) -> None:
+    """The reply named two and the cards showed the search's
+    first three, one of them sold out; "the first one" was then the cards' first."""
+    page = PageState(view="listing", route="/", capabilities=HostCapabilities(exact_ids=False))
+    d = InteractionDispatcher(CATALOG, "SAR", page, live_cues=live, speech_reported=live)
+    laptops = found_for("recommend").model_copy(
+        update={"product_ids": ["NB-LP-001", "NB-LP-002"], "total": 2}
+    )
+    assert d.on_events([found_for("recommend")]) == d.on_events([laptops]) == []
+    third, second, laptop = (CATALOG.get(i) for i in ("NB-PH-003", "NB-PH-002", "NB-LP-002"))
+    said = f"Take the {third.name.en}, or the one for {second.price:g} SAR"
+    say = d.on_speech if live else d.on_reply
+    say(said + ".")
+    say(f"{said}, or the {laptop.name.en}.", final=True)
+
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]  # the page moves once
+    # The phones' own listing, the named ones first so the site brings them onto its page.
+    assert show.product_ids == [third.id, second.id, FOUND[0]] and show.match_policy == "filter"
+    assert [c.product_id for c in show.cards] == [third.id, second.id]
+    last = [c for c in d.commands if isinstance(c, HighlightProducts)][-1]
+    named = [third.id, second.id, laptop.id]
+    assert last.product_ids == d.recommended == named
+    assert [c.product_id for c in last.cards or []] == named
+
+
+def test_of_two_products_at_one_price_the_one_whose_brand_is_said_is_meant() -> None:
+    a, b = CATALOG.get("NB-PH-001"), CATALOG.get("NB-CH-005")
+    b = b.model_copy(update={"price": a.price})
+    assert a.brand != b.brand
+    one, two = CATALOG.product_cue(a).brand, CATALOG.product_cue(b).brand
+    price = f"{a.price:g} SAR"
+
+    def meant(reply: str) -> list[str]:
+        return recommended_in(reply, [a, b], CATALOG, "")
+
+    assert meant(f"The {two} one is {price}.") == [b.id]
+    assert meant(f"The {two} one is {price}, and the {one} one is {price} too.") == [b.id, a.id]
+    assert meant(f"It is {price}.") == []
+
+
+def test_a_section_opened_for_a_named_product_brings_that_product_onto_the_page() -> None:
+    """A search by category alone opened the gift section with no
+    product ids, and the set the reply named was not on its first page."""
+    page = PageState(view="listing", route="/", capabilities=HostCapabilities(exact_ids=False))
+    third, laptop = CATALOG.get("NB-PH-003"), CATALOG.get("NB-LP-002")
+    d = dispatcher(page=page)
+    section = SearchFilters(category="phones")
+    found = ProductsFound(
+        search=section, product_ids=FOUND, total=9, browse=True, purpose="recommend"
+    )
+    assert d.on_events([found]) == []
+    d.on_reply(f"Take the {third.name.en}.", final=True)
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert show.search == section and not show.browse
+    assert show.product_ids == [third.id, *FOUND[:2]]
+
+    # Named after only reading its details: its own section, not the one searched before.
+    d = dispatcher(page=page)
+    d.on_events([found, ProductViewed(product_id=laptop.id)])
+    d.on_reply(f"Better, the {laptop.name.en}.", final=True)
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert show.search.category == laptop.category and show.product_ids == [laptop.id]

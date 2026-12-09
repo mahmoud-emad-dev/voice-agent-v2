@@ -46,6 +46,14 @@ _CHEAPEST = (
     "the cheapest here, judged for no use: if the visitor has a use or a feature in mind, "
     "search again with it as the query and a max_price below the product they found dear"
 )
+_THE_CHEAPEST = re.compile(
+    r"(?<!not )(?<!not the )\b(?:cheapest|lowest priced?)\b|(?<!مو )\bارخص\b"  # noqa: RUF001
+)
+# Two things weighed against each other, on normalized text.
+_COMPARED = re.compile(
+    r"\b(?:compare[ds]?|comparison|versus|vs|or|between|difference)\b"
+    r"|\b[ول]?(?:قارن|مقارن\w*|بين\w*|الفرق|محتار\w*|ولا|او)\b"
+)
 _UNRATED = (
     "no product here has a customer rating, so this is not a rating order: say there are no "
     "ratings yet, and call nothing top-rated, best-selling or popular"
@@ -118,7 +126,10 @@ async def discover(
     if unrated:  # an order by ratings nobody gave was told to visitors as "top-rated"
         request = replace(request, sort=None)
     asked = {need.name for need in needs_in(request.query or "")}
-    if request.sort == "price_asc" and (cheapest := _cheapest_of_scent(request, message, catalog)):
+    # The model often leaves the order out, and "the cheapest" began with a dear one.
+    said = normalize(f"{message} {request.query or ''}")
+    by_price = request.sort == "price_asc" or (not request.sort and _THE_CHEAPEST.search(said))
+    if by_price and (cheapest := _cheapest_of_scent(request, message, catalog)):
         end = request.limit
         return replace(
             cheapest,
@@ -178,7 +189,9 @@ def _cheapest_of_scent(
         said = catalog.search(ProductQuery(category=kind, limit=_ALL)).products
         inside = {p.id for p in said} <= {p.id for p in shelf}
         kind = kind if inside else f"{kind},{request.category}"
-    whole = replace(request, query=None, category=kind or request.category, limit=_ALL)
+    whole = replace(
+        request, query=None, category=kind or request.category, sort="price_asc", limit=_ALL
+    )
     allowed = catalog.search(whole)
     scents, found = with_scents(text, allowed.products, catalog)
     others = for_someone_else(text, found, catalog)
@@ -364,7 +377,14 @@ async def _ranked(
     allowed = [p.id for p in valid.products]
     others = for_someone_else(f"{request.query} {message}", valid.products, catalog)
     suitable = [i for i in allowed if i not in others] or allowed
-    result = await ranker.retrieve(request.query, filters, within=suitable, limit=request.limit)
+    # The brand is a filter already: as a word too, it matched the maker's every other product.
+    words = normalize(request.query).split()
+    bare = " ".join(w for w in words if not q.brand or catalog.brand_slug(w) != q.brand)
+    result = await ranker.retrieve(
+        bare or request.query, filters, within=suitable, limit=request.limit
+    )
+    if not result.hits and bare:
+        result = await ranker.retrieve(request.query, filters, within=suitable, limit=request.limit)
     # A product named in full comes first even when a guessed category or brand left it out
     # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
     named = catalog.search_named(request.query, set(allowed))
@@ -447,7 +467,7 @@ def _category_words(request: ProductQuery, catalog: CatalogService) -> ProductQu
     if not request.query or not (named := catalog.category_query(request.query, first)):
         return request
     if not asked:
-        return replace(request, category=named, query=None)
+        return replace(request, category=catalog.same_named(request.query, named), query=None)
     for i, name in enumerate(asked):
         slug = catalog.category_slug(name)
         if slug and (narrower := catalog.related(slug, named)):
@@ -511,6 +531,15 @@ def _stated_constraints(
                 if named and not any(catalog.in_category(p, inferred) for p in named):
                     said = replace(said, categories=())
             readings.append(said)
+    compared = _COMPARED.search(normalize(f"{message} {request.query or ''}"))
+    maker = next((b for r in readings if (b := one(r.brands))), None)
+    if compared and request.query and maker and catalog.names_another_make(request.query, maker):
+        # "Halden Aqua or Nimbus by Acme?": Acme made one of them. As a filter it took the other
+        # out, and as a word it filled the page with Acme's watches.
+        words = [w for w in request.query.split() if catalog.brand_slug(w) != maker]
+        if len(extract_filters(request.query, catalog).brands) == 1:  # "Samsung ... iPhone": both
+            request = replace(request, query=" ".join(words))
+        maker = None
     fill: dict[str, object] = {}
     if request.category is None:
         fill["category"] = first(lambda r: one(r.categories))
@@ -522,7 +551,7 @@ def _stated_constraints(
         if kinds and all(k != given and catalog.related(given, k) == k for k in kinds):
             fill["category"] = ",".join(kinds)
     if request.brand is None:
-        fill["brand"] = first(lambda r: one(r.brands))
+        fill["brand"] = maker
     if request.storage_gb is None:
         fill["storage_gb"] = first(lambda r: int(r.storage) if r.storage else None)
     if request.min_price is None and request.max_price is None and request.query:

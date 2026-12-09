@@ -297,9 +297,53 @@ async def test_the_cheapest_of_a_scent_has_it_and_can_be_bought() -> None:
     catalog = CatalogService(CATALOG.model_copy(update={"products": products}))
     found = await find(catalog, "how much is the cheapest oud phone?", sort="price_asc")
     assert [p.id for p in found.products] == [others[1].id, others[2].id, others[0].id]
+    # The same when the search leaves the order out, and only for "the cheapest".
+    for said in ("how much is the cheapest oud phone?", "كم أرخص جوال oud"):
+        unsorted = await find(catalog, said)
+        assert [p.id for p in unsorted.products] == [p.id for p in found.products]
+        assert unsorted.query.sort == "price_asc"
+    assert (await find(catalog, "an oud phone, not the cheapest")).query.sort != "price_asc"
     plain = await find(catalog, "the cheapest phone", sort="price_asc")
     assert plain.products[0].id == cheap.id
     assert others[0].id not in {p.id for p in plain.products}
+
+
+async def test_a_brand_in_a_comparison_does_not_hide_the_other_maker() -> None:
+    """ "Halden Aqua or Nimbus by Acme?" listed Acme's watches and never the Halden."""
+    phones = CatalogService(CATALOG).search(ALL_PHONES).products
+    ours = next(p for p in phones if p.brand == "samsung")
+    other = next(p for p in phones if p.brand != "samsung")
+    names = {ours.id: "Zephyr by Samsung", other.id: "Halden Aqua"}
+    products = tuple(
+        p.model_copy(update={"name": Localized(en=names[p.id], ar=names[p.id])})
+        if p.id in names
+        else p
+        for p in CATALOG.products
+    )
+    catalog = CatalogService(CATALOG.model_copy(update={"products": products}))
+    ask = ProductQuery(query="Halden Aqua Zephyr Samsung", limit=5)
+
+    both = read_request(ask, "Halden Aqua or Zephyr by Samsung?", catalog)
+    assert both.brand is None and both.query == "Halden Aqua Zephyr"
+    one = read_request(replace(ask, query="Zephyr Samsung"), "Zephyr or not?", catalog)
+    assert one.brand == "samsung"
+    # Shared words are features, not a name: the brand asked for stays.
+    feature = read_request(
+        replace(ask, query="Samsung wireless earbuds"), "Samsung or LG?", catalog
+    )
+    assert feature.brand == "samsung"
+
+
+def test_a_name_several_sections_share_means_all_of_them() -> None:
+    """ "Acme" alone opened its women's shelf only."""
+    kin = ["smartphones", "tablets"]
+    shared = Localized(en="Zephyr", ar="زفير")
+    categories = tuple(
+        c.model_copy(update={"name": shared}) if c.slug in kin else c for c in CATALOG.categories
+    )
+    catalog = CatalogService(CATALOG.model_copy(update={"categories": categories}))
+    found = read_request(ProductQuery(query="zephyr", limit=5), "", catalog)
+    assert found.category and sorted(found.category.split(",")) == kin and not found.query
 
 
 def test_the_brand_of_what_the_visitor_owns_is_no_filter() -> None:

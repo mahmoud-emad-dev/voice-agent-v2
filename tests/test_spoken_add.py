@@ -286,7 +286,8 @@ async def test_a_yes_to_a_question_that_said_the_name_and_price_as_words_adds_it
         sess, "Yes, add it", "propose_add_to_cart", {"product_id": "NB-CH-005"}
     )
     assert added["added_to_cart"] is True and await shop.count(sess) == 1
-    # Shown in an earlier turn only: an offer with its card, as before.
+    # Shown in an earlier turn only, and the question says no price: an offer, as before.
+    spoken = "The Amazon one is a good charger. Should I add it to your cart?"
     shop = Shop()
     sess = await asked_in_words(shop, spoken, shown=("NB-CH-005",))
     await shop.store.append(
@@ -319,3 +320,54 @@ async def test_no_add_without_a_question_about_that_product_or_a_clear_yes() -> 
             sess, words, "confirm_add_to_cart", {"proposal_id": "prop-NB-CH-005"}
         )
         assert got["added_to_cart"] is False and await shop.count(sess) == 0
+
+
+@pytest.mark.parametrize(
+    ("question", "words", "added"),
+    [
+        # Black was added after "which colour?".
+        ("It comes in 256 GB and 512 GB. Which one do you want?", "yes, add it", False),
+        ("Samsung Galaxy S23 Ultra, which size?", "yes, add it", False),
+        ("Shall I add the Samsung Galaxy S23 Ultra 512 GB?", "yes, add it", False),  # not 256
+        ("Shall I add the Samsung Galaxy S23 Ultra 256 GB?", "yes, add it", True),
+    ],
+)
+async def test_a_question_about_the_option_offers_none(
+    question: str, words: str, added: bool
+) -> None:
+    shop = Shop()
+    sess = await asked_in_words(shop, question, shown=("NB-PH-001",))
+    asked = {"product_id": "NB-PH-001", "variant": "256"}
+    got, _ = await shop.turn(sess, words, "propose_add_to_cart", asked)
+    assert got["added_to_cart"] is added and await shop.count(sess) == int(added)
+
+
+async def test_a_yes_adds_the_product_the_question_was_about_not_the_one_the_model_passes() -> None:
+    # Typed: "add Halden Aqua, 120?" "yes, add it", and the model
+    # offered the other perfume it had recommended.
+    shop = Shop()
+    two = ("NB-PH-001", "NB-CH-005")
+    sess = await asked_in_words(shop, "تبي نضيف الشاحن بسعر 99 ريال للسلة؟", shown=two)
+    wrong = {"product_id": "NB-PH-001"}
+    added, _ = await shop.turn(sess, "إيه ضيفه", "propose_add_to_cart", wrong)
+    assert added["added_to_cart"] is True and added["name"].startswith("Amazon")
+    assert await shop.count(sess) == 1
+    # The visitor names the other one, or the question was about both: no such reading.
+    for question, words in (
+        ("تبي نضيف الشاحن بسعر 99 ريال للسلة؟", "yes, add the Galaxy S23 Ultra 256"),
+        ("Which one shall I add?", "yes, add it"),
+    ):
+        shop = Shop()
+        sess = await asked_in_words(shop, question, shown=two)
+        got, _ = await shop.turn(sess, words, "propose_add_to_cart", wrong | {"variant": "256"})
+        assert got["added_to_cart"] is False and await shop.count(sess) == 0
+
+
+async def test_a_yes_to_an_open_offer_confirms_it_whatever_the_model_offers_now() -> None:
+    shop = Shop()
+    sess, _ = await shop.offer()
+    asked = SessionMessage(role="assistant", content="Shall I add it?", at=datetime.now(UTC))
+    await shop.store.append(sess.key, [asked])
+    other = {"product_id": "NB-CH-005"}
+    added, _ = await shop.turn(sess, "yes, add it", "propose_add_to_cart", other)
+    assert added["added_to_cart"] is True and "Galaxy" in added["name"]

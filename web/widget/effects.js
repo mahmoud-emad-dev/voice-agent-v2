@@ -418,7 +418,9 @@ export class Effects {
     const wanted = command.product_ids || [];
     const policy = command.browse ? "filter" : command.match_policy || "filter";
     // The ids let a host show exactly the agent's products when its own filters cannot.
-    const extra = command.browse ? undefined : { product_ids: wanted, total: command.total, match_policy: policy };
+    // One that cannot list exactly them gets the ids of a browse too, to bring them onto its page.
+    const extra = command.browse && this.host.capabilities?.exact_ids !== false ? undefined
+      : { product_ids: wanted, total: command.total, match_policy: policy };
     let search = command.search;
     let result = await this.host.showSearch(search, extra);
     // The category is the shop's slug; a host that keys categories by name gets the shop's name.

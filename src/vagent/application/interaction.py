@@ -108,6 +108,7 @@ _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 # said "زيفار رجالي" or just "زيفار" (matched on normalized text).
 _SIZE = re.compile(r"[\s,-]*\b\d+(?:\.\d+)?\s*(?:ml|g|gm|gram|مل|جم|جرام|غرام)$")
 _FOR_WHOM = re.compile(r"\s+(?:for (?:men|women)|(?:ال|لل)?(?:رجالي|نسائي|رجال|نساء))$")
+_KIND = re.compile(r"^عطر\s+|\s+(?:eau de (?:parfum|toilette)|edp|edt|perfume)$")
 # The visitor asks to be shown something, on normalized text: the page then goes there at once,
 # whatever the reply still asks ("خلينا نشوف", let's see, is not such a request).
 _SHOW = re.compile(
@@ -153,6 +154,9 @@ class InteractionDispatcher:
     _broad: bool = False  # the held one is a whole category: the reply's words decide
     _choose: bool = False  # the held one is to recommend from: only what the reply names shows
     _chosen: list[str] = field(default_factory=list)  # what of it is shown so far
+    # The listings of this turn's searches to recommend from: a site that cannot list given
+    # products shows the one that holds the named ones.
+    _offers: list[ShowProducts] = field(default_factory=list)
     _said: str = ""  # the reply so far
     _said_before: str = ""  # what of it came before the held search
     _before: list[str] = field(default_factory=list)  # what the page lists while one is held
@@ -205,6 +209,8 @@ class InteractionDispatcher:
                 or (isinstance(event, ProductsFound) and self._names_one_model(event))
             ):
                 self._held, self._before, self._chosen = commands, before, []
+                if choose and self._listing:
+                    self._offers.append(self._listing)
                 self._cards_before = cards
                 self._broad, self._choose, self._said_before = broad, choose, self._said
             else:
@@ -222,36 +228,61 @@ class InteractionDispatcher:
             self._recommended = event.product_ids[:MAX_HIGHLIGHT]
 
     def _to_choose_from(self, event: ProductsFound) -> bool:
-        """The listing waits for the products the reply names; only where the page can list
-        exactly those, and something will report the reply's words."""
+        """The listing waits for the products the reply names, where something will report the
+        reply's words: the page lists exactly those when it can, the chat's cards always do."""
         waits = self.speech_reported or not self.live_cues
-        exact = self._match_policy(event.model_copy(update={"by_query": True})) == "exact_ids"
-        return event.purpose == "recommend" and event.total > 0 and waits and exact
+        return event.purpose == "recommend" and event.total > 0 and waits
 
     def _show_chosen(self, words: str, done: bool, final: bool) -> list[UICommand] | None:
         """The products the reply recommends, in its order, once two are named or it is all
         said; again with the rest at its end. None: it names none, the held listing decides."""
         assert self.catalog is not None  # only catalog tools find products
         found = [p for i in dict.fromkeys(self._found) if (p := self.catalog.find(i))]
-        named = _recommended_in(words, found, self.catalog, self.asked)
+        named = recommended_in(words, found, self.catalog, self.asked)
         if not named:
             return None
         if named == self._chosen or (len(named) < 2 and not done) or (self._chosen and not final):
             return []
+        first = not self._chosen
         self._held, self._chosen = [], named
         self._cards = list(self._cards_before)
         self._browse, self._browse_ids = False, []
-        self._shown = self._results = self._recommended = named
-        self._listing = self._show_products(
-            SearchFilters(), named, len(named), match_policy="exact_ids"
-        )
-        out: list[UICommand] = [self._listing]
+        self._results = self._recommended = named
+        cards = [self._card(i) for i in named[:MAX_WORKSPACE_CARDS]]
+        caps = self.page.capabilities if self.page else None
+        out: list[UICommand] = []
+        if self.workspace or caps is None or caps.exact_ids:
+            self._shown = named
+            made = self._show_products(SearchFilters(), named, len(named), match_policy="exact_ids")
+            self._listing = made.model_copy(update={"cards": cards})
+            out.append(self._listing)
+        elif first:
+            self._listing = self._listing_of(named).model_copy(update={"cards": cards})
+            self._shown = list(self._listing.product_ids)
+            out.append(self._listing)
         if self.live_cues:
             self._highlighted = named
-            out.append(self._highlight(named, "recommended"))
+            cue = self._highlight(named, "recommended")
+            # The rest of the reply named more: the page stays, their cards come with the rings.
+            out.append(cue if out else cue.model_copy(update={"cards": cards}))
         self.commands += out
         self.sources += ["event"] * len(out)
         return out
+
+    def _listing_of(self, named: list[str]) -> ShowProducts:
+        """Where the page cannot list given products: the search's own listing that holds most
+        of the named ones, or the first one's section when they were only looked up. The named
+        come first and never as a mere browse: the site must bring them onto its page (a gift
+        section opened without the set the reply named)."""
+        assert self.catalog is not None  # only catalog tools find products
+        closest = max(self._offers, key=lambda o: len({*named} & {*o.product_ids}))
+        if here := [i for i in named if i in closest.product_ids]:
+            ids = list(dict.fromkeys([*here, *closest.product_ids]))
+            return self._show_products(closest.search, ids, closest.total, match_policy="filter")
+        section = self.catalog.get(named[0]).category
+        here = [i for i in named if self.catalog.get(i).category == section]
+        search = SearchFilters(category=section)
+        return self._show_products(search, here, len(here), match_policy="filter")
 
     def on_speech(
         self, said: str | None = None, final: bool = False, done: bool = False
@@ -349,7 +380,9 @@ class InteractionDispatcher:
             candidates = self._browse_ids
         else:
             candidates = list(dict.fromkeys([*self._found, *self._shown]))
-        named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
+        named = self._chosen or mentioned(
+            reply, [self.catalog.find(i) for i in candidates], self.catalog
+        )
         out: list[UICommand] = []
         # The listing stays the shop's own: the named products are framed inside it.
         if final and not named and not self._highlighted:
@@ -367,7 +400,7 @@ class InteractionDispatcher:
         self._highlighted = named
         highlight = self._highlight(named, "recommended")
         carded = {c.product_id for c in self._listing.cards} if self._listing else set()
-        said = mentioned(reply, [self.catalog.find(i) for i in named], self.catalog)
+        said = self._chosen or mentioned(reply, [self.catalog.find(i) for i in named], self.catalog)
         if self._listing and not self.workspace and said == named and not set(named) <= carded:
             highlight = highlight.model_copy(update={"cards": [self._card(i) for i in named]})
         out.append(highlight)
@@ -682,16 +715,21 @@ class InteractionDispatcher:
 
 
 def _short_names(product: Product) -> list[str]:
-    """A product's names without their size, then also without whom it is for."""
+    """A product's names without their size, then also without whom it is for, and without the
+    kind of perfume ("Blue Hour Eau de Parfum") where two words are left: one word alone may be
+    a scent the reply describes."""
     out: list[str] = []
     for name in (product.name.en, product.name.ar):
         full = normalize(_BRACKETS.sub("", name))
         sizeless = _SIZE.sub("", full).strip()
-        out += [n for n in (sizeless, _FOR_WHOM.sub("", sizeless).strip()) if n != full]
+        whom = _FOR_WHOM.sub("", sizeless).strip()
+        out += [n for n in (sizeless, whom) if n != full]
+        if " " in (bare := _KIND.sub("", whom).strip()) and bare != whom:
+            out.append(bare)
     return list(dict.fromkeys(out))
 
 
-def _recommended_in(
+def recommended_in(
     reply: str, products: Sequence[Product], catalog: CatalogService, asked: str
 ) -> list[str]:
     """The products a reply recommends, in its order: those it names, and those whose own price
@@ -699,27 +737,50 @@ def _recommended_in(
     at = dict(reversed(_mentions(reply, products, catalog)))  # the first place of each
     text = f" {_plain_numbers(reply)} "
     visitor = f" {_plain_numbers(asked)} "
-    prices = Counter(p.price for p in products)
+    brands = {p.id: _brand_spots(p, text, catalog) for p in products}
     for p in products:
         said = [
             f"{p.price:g}",
             *(_plain_numbers(price_words(p.price, lang)) for lang in ("ar", "en")),
         ]
+        # The visitor's own budget tells nothing.
+        if any(f" {s} " in visitor for s in said):
+            continue
+        rivals = [brands[o.id] for o in products if o.price == p.price and o.id != p.id]
         spots = [
-            m.start() for s in said if (m := re.search(rf"(?<!\w)[بول]?{re.escape(s)}(?!\w)", text))
+            m.start()
+            for s in said
+            for m in re.finditer(rf"(?<!\w)[بول]?{re.escape(s)}(?!\w)", text)
+            if _nearest(brands[p.id], rivals, m.start())
         ]
-        # A price two of them share, or the visitor's own budget, tells none of them apart.
-        if spots and prices[p.price] == 1 and not any(f" {s} " in visitor for s in said):
+        if spots:
             at[p.id] = min(*spots, at.get(p.id, spots[0]))
     return sorted(at, key=lambda pid: at[pid])[:MAX_HIGHLIGHT]
 
 
+def _brand_spots(product: Product, text: str, catalog: CatalogService) -> list[int]:
+    """Where a reply (`_plain_numbers`) says the product's brand."""
+    cue = catalog.product_cue(product)
+    names = {_plain_numbers(b).strip() for b in (cue.brand, *cue.brand_aliases)} - {""}
+    return [m.start() for b in names for m in re.finditer(rf"(?<!\w){re.escape(b)}(?!\w)", text)]
+
+
+def _nearest(own: list[int], rivals: list[list[int]], price: int) -> bool:
+    """Whether a price said at `price` is this product's: it alone has that price, or its brand
+    is the last one said before it ("Xiaomi ... 89, and the Apple one, 89 too")."""
+    if not rivals:
+        return True
+    before = max((at for at in own if at < price), default=-1)
+    return before > max((at for spots in rivals for at in spots if at < price), default=-1)
+
+
 def _plain_numbers(text: str) -> str:
     """Normalized, with "3,699" and "٣٬٦٩٩" as 3699, no mark stuck to a word, and "ثلاثمية" as
-    speech recognition also writes it ("تلاتمية")."""
+    speech recognition also writes it ("تلاتمية"), and "سبعمئة" or "سبعمائة" as "سبعمية"."""
     digits = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩٬", "0123456789,"))
     digits = re.sub(r"(?<=\d),(?=\d{3})", "", digits)
-    return re.sub(r"[^\w.]+|\.(?!\d)", " ", normalize(digits)).replace("ث", "ت")
+    words = re.sub(r"[^\w.]+|\.(?!\d)", " ", normalize(digits)).replace("ث", "ت")
+    return re.sub(r"م(?:ا?ئ|اي)ه\b", "ميه", words)  # noqa: RUF001
 
 
 def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogService) -> list[str]:

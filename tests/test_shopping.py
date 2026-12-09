@@ -3,6 +3,7 @@ page and a lost connection, and it holds only what the visitor said and the tool
 
 import asyncio
 import secrets
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -28,10 +29,11 @@ from vagent.application.cart import CartService
 from vagent.application.ports import ModelError, ToolCall
 from vagent.application.realtime import InputText, ToolCalls
 from vagent.application.shopping import after_turn, named_in, render_shopping
+from vagent.application.tools.price_words import price_words
 from vagent.application.tools.runner import ToolExecution
 from vagent.bootstrap import build_turn_service
 from vagent.config import Settings
-from vagent.domain.events import ProductViewed
+from vagent.domain.events import ProductsFound, ProductViewed, SearchFilters
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session
 from vagent.domain.shopping import Constraints, ShoppingState
@@ -84,6 +86,12 @@ def test_the_first_recommendation_of_a_subject_is_kept_beside_the_latest() -> No
     for n, pid in enumerate(ids, 1):
         state = turn(state, n, "a phone", search(category=category), shown=[pid])
     assert [s.ordered_ids for s in state.recommendation_sets] == [(ids[0],), (ids[2],)]
+    session = Session(
+        session_id="s" * 16, tenant_id="t", site_id=SITE, created_at=datetime.now(UTC),
+        shopping=state,
+    )  # fmt: skip
+    note = render_shopping(session, None, service())
+    assert f"your first recommendation here ('back to the first one'): {ids[0]}" in note
 
 
 def test_details_read_earlier_are_kept_for_later_turns_without_what_can_change() -> None:
@@ -287,6 +295,11 @@ def test_a_product_spoken_its_own_way_is_found_by_its_brand_in_its_place() -> No
     said = f"الأول جوال سامسونج جالكسي والثاني {google.name.en}"
 
     assert named_in(said, read, catalog) == [samsung.id, google.id]
+    # Spoken its own way and known by its price, as the page knows it: still the first.
+    event = ProductsFound(search=SearchFilters(), product_ids=[google.id, samsung.id], total=2)
+    found = replace(read[0], events=(event,))
+    priced = f"عندك جهاز ممتاز بسعر {price_words(samsung.price, 'ar')} ريال، أو {google.name.en}"
+    assert named_in(priced, [found], catalog) == [samsung.id, google.id]
     # A brand that was not said adds nothing, whatever was looked up.
     assert named_in(f"أنصحك بـ {google.name.en}", read, catalog) == [google.id]
 

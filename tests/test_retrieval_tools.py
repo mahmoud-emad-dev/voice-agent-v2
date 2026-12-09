@@ -220,6 +220,15 @@ def test_search_does_not_flag_recognized_items_or_compatibility_requests(
     assert product_id in [p["id"] for p in result["products"]]
 
 
+def test_a_brand_beside_other_words_does_not_fill_the_list_with_the_brand() -> None:
+    """ "Nimbus Acme" found the perfume, then three of the brand's watches and wallets."""
+    catalog = fresh_catalog()
+    result, _ = run_search(context(catalog, lexical(catalog)), query="Sony WH-1000XM3")
+    assert result["products"][0]["id"] == "NB-HP-002" and result["applied"]["brand"] == "sony"
+    words = {w for p in result["products"] for w in p["name"].lower().split()}
+    assert not words & {"playstation", "dualsense", "camera"}
+
+
 def test_without_retrieval_or_with_a_sort_the_storefront_search_answers() -> None:
     catalog = fresh_catalog()
     sorted_result, trace = run_search(

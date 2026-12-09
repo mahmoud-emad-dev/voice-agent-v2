@@ -30,6 +30,7 @@ CatalogErrorCode = Literal[
     "unknown_product",
     "unknown_topic",  # a policy topic the shop has no policy for
     "bad_price_range",
+    "other_product",  # a yes about one product, used for another
     "unknown_option",  # a variant option the product does not have
     "choose_option",  # the product has variants and the visitor has not chosen one
     "out_of_stock",
@@ -248,6 +249,28 @@ class CatalogService:
         """What the shop sells of the line of a model it does not sell (see ProductNames)."""
         return self._spoken.nearest(text)
 
+    def names_another_make(self, text: str, brand: str) -> bool:
+        """The text names a product of another brand: two words of its name at least, one of
+        them that brand's alone and the name's first word ("Halden Aqua") or a model code
+        ("S26"). "Mini LED", also in one brand's names only, is a feature."""
+        words = {
+            w
+            for w in normalize(text).split()
+            if self.brand_slug(w) != brand and not self.category_slug(w)
+        }
+        makers: dict[str, set[str]] = {w: set() for w in words}
+        telling: list[tuple[str, str]] = []
+        for p in self._catalog.products:
+            for name in (normalize(p.name.en), normalize(p.name.ar)):
+                own = [w for w in name.split() if self.brand_slug(w) != p.brand]
+                said = [w for w in own if w in words]
+                for word in said:
+                    makers[word].add(p.brand)
+                    code = _CODE.search(word) and _LETTER.search(word)
+                    if len(said) > 1 and p.brand != brand and (word == own[0] or code):
+                        telling.append((word, p.brand))
+        return any(makers[word] == {maker} for word, maker in telling)
+
     def name_part(self, text: str) -> list[Product]:
         """The products whose name holds the whole text (two words at least, or one model
         code with letters and digits): "MacBook Air" is part of "Apple MacBook Air M5", and
@@ -274,6 +297,18 @@ class CatalogService:
         word = normalize(name)
         return self._category_words.get(word) or self._category_words.get(word + "s")
 
+    def same_named(self, name: str, slug: str) -> str:
+        """`slug` with the other categories of that very name in its department, comma-separated:
+        a brand's shelves for men and for women share its name, and one alone hid the other."""
+        word = normalize(name)
+        same = [
+            c.slug
+            for c in self._categories.values()
+            if word in (normalize(c.name.en), normalize(c.name.ar))
+            and self._top(c.slug) == self._top(slug)
+        ]
+        return ",".join(dict.fromkeys([slug, *same]))
+
     def category_slugs(self) -> list[str]:
         """The categories that hold products, directly or through a sub-category: a shop's
         empty ones (WooCommerce's default "uncategorized") are not offered to the model."""
@@ -289,8 +324,11 @@ class CatalogService:
 
     def department(self, product: Product) -> str | None:
         """The top category a product sits under (audio, cameras, phones...)."""
-        slug, seen = product.category, set()
-        while slug and slug not in seen:
+        return self._top(product.category)
+
+    def _top(self, slug: str) -> str:
+        seen = set[str]()
+        while slug not in seen:
             seen.add(slug)
             category = self._categories.get(slug)
             if category is None or not category.parent:

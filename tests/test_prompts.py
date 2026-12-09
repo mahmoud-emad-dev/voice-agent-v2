@@ -103,6 +103,6 @@ def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     # A product's name is not a visitor who speaks English.
     for name in ("Sony WH-1000XM6", "iPhone 17 Pro Max", "MacBook Air M5"):
         assert "This message is in" not in render_language(site, "ar", name)
-    assert "This message is in English" in arabic
+    assert "This message is in English" in arabic and "all of it in Arabic" in arabic
     plain = render_language(site.model_copy(update={"dialect": None}), "ar")
     assert "Saudi" not in plain
