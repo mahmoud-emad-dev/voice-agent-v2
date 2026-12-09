@@ -271,3 +271,18 @@ def test_a_name_without_its_brand_does_not_win_over_another_brand_the_visitor_na
     assert [p.id for p in CATALOG.named_in("galaxy s23 ultra")] == ["NB-PH-001"]
     assert [p.id for p in CATALOG.named_in("samsung galaxy s23 ultra")] == ["NB-PH-001"]
     assert CATALOG.named_in("apple galaxy s23 ultra") == []
+
+
+def test_a_search_for_a_one_word_name_means_that_product() -> None:
+    # "DualSense PlayStation" ranked PlayStation products above the DualSense.
+    pad = CATALOG.get("NB-CT-001")
+    renamed = pad.model_copy(update={"name": pad.name.model_copy(update={"en": "Sony DualSense"})})
+    products = [renamed if p.id == pad.id else p for p in CATALOG.catalog.products]
+    shop = CatalogService(CATALOG.catalog.model_copy(update={"products": products}))
+    everything = {p.id for p in products}
+    assert [p.id for p in shop.search_named("DualSense PlayStation", everything)] == [pad.id]
+    # Only among what the search's filters allow, and never in a reply's names.
+    assert shop.search_named("DualSense PlayStation", set()) == []
+    assert shop.named_in("I like the DualSense") == []
+    # A one-word name that is also a category word means the category, not one product.
+    assert shop.search_named("controllers", everything) == []

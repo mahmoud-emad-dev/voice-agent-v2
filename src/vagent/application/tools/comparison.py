@@ -187,6 +187,7 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
         assert args.product_ids
         ids = await _resolve_all(ctx, args.product_ids.split(","))
         _check_ordinal_past_recommendation(ctx, ids)
+        _check_unrelated_unnamed(ctx, ids)
     review, notes = _review_notes(ctx, ids)
     # Asked to compare the products already compared on screen ("bring it back" after it
     # stepped aside for the chat, or a "next" the model took for a new request): the open
@@ -249,6 +250,28 @@ def _check_ordinal_past_recommendation(ctx: ToolContext, ids: list[str]) -> None
             f"You recommended only {only.name.en if only else recent.product_ids[0]}: "
             "the visitor's ordinal is not in your list. Ask which product they mean; "
             "do not take one from the page or the search cards.",
+        )
+
+
+def _check_unrelated_unnamed(ctx: ToolContext, ids: list[str]) -> None:
+    """Products of different kinds (headphones and a camera) that the visitor never named and
+    the agent did not recommend: the model picked them itself, e.g. from the page after the
+    turn that named the pair was lost ("Which one is better for travel?" with nothing before
+    it). Refused, so it asks which products to compare. Named or recommended ones pass, so an
+    asked-for cross-kind comparison still works."""
+    assert ctx.catalog is not None
+    products = [ctx.catalog.find(i) for i in ids]
+    if len({ctx.catalog.department(p) for p in products if p is not None}) < 2:
+        return
+    said = " ".join([*(m.content for m in ctx.session.messages if m.role == "user"), ctx.message])
+    named = set(mentioned(said, products, ctx.catalog))
+    recent = ctx.session.recommendation
+    recommended = set(recent.product_ids) if recent else set()
+    if any(i not in named and i not in recommended for i in ids):
+        raise CatalogError(
+            "unknown_product",
+            "These are different kinds of product and the visitor named neither them nor a "
+            "pair: ask which products they want compared; do not pick them from the page.",
         )
 
 

@@ -70,6 +70,7 @@ from vagent.domain.ui_commands import (
     MAX_CARDS,
     MAX_HIGHLIGHT,
     MAX_WORKSPACE_CARDS,
+    CartUpdated,
     CloseComparison,
     FilterComparison,
     FocusCriterion,
@@ -277,8 +278,9 @@ class InteractionDispatcher:
                 return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
                 return [OpenCart(surface=self._surface)]
-            case CartEdited():
-                return [Navigate(page="guided_checkout", step="cart", surface=self._surface)]
+            case CartEdited(action=action, name=name, quantity=quantity, product_id=pid):
+                # A notice, never the checkout or another widget mode.
+                return [CartUpdated(action=action, name=name, quantity=quantity, product_id=pid)]
             case OrderReviewRequested():
                 return [Navigate(page="guided_checkout", step="review", surface=self._surface)]
             case OrderPlaced(order_id=order_id):

@@ -37,14 +37,14 @@
   --va-panel-h-xl: calc(100vh - var(--va-offset) - var(--va-above-launcher));
   --va-z: 2147483000;
   /* Workspace (expanded view, wider than a phone): size, surfaces, dock and motion. */
-  --va-ws-w: min(84vw, 1240px);
-  --va-ws-h: min(88vh, 920px);
+  --va-ws-w: min(90vw, 1360px);
+  --va-ws-h: min(92vh, 980px);
   --va-ws-radius: 28px;
-  --va-ws-pad: 28px;
-  --va-ws-column: 820px;
-  --va-ws-dock-w: 560px;
-  --va-ws-dock-h: 124px;
-  --va-ws-dock-cy: 52px;
+  --va-ws-pad: 20px;
+  --va-ws-column: 960px;
+  --va-ws-dock-w: 420px;
+  --va-ws-dock-h: 88px;
+  --va-ws-dock-cy: 33px;
   --va-ws-backdrop: rgb(16 16 14 / 0.5);
   --va-ws-blur: 10px;
   --va-ws-shadow: 0 40px 120px rgb(0 0 0 / 0.35), 0 8px 24px rgb(0 0 0 / 0.12);
@@ -805,7 +805,7 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
 .va-checkout-summary .total { font-weight: 700; font-size: 15px; }
 .va-checkout-done { padding: 28px 18px; text-align: center; }
 .va-done-mark { width: 52px; height: 52px; margin: 0 auto; border-radius: 50%; display: grid; place-items: center; background: #e7f6ea; color: #1d7a35; font-size: 28px; }
-.va-checkout-open { margin-block-start: 4px; }
+.va-checkout-open, .va-cart-open { margin-block-start: 4px; }
 @media (max-width: 600px) {
   dialog.va-checkout { inset: auto 0 0 0; width: 100vw; max-height: 86dvh; border-radius: 18px 18px 0 0; }
 }
@@ -834,10 +834,23 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
   border-radius: 50%; font-size: 22px; color: currentColor !important; background: color-mix(in srgb, currentColor 10%, transparent) !important; }
 .va-checkout .va-checkout-x:hover { background: color-mix(in srgb, currentColor 18%, transparent) !important; }
 .va-checkout-head { padding: 12px 18px; }
-/* Desktop: below the store's own header (its height is measured when the sheet opens). */
+/* Desktop: a view of its own, a little smaller than the workspace, in the
+   middle of the room the assistant leaves beside it (--va-beside, by view), below
+   the store's own header (measured when it opens); the two never cover each other. */
 @media (min-width: 601px) {
   dialog.va-checkout { inset-block-start: calc(var(--va-site-top, 0px) + 16px);
-    max-height: calc(100dvh - var(--va-site-top, 0px) - 32px); } }
+    max-height: calc(100dvh - var(--va-site-top, 0px) - 32px); }
+  dialog.va-checkout, dialog.va-checkout[dir="rtl"] {
+    --va-co-gap: 24px; inset-block: calc(var(--va-site-top, 0px) + var(--va-co-gap)) var(--va-co-gap);
+    left: var(--va-co-gap); right: calc(var(--va-co-gap) + var(--va-beside, 0px)); margin: auto;
+    width: min(980px, calc(100vw - 2 * var(--va-co-gap) - var(--va-beside, 0px)));
+    height: fit-content; min-height: min(560px, calc(100dvh - var(--va-site-top, 0px) - 2 * var(--va-co-gap)));
+    max-height: min(820px, calc(100dvh - var(--va-site-top, 0px) - 2 * var(--va-co-gap))); }
+  :host([data-side="left"]) dialog.va-checkout { left: calc(var(--va-co-gap) + var(--va-beside, 0px)); right: var(--va-co-gap); }
+  /* The room the assistant takes on its side, by view (its sizes, not a measure mid-animation). */
+  :host([data-view="standard"]) { --va-beside: calc(min(var(--va-panel-w), var(--va-available-w)) + var(--va-offset)); }
+  :host([data-view="compact"]) { --va-beside: calc(var(--va-compact-w) + var(--va-offset)); }
+  :host(:is([data-view="closed"], [data-view="ambient"])) { --va-beside: calc(var(--va-launcher-size) + var(--va-offset)); } }
 .va-done-items { list-style: none; margin: 12px auto; padding: 0; max-width: 320px; text-align: start; }
 .va-done-items li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-block-end: 1px solid #f0f1f4; }
 .va-done-items img { width: 40px; height: 40px; object-fit: cover; border-radius: 8px; }
@@ -897,7 +910,6 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
   .ws-surface > dialog[open] { position: static; inset: auto; margin: 0 auto; width: 100%; max-width: none; height: 100%;
     max-height: none; flex: 1 1 auto; min-height: 0; box-shadow: 0 1px 0 var(--va-line), 0 10px 30px rgb(20 20 18 / .06);
     border: 1px solid var(--va-line); animation: fade-in var(--va-ws-motion) ease; }
-  .ws-surface > dialog.va-checkout[open] { width: min(960px, 100%); }
   /* The product sheet: the workspace's own quick view. */
   .ws-sheet { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow: auto; background: #fff;
     border: 1px solid var(--va-line); border-radius: 20px; animation: fade-in var(--va-ws-motion) ease; }

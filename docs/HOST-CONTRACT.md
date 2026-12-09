@@ -56,7 +56,7 @@ first message.
 | `locate(productId, {reveal})` | `Promise<Element \| null>`: the element that represents the product (its card, or the product area on its own page). With `reveal`, render it first if it is further down the current listing. Never scroll; the widget does |
 | `products()` | optional: `[{id, element}]`, every product card on the page in screen order. The widget keeps a live index from it (rebuilt after any change of the page) to find cards without calling `locate`, and tells the agent which listed products are in view |
 | `openProduct(productId)` | open the product's page; `{ok}` |
-| `openCart()` | show the cart; `{ok}` |
+| `openCart({view})` | show the shop's cart: `view: "drawer"` its side mini-cart (a host without one shows its cart page), `"page"` (the default) its cart page; `{ok}` |
 | `addToCart(productId, {quantity, options})` | optional: add the line to the page's own cart after the visitor confirmed it in the widget; `{ok}` or `{ok: false, error}` |
 | `cartToken()` | optional, headless WooCommerce storefronts: `Promise<string \| null>`, this browser's Store API `Cart-Token`. Without it the widget reads `/wp-json/wc/store/v1/cart` on the page's own origin, which only a WordPress-served page has |
 | `cartSkus()` | optional, with `cartToken`: `Promise<string[] \| null>`, the SKUs in this browser's cart, read before the widget says "added" |
@@ -92,7 +92,8 @@ The agent's server sends only these semantic commands, derived from verified too
 | `show_products` | `showSearch(search, {product_ids, total, match_policy})`, with verified filters, order and results (`category` is the shop's slug; a host that answers `unknown_category` is retried once with the shop's own name). `category` may join several slugs with `,` (two kinds asked together: one listing of both). `match_policy` `filter` (the default whenever the host's `capabilities.filters` and sorts can say it, and the search has no search words): the site's own listing, which may list more products and in its own order; the recommended products are framed inside it. `exact_ids`, for search words, or a filter or order the listing lacks: exactly these products in this order, under the page's own title. A filter the host cannot apply at all falls back to the exact set when the host has `capabilities.exact_ids`; a native listing that lacks some products stays, and the ack names them `missing`. The ack names the products the page shows (`shown`: cards rendered now), those it lacks (`missing`), the `policy` used, and whether the chat cards were in sight (`cards_visible`); `partial` when some are missing or still on later pages, `failed` when none are listed. `browse: true` means filter only: no cards or product cues. Other listings may include up to three chat `cards` and up to ten `products` for cue matching. Hosts ignore both arrays. |
 | `highlight_products` | Up to ten `product_ids` with matching `products`, in order: a sequence lit one product at a time (see "Highlight" below). |
 | `show_product_preview` | a card in the conversation (photo, name, price and old price when on sale, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
-| `open_cart` | `openCart()` |
+| `open_cart` | `openCart({view: "drawer"})`: the shop's own mini-cart, in every view (the workspace steps back to the view the visitor had); never the guided checkout. `navigate` to `cart` opens the shop's cart page |
+| `cart_updated` | `{action, name, quantity, product_id?}`: the agent changed the shop's cart (an offer accepted aloud, a quantity, a removal, a discount code). A short notice, and the storefront's own cart view refreshed (`wc-blocks_added_to_cart`, or the host's `refreshCart()`), as after the offer card's Add; for `add` the line is checked in this browser's cart as there. No checkout opens and the widget's mode stays: the cart or checkout opens only when the visitor asks |
 | `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart`, reads the storefront's cart (same origin) and says "added" only when the line is there (otherwise "added to another cart: reload", acked as a failed `cart_mirror`), and fires the storefront's `wc-blocks_added_to_cart` event ([ADR 0009](adr/0009-shop-cart.md)) |
 | `show_return_proposal` | a card with the order, item and quantity and Request / Not now buttons. Nothing is sent until the visitor clicks: the widget posts `POST /api/v1/returns/{id}` with `confirm` or `cancel` and a key made once per card, and shows the outcome (`completed` with the return's id, `cancelled`, `expired`, `rejected`, `failed`, or `effect_pending` while the shop answers; `busy` means another click on the same card is being applied; `awaiting_confirmation` that the shop could not be asked just now: the card stays open to press again) |
 | `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
@@ -267,8 +268,9 @@ shows the site profile's `name_ar` or `name_en` for the widget's language, else 
 
 The site profile also names where the visitor checks out (`checkout`): `guided` (the
 default) is the widget's guided checkout on the shop's cart; `host` is the shop's own cart
-and checkout pages. With `host`, `open_cart` and `navigate` to `cart` or `guided_checkout`
-call the host's `openCart()`, else its `navigate` to the cart page, and the guided checkout
+and checkout pages. The cart itself is always the shop's (`open_cart`, `navigate` to `cart`).
+With `host`, `navigate` to `guided_checkout` also calls the host's `openCart()`, else its
+`navigate` to the cart page, and the guided checkout
 never opens (from the agent, the workspace or the widget's "check out here" button). The
 ack says `done` when the host opened its cart, else `failed` with the host's reason.
 
@@ -300,12 +302,17 @@ a revision incremented by visitor interactions that supersede cues).
 `clearQuickViewFocus()` removes guided focus without dismissing the dialog.
 `getPage().quick_view` reports the current `{product_id, variant_id, tab, image}`,
 separately from the underlying route. `image` is one-based; `variant_id` is the store SKU.
-An optional `bindQuickViewModes({get, set})` lets native modals expose the
-visitor's mode preference even when the background widget is inert.
+The widget offers no view picker inside the preview: the visitor changes the
+widget's view only with the widget's own controls.
 
 Ambient and compact present on the host. Standard temporarily uses compact
-while the preview is open, without altering saved placement. Expanded has no
-quick-view renderer: it cancels pending native presentation and declines new
-presentation commands. If selected inside an open modal, expanded takes over
-visually after close; the native surface stays manually usable. Explicit close
-works in any mode. None of these transitions ends voice.
+while the preview is open, without altering saved placement; closing the
+preview (its close button, a click outside it, Esc, or a host action that
+replaces it) brings back the view the visitor had. Expanded has no quick-view
+renderer: opening the workspace closes the shop's preview first, so the two
+never show together. None of these transitions ends voice.
+
+A host that moves the widget into an open modal dialog (so it stays usable
+while the rest of the page is inert) may do so with `moveBefore()` or a plain
+append: either way the widget places itself again, keeping clear of the regions
+that dialog marks.

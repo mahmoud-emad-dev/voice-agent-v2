@@ -260,6 +260,7 @@ class _Turn:
     markup_tag: str = ""  # inside this tag: words dropped up to its closing tag
     wrote_call: bool = False  # one of the tags was a tool call written as text
     held: str = ""
+    in_note: bool = False  # inside the model's own English note (see without_notes)
     first_audio: float | None = None
     tool_called: float | None = None  # the turn's first tool call
     audio_after_tool: float | None = None
@@ -294,6 +295,36 @@ MARKUP_NOTE = (
     "That does nothing and the visitor did not see it. Never write tool calls or tags: call "
     "the tool. Call the tool their request needs now, then answer them."
 )
+
+
+_ARABIC = re.compile(r"[\u0600-\u06ff]")
+_LATIN_WORD = re.compile(r"[A-Za-z]+")
+
+
+def without_notes(turn: _Turn, text: str, lang: str) -> str:
+    """An Arabic reply's transcript without the model's own English note. Gemini Live once put
+    its planning into the transcript between spoken Arabic words ("…\nMissing: details,
+    payment.\nI need to relay this summary… I must speak in Saudi Arabic"); the audio was
+    Arabic only. Speech has no line breaks: in a piece with one, a line with English words
+    and no Arabic is written text and is dropped, as are the lowercase words that continue
+    it in the next pieces; the first Arabic words end the note. Product names in a spoken
+    sentence (no line break) are kept."""
+    if lang != "ar":
+        return text
+    if turn.in_note and not _ARABIC.search(text) and re.match(r"\s*[a-z]", text):
+        return ""  # the note goes on: "to relay this summary and ask the user"
+    turn.in_note = False
+    if "\n" not in text:
+        return text
+    kept: list[str] = []
+    for line in text.split("\n"):
+        if not _ARABIC.search(line) and len(_LATIN_WORD.findall(line)) >= 2:
+            turn.in_note = True
+            continue
+        if _ARABIC.search(line):
+            turn.in_note = False
+        kept.append(line)
+    return " ".join(part for part in kept if part.strip())
 
 
 def without_markup(turn: _Turn, text: str) -> str:
@@ -937,7 +968,8 @@ class VoiceSession:
                     await self._client.message("heard", text=text)
                 case OutputText(text=text):
                     turn = self._current()
-                    if not (text := without_markup(turn, text)):
+                    text = without_notes(turn, without_markup(turn, text), self._lang)
+                    if not text:
                         continue
                     turn.said.append(text)
                     # With its turn: the browser shows the words once that turn is heard.

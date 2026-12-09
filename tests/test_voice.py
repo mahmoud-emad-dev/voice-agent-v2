@@ -189,6 +189,25 @@ async def test_context_echoed_into_a_reply_is_dropped_and_the_answer_kept() -> N
     assert conn.notes == []  # no tool call was written: nothing to ask for
 
 
+async def test_the_models_english_note_in_an_arabic_reply_is_not_shown_or_stored() -> None:
+    w = World()
+    _, conn = await w.start()
+    # Seen once: planning between spoken Arabic words; the audio was Arabic only.
+    said = [
+        "تمام، براجع معك الطلب. في سلتك",
+        "9 SAR with free delivery.\nMissing: details, payment.\nI need ",
+        "to relay this summary and ask the user.",
+        " AirPods Pro 3 بقيمة 999 ريال.",
+    ]
+    conn.emit(*spoken(["راجع طلبي"], said))
+    await w.browser.wait("turn_done")
+    assert await w.stop() == "visitor"
+
+    shown = "".join(m["text"] for m in w.browser.of("said"))
+    assert shown == "تمام، براجع معك الطلب. في سلتك AirPods Pro 3 بقيمة 999 ريال."
+    assert (await w.stored())[-1] == ("assistant", "voice", shown)
+
+
 async def test_a_spoken_turn_is_stored_once_as_its_final_transcripts() -> None:
     w = World()
     _, conn = await w.start()

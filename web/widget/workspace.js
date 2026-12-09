@@ -1,5 +1,5 @@
 // The expanded view's presentation: a centred workspace over the dimmed page. It only presents:
-// the conversation, voice, comparison and checkout keep their own logic and state. While it
+// the conversation, voice and comparison keep their own logic and state. While it
 // covers the page, products are pointed at on the workspace's own cards, never on the page
 // behind it, and an ack says "shown" only for what the workspace actually rendered.
 import { productImage } from "./media.js";
@@ -45,14 +45,14 @@ export class Workspace {
       if (e.composedPath().includes(this.w) || this.w.host?.quickViewContext?.().element?.open) return;
       this.keydown(e);
     });
-    // Comparison and checkout close themselves; the surface follows their open state.
+    // The comparison closes itself; the surface follows its open state.
     new MutationObserver(() => this.sync()).observe(this.surface, { subtree: true, childList: true, attributeFilter: ["open", "hidden"] });
   }
 
   get t() { return COPY[this.w.lang === "ar" ? "ar" : "en"]; }
   get active() { return this.w.view() === "expanded"; }
 
-  /** Where comparison or checkout render: inside the workspace while it shows, else null. */
+  /** Where the comparison renders: inside the workspace while it shows, else null. */
   container() { return this.active ? this.surface : null; }
 
   remember(cards = []) {
@@ -100,13 +100,12 @@ export class Workspace {
     if (e.key === "Tab") this.trap(e);
   }
 
-  /** Esc closes the innermost thing: the product sheet, the comparison, the checkout, then the
+  /** Esc closes the innermost thing: the product sheet, the comparison, then the
    * workspace itself (back to the previous view; the conversation and voice go on). */
   escape() {
     if (this.sheet && !this.sheet.hidden) return this.closeSheet(true, false);
     const comparison = this.w.effects?.comparison;
     if (comparison?.open && this.surface.contains(comparison.dialog)) return comparison.suspend(true);
-    if (this.w.checkout?.open && this.surface.contains(this.w.checkout.dialog)) return this.w.checkout.close();
     this.w.expand(false);
   }
 

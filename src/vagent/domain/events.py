@@ -85,6 +85,7 @@ class CartEdited(_Event):
     action: Literal["set_quantity", "remove", "swap_variant", "apply_coupon", "add"]
     name: str  # the line's product name; apply_coupon: the code
     quantity: int
+    product_id: str | None = None  # the line's product (none for a coupon)
 
 
 class OrderReviewRequested(_Event):

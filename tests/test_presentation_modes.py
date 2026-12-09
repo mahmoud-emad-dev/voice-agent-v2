@@ -27,6 +27,7 @@ from vagent.domain.turns import UIAck
 from vagent.domain.ui_commands import (
     MAX_CARDS,
     MAX_WORKSPACE_CARDS,
+    CartUpdated,
     HighlightProducts,
     Navigate,
     OpenCart,
@@ -146,12 +147,11 @@ def test_expanded_opens_quick_view_cart_and_checkout_inside_the_workspace() -> N
     assert isinstance(quick, OpenQuickView) and quick.surface == "workspace"
     (cart,) = d.on_events([CartViewed(count=1)])
     assert isinstance(cart, OpenCart) and cart.surface == "workspace"
-    for event, step in (
-        (CartEdited(action="set_quantity", name="Phone", quantity=2), "cart"),
-        (OrderReviewRequested(), "review"),
-    ):
-        (go,) = d.on_events([event])
-        assert isinstance(go, Navigate) and (go.step, go.surface) == (step, "workspace")
+    (go,) = d.on_events([OrderReviewRequested()])
+    assert isinstance(go, Navigate) and (go.step, go.surface) == ("review", "workspace")
+    # A cart edit is a notice, in every mode: it never opens the checkout.
+    (notice,) = d.on_events([CartEdited(action="set_quantity", name="Phone", quantity=2)])
+    assert isinstance(notice, CartUpdated)
 
 
 def test_a_page_asked_for_by_name_still_opens_on_the_site() -> None:

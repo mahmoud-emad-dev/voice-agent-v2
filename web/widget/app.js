@@ -34,10 +34,8 @@ const INTERRUPT_BEAT_MS = 700;
 // for this long it goes, as a "Not now"; its answer stays readable for a moment.
 const CHIP_MS = 20000;
 // The five views (view()); a site may list fewer (bootstrap `views`). A view it does not list
-// is never shown: a request for it goes to the nearest one listed. closed and standard are
-// always listed (the server checks).
+// is never shown. closed and standard are always listed (the server checks).
 const VIEWS = ["closed", "ambient", "compact", "standard", "expanded"];
-const NEAREST = { expanded: ["standard"], compact: ["standard"], ambient: ["compact", "closed"] };
 const CHIP_ANSWER_MS = 3500;
 // Static icons (inline SVG, currentColor): no emoji font differences between phones.
 const MIC_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
@@ -72,7 +70,7 @@ const TEXT = {
             modelFailed: "The assistant couldn't finish this reply.", refused: "This message couldn't be sent.",
             busyWait: "Busy, retrying in a moment…", micOn: "Microphone on", stopMic: "Stop the microphone" },
     notice: (days) => `Messages are kept for ${days} days to improve the assistant; please don't share personal data.`,
-    checkoutHere: "Check out here",
+    checkoutHere: "Check out here", viewCart: "View cart",
     limited: { rate_limited: "Too many messages at once: wait a moment, then try again.",
                busy: "Busy right now: try again in a few seconds.",
                demo_resting: "The assistant is unavailable for the rest of today. Please come back tomorrow." }, offline: "You are offline.", openProduct: "Open",
@@ -103,7 +101,7 @@ const TEXT = {
     latest: "Latest",
     done: { shown: (n) => (n ? `Showing ${n} product${n === 1 ? "" : "s"}` : "Showing the results"), sorted: "Sorted for you",
             product: "Opened the product", cart: "Opened your bag", category: "Opened the category", checkout: "Opened checkout",
-            home: "Back to the home page", page: "Opened the page", added: "Added to your bag",
+            home: "Back to the home page", page: "Opened the page", added: "Added to your bag", updated: "Your bag was updated",
             failed: "That didn't work on the page" },
     mute: "Mute the microphone", unmute: "Turn the microphone back on", end: "End voice", move: "Drag to move (Alt + arrow keys); double-click to reset",
     resize: "Drag to resize",
@@ -133,7 +131,7 @@ const TEXT = {
             modelFailed: "لم يتمكن المساعد من إكمال هذا الرد.", refused: "تعذر إرسال هذه الرسالة.",
             busyWait: "مشغول، سنعيد المحاولة بعد لحظة…", micOn: "الميكروفون يعمل", stopMic: "أوقف الميكروفون" },
     notice: (days) => `تُحفظ الرسائل ${days} يومًا لتحسين المساعد؛ من فضلك لا تشارك بيانات شخصية.`,
-    checkoutHere: "أكمل الطلب هنا",
+    checkoutHere: "أكمل الطلب هنا", viewCart: "اعرض السلة",
     limited: { rate_limited: "رسائل كثيرة في وقت قصير: انتظر قليلًا ثم حاول مرة أخرى.",
                busy: "الخدمة مشغولة الآن: حاول مرة أخرى بعد ثوانٍ.",
                demo_resting: "المساعد غير متاح لبقية اليوم. عد غدًا من فضلك." }, offline: "أنت غير متصل.", openProduct: "افتح",
@@ -164,7 +162,7 @@ const TEXT = {
     latest: "الأحدث",
     done: { shown: (n) => (n ? `عرضت لك ${n} منتج` : "عرضت لك النتائج"), sorted: "رتّبتها لك",
             product: "فتحت صفحة المنتج", cart: "فتحت سلتك", category: "فتحت القسم", checkout: "فتحت صفحة الدفع",
-            home: "رجعت للصفحة الرئيسية", page: "فتحت الصفحة", added: "انضاف إلى سلتك",
+            home: "رجعت للصفحة الرئيسية", page: "فتحت الصفحة", added: "انضاف إلى سلتك", updated: "تحدّثت سلتك",
             failed: "ما قدرت أنفّذ هذا على الصفحة" },
     mute: "كتم الميكروفون", unmute: "تشغيل الميكروفون", end: "إنهاء المحادثة الصوتية", move: "اسحب للتحريك (Alt + الأسهم)؛ نقرتان لإعادته",
     resize: "اسحب لتغيير الحجم",
@@ -186,8 +184,15 @@ const TEXT = {
 };
 
 class AgentWidget extends HTMLElement {
+  /** moveBefore() keeps the running state and calls this instead of a disconnect/connect. */
+  connectedMoveCallback() {
+    this.replan?.(true);
+  }
+
   connectedCallback() {
-    if (this.shadowRoot) return;
+    // Moved by the host (into an open modal dialog and back): place again, so the panel keeps
+    // off what that dialog shows (a cart drawer on the panel's side).
+    if (this.shadowRoot) return this.replan?.(true);
     this.host = findHost();
     useImageHost(this.host);
     this.api = new AgentApi(API, SITE, this.host);
@@ -223,16 +228,8 @@ class AgentWidget extends HTMLElement {
     this.api.onTransport = (state) => this.status.set(state);
     this.connect(); // at load: a token now, so the first message does not wait for it
     this.host?.onChange((page) => this.pageChanged(page));
-    this.host?.bindQuickViewModes?.({
-      get: () => this.preferredView(),
-      set: (wanted) => {
-        const mode = this.nearestView(wanted);
-        if (mode === "ambient" || mode === "closed") return this.toggle(false);
-        if (this.ui.panel.hidden) this.toggle(true);
-        this.expand(mode === "expanded");
-        this.minimise(mode === "compact");
-      },
-    });
+    // No view picker inside the shop's preview: the widget's views are its
+    // own controls; a host's bindQuickViewModes stays unused.
     // During voice the server hears what is on screen after the visitor scrolls (coalesced:
     // once scrolling stops, and only when the products in view changed).
     addEventListener("scroll", () => {
@@ -325,7 +322,7 @@ class AgentWidget extends HTMLElement {
     // The studio look draws its own visual around the disc (its centre: the CSS disc's).
     this.visual = new Visualizer($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
                                  matchMedia("(prefers-reduced-motion: reduce)").matches, pickViz(null),
-                                 () => ({ x: this.ui.stage.clientWidth / 2, y: this.stageCy ?? 74 }));
+                                 () => ({ x: this.ui.stage.clientWidth / 2, y: this.stageCy ?? 74, r: this.stageDisc }));
     // showCard answers whether the card is in sight: the panel is hidden in closed, ambient and compact.
     configureLook(this.host?.highlightLook); // a site's own focus look (effects.js LOOK)
     this.effects = new Effects(this.host, $(".fx"), (card) => (this.addCard(card), ["standard", "expanded"].includes(this.view())),
@@ -371,20 +368,24 @@ class AgentWidget extends HTMLElement {
     // The guided checkout on the shop's own cart; the agent opens it, an order needs the visitor's confirmation.
     this.checkout = new GuidedCheckout(root, {
       api: this.api,
-      embed: () => this.workspace.container(),
+      // Never inside the workspace: the two are each nearly the page.
       language: () => this.lang,
-      changed: () => {
-        this.refresh();
-        // Closed after it opened the workspace by itself: back to the view the visitor had.
-        if (!this.checkout.open && this.checkoutWorkspace) {
-          this.checkoutWorkspace = false;
-          this.expand(false);
-        }
-      },
+      changed: () => this.refresh(),
       openNative: () => this.effects.run({ type: "navigate", page: "checkout" }, {}),
     });
-    // The guided checkout is a large centred view in every mode, never a side
-    // panel: on a wide screen it opens the workspace (and closing it returns from there).
+    // The agent changed the shop's cart (an offer accepted aloud, a quantity, a code): a short
+    // notice and the storefront's own cart view re-read, as after the card's Add. The view the
+    // visitor has never changes for it.
+    this.effects.onCartUpdated = async (change) => {
+      await this.refreshShopCart();
+      // An add is "added" only when this browser's own shop cart shows it (see the card's Add).
+      const seen = change.action === "add" && change.product_id && this.api.shop ? await this.api.shopCartHas([change.product_id]) : true;
+      this.toasts.show("success", change.action !== "add" ? this.t.done.updated : seen ? this.t.done.added : this.t.offer.unchecked);
+      // The offer it answered (a spoken yes) stops offering Add.
+      if (change.action === "add") this.offers?.get(change.product_id)?.(seen ? this.t.offer.added : this.t.offer.unchecked, seen);
+      return seen ? { status: "done", detail: "notice shown, shop cart re-read" }
+        : { status: "partial", detail: seen === false ? "line not seen in this browser's shop cart" : "shop cart unreadable" };
+    };
     this.registerOverlays();
     // A click on the shop itself (outside the widget) closes what floats over it;
     // never while an order is being placed (Overlays: busy).
@@ -392,11 +393,11 @@ class AgentWidget extends HTMLElement {
       const path = e.composedPath();
       if (!path.includes(this)) this.overlays.outside(path);
     }, true);
+    // The guided checkout is the last step of an order, a view of its own.
+    // It never shows with the workspace: from expanded the widget first goes back to the view
+    // the visitor had, and the checkout opens in the middle of the page beside the chat.
     this.effects.onCheckout = (step, orderId) => {
-      if (this.placement.movable && this.allows("expanded") && this.view() !== "expanded") {
-        this.expand(true);
-        this.checkoutWorkspace = true;
-      }
+      if (this.view() === "expanded") this.expand(false);
       // One overlay at a time: the checkout replaces a preview or comparison (not itself).
       this.overlays.opening("checkout");
       const shown = this.checkout.show(step, orderId);
@@ -451,7 +452,10 @@ class AgentWidget extends HTMLElement {
     if (cached) this.applyTheme(cached);
     // The widget keeps off the page's important controls: measured on load, after each page
     // change (the store's kitra:listing fires once a listing is drawn) and on resize.
-    const replan = () => { clearTimeout(this.autoTimer); this.autoTimer = setTimeout(() => this.autoPlace(), 250); };
+    const replan = (this.replan = (urgent = false) => {
+      clearTimeout(this.autoTimer);
+      this.autoTimer = setTimeout(() => this.autoPlace(urgent === true), 250);
+    });
     for (const type of ["load", "kitra:listing", "popstate", "hashchange", "resize"]) addEventListener(type, replan);
     this.ui.input.addEventListener("input", () => { this.typedAt = Date.now(); });
     replan();
@@ -1475,13 +1479,13 @@ class AgentWidget extends HTMLElement {
       if (view === "expanded" || previous === "expanded") {
         this.workspace.viewChanged(view);
         // Leaving the workspace dismisses what it showed (the comparison can be resumed).
-        // (the shop's own preview and the offer chip are not the workspace's: they stay).
-        if (previous === "expanded") queueMicrotask(() => this.overlays.closeAll("left the workspace", ["quick_view", "offer_chip"]));
-        else {
-          this.effects.comparison.rehome();
-          this.checkout.rehome();
-        }
+        // (the shop's own preview, the offer chip and the guided checkout are not the
+        // workspace's: they stay).
+        if (previous === "expanded") queueMicrotask(() => this.overlays.closeAll("left the workspace", ["quick_view", "offer_chip", "checkout"]));
+        else this.effects.comparison.rehome();
         this.stageCy = parseFloat(getComputedStyle(this.ui.stage).getPropertyValue("--va-stage-cy")) || 74;
+        // The disc is smaller in the workspace's dock: the rings follow its real size.
+        this.stageDisc = parseFloat(getComputedStyle(this.ui.stage.querySelector(".stage-orb"), "::after").width) / 2 || undefined;
       }
     }
     if (view === "standard" || view === "expanded") this.dropOfferChip(); // its card is in sight
@@ -1546,12 +1550,6 @@ class AgentWidget extends HTMLElement {
     return this.views?.has(view) ?? true;
   }
 
-  /** `view` if this site lists it, else the nearest one it does. */
-  nearestView(view) {
-    if (this.allows(view)) return view;
-    return (NEAREST[view] || []).find((v) => this.allows(v)) ?? "standard";
-  }
-
   preferredView() {
     if (this.minimised) return "compact";
     if (!this.ui.panel.hidden) return this.expanded ? "expanded" : "standard";
@@ -1565,6 +1563,12 @@ class AgentWidget extends HTMLElement {
     if (on === this.expanded && on === (this.view() === "expanded")) return;
     const before = this.preferredView();
     if (on && before !== "expanded") this.beforeExpand = before;
+    // One layer: the workspace replaces the shop's preview (it has its own product sheet) and
+    // the guided checkout (which keeps its step and reopens there).
+    if (on) {
+      const kept = this.overlays.open().filter((name) => !["quick_view", "checkout"].includes(name));
+      if (kept.length < this.overlays.open().length) void this.overlays.closeAll("opening the workspace", kept);
+    }
     this.expanded = on;
     sessionStorage.setItem(`vagent:${SITE}:expanded`, on ? "1" : "");
     this.paintExpand();
@@ -1938,12 +1942,14 @@ class AgentWidget extends HTMLElement {
   /** The widget picks its side, and if both sides would cover the page's
    * important controls a smaller view, by itself. Never while the visitor types, talks or drags,
    * and never after they moved it themselves (their spot wins until they reset it). */
-  autoPlace() {
+  autoPlace(urgent = false) {
     if (this.page?.quick_view) return;
     const p = this.placement;
     if (!p.movable || p.moved) return; // a phone's sheet keeps its own logic
-    if (p.tracking || this.ui.input.value.trim() || Date.now() - (this.typedAt || 0) < 2000
-        || ["hearing", "speaking"].includes(this.dataset.phase)) {
+    // `urgent`: the host just moved the widget into (or out of) a modal dialog; that dialog covers
+    // the page whatever the visitor is doing, so the widget steps aside without waiting.
+    if (!urgent && (p.tracking || this.ui.input.value.trim() || Date.now() - (this.typedAt || 0) < 2000
+        || ["hearing", "speaking"].includes(this.dataset.phase))) {
       clearTimeout(this.autoTimer);
       this.autoTimer = setTimeout(() => this.autoPlace(), 1500);
       return;
@@ -1953,7 +1959,12 @@ class AgentWidget extends HTMLElement {
     if (this.autoView && this.autoView.to !== now) this.autoView = null; // the visitor changed the view
     const chosen = this.autoView?.from ?? now;
     const regions = importantRegions(this.discussed ?? []);
-    const side = this.dataset.side;
+    // A dialog's move is temporary: the side the widget had before it is tried first once the
+    // dialog closes, so a cart drawer does not leave the widget on the other side for good.
+    const inDialog = !!this.parentElement?.closest("dialog[open]");
+    if (urgent && inDialog) this.homeSide ??= this.dataset.side;
+    const side = urgent && !inDialog && this.homeSide ? this.homeSide : this.dataset.side;
+    if (!inDialog) this.homeSide = null;
     // Closed (or ambient), the panel it would open decides the side; open, a covered view steps
     // down: standard or expanded, then compact, then (voice on) ambient.
     const ladder = { standard: ["standard", "compact"], expanded: ["expanded", "compact"], compact: ["compact"] }[chosen]
@@ -2153,6 +2164,12 @@ class AgentWidget extends HTMLElement {
     later.addEventListener("click", () => decide("cancel"));
   }
 
+  /** The storefront re-reads its cart (count, mini-cart) after the agent or a card changed it. */
+  async refreshShopCart() {
+    const refreshed = this.host?.refreshCart ? await this.host.refreshCart().then(() => true, () => false) : false;
+    if (!refreshed) document.body.dispatchEvent(new Event("wc-blocks_added_to_cart")); // block themes listen
+  }
+
   /** An exact cart offer: nothing is added until the visitor clicks Add (an explicit event). */
   fillOffer(item, body, card) {
     item.classList.add("offer");
@@ -2178,6 +2195,22 @@ class AgentWidget extends HTMLElement {
     this.scrollLog();
 
     const settle = (text) => { actions.remove(); note.textContent = text; this.offerChipSays(card.proposal_id, text, "final"); };
+    // In the shop's cart (by this Add, or by a "yes" the agent heard): the card says so and
+    // offers the shop's own cart; it never shows Add again.
+    const added = (text, seen) => {
+      this.offers.delete(card.product_id);
+      settle(text);
+      if (this.offerChip?.id === card.proposal_id) this.dropOfferChip();
+      if (seen === false) return;
+      const view = document.createElement("button");
+      view.type = "button";
+      view.className = "va-cart-open";
+      view.textContent = this.t.viewCart;
+      view.addEventListener("click", () => this.effects.openHostCart("drawer"));
+      note.after(view);
+      this.scrollLog();
+    };
+    (this.offers ??= new Map()).set(card.product_id, added);
     later.addEventListener("click", () => {
       settle(this.t.offer.dismissed);
       if (this.offerChip?.id === card.proposal_id) this.dropOfferChip(); // answered: nothing to read
@@ -2205,7 +2238,7 @@ class AgentWidget extends HTMLElement {
         // token the shop handed out can name a session the browser does not hold (a first
         // visit without the storefront's session snippet, docs/HOST-CONTRACT.md).
         const seen = await this.api.shopCartHas([result.line?.sku, card.product_id].filter(Boolean));
-        settle(seen === true ? this.t.offer.added : seen === false ? this.t.offer.not_in_shop_cart : this.t.offer.unchecked);
+        added(seen === true ? this.t.offer.added : seen === false ? this.t.offer.not_in_shop_cart : this.t.offer.unchecked, seen);
         // Ask the storefront to show its cart (block themes listen for this event); the
         // line is never added a second time through the host.
         if (seen && !this.effects.hostCheckout) { // a site with its own checkout gets no guided one
@@ -2213,16 +2246,20 @@ class AgentWidget extends HTMLElement {
           go.type = "button";
           go.className = "va-checkout-open";
           go.textContent = this.t.checkoutHere;
-          go.addEventListener("click", () => this.checkout.show());
+          go.addEventListener("click", () => this.effects.onCheckout());
           note.after(go);
           this.toasts.show("success", this.t.done.added);
-          document.body.dispatchEvent(new Event("wc-blocks_added_to_cart"));
-          this.host?.showCart?.(); // the shop's own cart drawer, where the host has one
+          await this.refreshShopCart(); // its count; the drawer opens only when asked
         }
         const mirror = seen === true ? { status: "done", detail: "shop cart" }
           : { status: "failed", detail: seen === false ? "not in this browser's shop cart" : "shop cart unreadable" };
         if (card.turn) this.api.ack(card.turn, sessionId, [{ seq: card.seq, type: "cart_mirror", ...mirror }]);
         return;
+      }
+      if (result.status === "already_added") { // the agent added it already (a spoken yes)
+        await this.refreshShopCart();
+        const seen = this.api.shop ? await this.api.shopCartHas([card.product_id]) : null;
+        return added(this.t.offer.already_added, seen);
       }
       settle(this.t.offer[result.status] || this.t.offer.error);
       if (result.status !== "added") return;

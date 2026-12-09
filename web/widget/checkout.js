@@ -65,9 +65,9 @@ const button = (cls, text, onClick, label) => {
 };
 
 export class GuidedCheckout {
-  /** embed() returns the workspace element to render in, or null (beside the assistant). */
-  constructor(root, { api, language, changed, openNative, embed = () => null }) {
-    Object.assign(this, { root, api, language, changed, openNative, embed });
+  /** A view of its own beside the assistant, never inside the workspace. */
+  constructor(root, { api, language, changed, openNative }) {
+    Object.assign(this, { root, api, language, changed, openNative });
     this.dialog = el("dialog", "va-checkout");
     this.dialog.setAttribute("aria-labelledby", "va-checkout-title");
     this.dialog.addEventListener("cancel", (e) => { e.preventDefault(); this.close(); });
@@ -126,22 +126,8 @@ export class GuidedCheckout {
     this.dialog.querySelector(".va-option[data-method]")?.focus();
   }
 
-  /** Into the workspace when it shows (named mount: place() is the order). */
   mount() {
-    const box = this.embed();
-    if (this.dialog.parentNode !== (box || this.root)) (box || this.root).append(this.dialog);
-    this.dialog.dataset.embedded = box ? "1" : "";
     this.dialog.show();
-  }
-
-  /** The view changed: an open checkout moves into or out of the workspace, same step. */
-  rehome() {
-    if (!this.open) {
-      if (!this.embed() && this.dialog.parentNode !== this.root) this.root.append(this.dialog);
-      return;
-    }
-    this.dialog.close();
-    this.mount();
   }
 
   close() {

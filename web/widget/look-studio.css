@@ -156,12 +156,14 @@
   width: min(var(--va-ws-dock-w), calc(100% - 40px)); height: var(--va-ws-dock-h); margin: 6px auto 0; border-radius: calc(var(--va-ws-dock-h) / 2);
   box-shadow: 0 10px 28px #15151526; animation: fade-in var(--va-ws-motion) ease; }
 :host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end), :host([data-look="studio"][data-view="expanded"]) .stage-orb::after, :host([data-look="studio"][data-view="expanded"]) .stage-orb::before { top: var(--va-stage-cy); }
-:host([data-look="studio"][data-view="expanded"]) .stage-orb::after { width: 56px; height: 56px; }
-:host([data-look="studio"][data-view="expanded"]) .stage .vc-mute { inset-inline-start: calc(50% - 108px); }
-:host([data-look="studio"][data-view="expanded"]) .stage .vc-end { inset-inline-end: calc(50% - 108px); }
-:host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 10px; font-size: 12.5px; color: #e9e9e5; }
+:host([data-look="studio"][data-view="expanded"]) .stage-orb::after { width: 44px; height: 44px; }
+:host([data-look="studio"][data-view="expanded"]) .stage-orb::before { width: 20px; height: 16px; }
+:host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end) { width: 32px; height: 32px; }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-mute { inset-inline-start: calc(50% - 80px); }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-end { inset-inline-end: calc(50% - 80px); }
+:host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 6px; font-size: 11.5px; color: #e9e9e5; }
 :host([data-look="studio"][data-view="expanded"]) .panel > form { width: min(var(--va-ws-column), calc(100% - 2 * var(--va-ws-pad))); box-sizing: border-box;
-  align-self: center; margin: 12px auto 22px; }
+  align-self: center; margin: 8px auto 12px; }
 :host([data-look="studio"][data-view="expanded"]) :is(.panel, header) { background: var(--va-canvas); }
 :host([data-look="studio"][data-view="expanded"]) header { color: var(--va-ink); border-block-end: 1px solid var(--va-hair); }
 :host([data-look="studio"][data-view="expanded"]) :is(.close, .minimise, .expand) { color: var(--va-ink); }
@@ -172,7 +174,8 @@
 :host([data-look="studio"][data-view="expanded"]) .status { color: var(--va-muted); }
 :host([data-look="studio"][data-view="expanded"]) .langs { background: #eaeae7; color: #666660; }
 :host([data-look="studio"][data-view="expanded"]) .handle { display: none; }
-:host([data-look="studio"][data-view="expanded"]) form { padding-top: 14px; }
+:host([data-look="studio"][data-view="expanded"]) form { padding-top: 4px; }
+:host([data-look="studio"][data-view="expanded"]) .panel > form textarea { padding-block: 7px; font-size: 14px; }
 
 /* ---- compact: a dark capsule — expand, controls, live bars, state, orange disc ------------ */
 :host([data-look="studio"]) .pill { padding: 0 8px; gap: 7px; border: 0; border-radius: 44px; background: var(--va-ink); color: #fff;
@@ -435,7 +438,7 @@
 :host([data-look="studio"]) textarea::placeholder { color: #6f6f6a; }
 :host([data-look="studio"]) .status { color: #e4e4e0; }
 @media (min-width: 641px) {
-  :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: max(var(--va-ws-pad), calc((100% - var(--va-ws-column)) / 2)); padding-block: 18px 10px; }
+  :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: max(var(--va-ws-pad), calc((100% - var(--va-ws-column)) / 2)); padding-block: 14px 8px; }
   :host([data-look="studio"][data-view="expanded"]) .strip { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 12px; padding: 2px; }
   :host([data-look="studio"][data-view="expanded"]) .card.mini { padding: 10px; display: flex; flex-direction: column; }
   :host([data-look="studio"][data-view="expanded"]) .card.mini > div { display: flex; flex-direction: column; gap: 2px; flex: 1; }
@@ -465,9 +468,15 @@
   :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions button { white-space: nowrap; }
 }
 @media (min-width: 641px) {
-  :host([data-look="studio"][data-view="expanded"]) .strip { width: 100%; box-sizing: border-box; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
-  :host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 6px; }
+  :host([data-look="studio"][data-view="expanded"]) .strip { width: 100%; box-sizing: border-box; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+  /* Cards a reasonable size, so the conversation stays in sight beside them. */
+  :host([data-look="studio"][data-view="expanded"]) .card.mini { padding: 8px; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini img { height: 96px; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini strong { font-size: 13.5px; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions button { height: 30px; font-size: 12px; }
+  :host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 4px; }
 }
 /* The chat composer's form look stays on the composer, not on the checkout's own forms. */
 :host([data-look="studio"]) :is(.va-checkout, .va-comparison) form { order: 0; margin: 12px 0 4px; padding: 0; background: none; border: 0;
   border-radius: 0; box-shadow: none; width: auto; }
+:host([data-look="studio"]) .va-checkout form.va-details { display: grid; } /* its two columns, not the composer's row */

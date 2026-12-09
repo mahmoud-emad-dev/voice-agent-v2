@@ -11,7 +11,7 @@ shown on the page with the page's filters and list the same products.
 
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -149,6 +149,20 @@ class CatalogService:
             names = full | {n.removeprefix(brand + " ") for n in full}
             self._names[p.id] = {n for n in names if len(n.split()) >= 2}
             self._brandless[p.id] = self._names[p.id] - full
+        # A product whose name without its brand is one word ("Sony DualSense"): too loose to
+        # mark a product as named in a reply, but a search for that word means it (search_named).
+        self._one_word: dict[str, list[str]] = {}
+        for p in catalog.products:
+            brand = brand_names.get(p.brand, normalize(p.brand))
+            rest = normalize(p.name.en).removeprefix(brand + " ")
+            if (
+                " " not in rest
+                and len(rest) >= 4
+                and rest.isalpha()
+                and rest not in self._category_words
+                and rest not in self._brands
+            ):
+                self._one_word.setdefault(rest, []).append(p.id)
 
     @property
     def catalog(self) -> Catalog:
@@ -180,6 +194,16 @@ class CatalogService:
                 for name in self._names[p.id]
             )
         ]
+
+    def search_named(self, text: str, within: Collection[str]) -> list[Product]:
+        """The products a search names: named_in, plus, among `within` (what its filters
+        allow), a product whose name without its brand is one of the search's words
+        ("DualSense PlayStation" names the Sony DualSense, which a ranking by word counts let
+        PlayStation products crowd out)."""
+        found = self.named_in(text)
+        for word in normalize(text).split():
+            found += [self._by_id[i] for i in self._one_word.get(word, ()) if i in within]
+        return list({p.id: p for p in found}.values())
 
     def name_part(self, text: str) -> list[Product]:
         """The products whose name holds the whole text (two words at least, or one model
@@ -218,6 +242,17 @@ class CatalogService:
                 category = self._categories.get(slug)
                 slug = category.parent if category else None
         return [slug for slug in self._categories if slug in held]
+
+    def department(self, product: Product) -> str | None:
+        """The top category a product sits under (audio, cameras, phones...)."""
+        slug, seen = product.category, set()
+        while slug and slug not in seen:
+            seen.add(slug)
+            category = self._categories.get(slug)
+            if category is None or not category.parent:
+                return slug
+            slug = category.parent
+        return slug
 
     def category_query(self, query: str, category: str | None = None) -> str | None:
         """Resolve only a whole category alias, never a category word inside a model search."""

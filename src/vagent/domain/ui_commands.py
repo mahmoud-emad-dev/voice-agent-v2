@@ -119,6 +119,19 @@ class OpenCart(_OnSurface):
     type: Literal["open_cart"] = "open_cart"
 
 
+class CartUpdated(_Command):
+    """The agent changed the shop's cart (an accepted offer, a quantity, a removal, a code).
+    The widget shows a short notice and refreshes the store's own cart view, as after the
+    card's Add button. It opens no checkout and changes no widget mode:
+    only the visitor asking opens the cart or the checkout."""
+
+    type: Literal["cart_updated"] = "cart_updated"
+    action: Literal["set_quantity", "remove", "swap_variant", "apply_coupon", "add"]
+    name: str
+    quantity: int
+    product_id: ProductId | None = None
+
+
 class ShowCartProposal(_Command):
     """A confirm card for an exact cart line. Only the visitor's click on it adds the line
     (POST .../cart/proposals/{proposal_id}/confirm); the command itself changes nothing."""
@@ -286,6 +299,7 @@ UICommand = Annotated[
     | HighlightProducts
     | ShowProductPreview
     | OpenCart
+    | CartUpdated
     | ShowCartProposal
     | ShowReturnProposal
     | GoToPage
@@ -301,6 +315,7 @@ UI_COMMAND_TYPES = frozenset(
         "highlight_products",
         "show_product_preview",
         "open_cart",
+        "cart_updated",
         "show_return_proposal",
         "show_cart_proposal",
         "go_to_page",

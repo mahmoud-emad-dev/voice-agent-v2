@@ -14,7 +14,7 @@ from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.checkout import CartOp, CheckoutView
 from vagent.domain.commerce import CommerceError, ItemRef
-from vagent.domain.ui_commands import Navigate
+from vagent.domain.ui_commands import CartUpdated, Navigate
 
 pytestmark = pytest.mark.anyio
 
@@ -130,8 +130,9 @@ async def test_make_it_three_by_name_and_remove_by_line_number() -> None:
     assert [ln["quantity"] for ln in reply["lines"]] == [3, 1] and reply["total"] == 13200
     reply = await call(t, "edit_cart", {"action": "remove", "line": "2"}, "c2")
     assert [ln["name"] for ln in reply["lines"]] == ["Samsung Galaxy S23 Ultra"]
-    (navigate,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
-    assert navigate == Navigate(page="guided_checkout", step="cart")
+    # A notice of the change, never the checkout or another widget mode.
+    (notice,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
+    assert notice == CartUpdated(action="remove", name="Sony WH-1000XM5", quantity=0)
 
 
 async def test_swap_to_another_available_option_keeps_the_quantity() -> None:
@@ -164,9 +165,9 @@ async def test_a_spoken_discount_code_goes_to_the_shop_which_decides() -> None:
     assert missing["error"] == "unknown_option"
     reply = await call(t, "edit_cart", {"action": "apply_coupon", "code": "SAVE10"}, "c3")
     assert (reply["discount"], reply["total"]) == (520, 4680)
-    # The visitor sees the checkout cart with it, as after any other edit.
-    (navigate,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
-    assert navigate == Navigate(page="guided_checkout", step="cart")
+    # A notice of the change, as after any other edit.
+    (notice,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
+    assert isinstance(notice, CartUpdated) and notice.action == "apply_coupon"
 
 
 async def test_review_reads_the_order_back_and_never_places_it() -> None:

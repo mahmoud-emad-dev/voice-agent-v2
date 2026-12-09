@@ -8,6 +8,7 @@ import pytest
 
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cart import CartService
+from vagent.application.interaction import InteractionDispatcher
 from vagent.application.ports import ToolCall
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS, site_vocab
@@ -15,6 +16,7 @@ from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.sessions import Scope, Session, SessionMessage
+from vagent.domain.ui_commands import CartUpdated
 
 CATALOG = load_catalogs(load_sites())["demo-electronics"]
 POLICIES = PolicyBook.model_validate_json(
@@ -63,7 +65,11 @@ class Shop:
         return stored.cart.count
 
 
-@pytest.mark.parametrize("answer", ["yes", "add it", "yes please add it to my cart", "ضيفه للسلة"])
+# "إيه، أضافه": a live transcript's spelling of a spoken "أضفه".
+ANSWERS = ["yes", "add it", "yes please add it to my cart", "ضيفه للسلة", "إيه، أضافه", "ضيفيه"]
+
+
+@pytest.mark.parametrize("answer", ANSWERS)
 async def test_a_clear_yes_in_the_next_turn_adds_the_offer_once(answer: str) -> None:
     shop = Shop()
     sess, pid = await shop.offer()
@@ -71,6 +77,9 @@ async def test_a_clear_yes_in_the_next_turn_adds_the_offer_once(answer: str) -> 
     again, _ = await shop.turn(sess, answer, "confirm_add_to_cart", {"proposal_id": pid})
     assert added["added_to_cart"] is True and added["quantity"] == 1
     assert [(e.kind, e.action) for e in events] == [("cart_edited", "add")]
+    # The page gets a notice with the product, never the checkout.
+    (notice,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(events)
+    assert isinstance(notice, CartUpdated) and notice.product_id == "NB-PH-001"
     # A second yes is not an answer to a new question: nothing is added twice.
     assert again["added_to_cart"] is False and again["reason"] == "not_next_turn"
     assert await shop.count(sess) == 1
@@ -120,17 +129,30 @@ async def test_the_model_cannot_confirm_in_the_turn_that_offered() -> None:
     assert await shop.count(sess) == 0
 
 
-async def test_an_unknown_offer_or_a_later_turn_adds_nothing() -> None:
+async def test_a_later_turn_or_no_open_offer_adds_nothing() -> None:
     shop = Shop()
     sess, pid = await shop.offer()
-    unknown, _ = await shop.turn(
-        sess, "yes", "confirm_add_to_cart", {"proposal_id": "nope12345678"}
-    )
     # The visitor moved on (a turn in between): an old offer needs a new question.
     await shop.turn(sess, "what about headphones", "get_cart", {})
     late, _ = await shop.turn(sess, "yes", "confirm_add_to_cart", {"proposal_id": pid})
-    assert unknown["reason"] == "no_offer" and late["reason"] == "not_next_turn"
+    assert late["reason"] == "not_next_turn"
+    # Nothing was ever offered: a yes adds nothing, whatever id the model sends.
+    fresh = Shop()
+    nothing = await fresh.store.create(Scope(tenant_id="demo", site_id="demo-electronics"))
+    none, _ = await fresh.turn(
+        nothing, "yes", "confirm_add_to_cart", {"proposal_id": "nope12345678"}
+    )
+    assert none["reason"] == "no_offer"
     assert await shop.count(sess) == 0
+
+
+async def test_a_yes_with_a_made_up_offer_id_answers_the_open_offer() -> None:
+    # The model once sent an id it made up from the tool's name and the product.
+    shop = Shop()
+    sess, _ = await shop.offer()
+    made_up = {"proposal_id": "propose_add_to_cart_NB-PH-001_1_"}
+    added, _ = await shop.turn(sess, "yes, add it", "confirm_add_to_cart", made_up)
+    assert added["added_to_cart"] is True and await shop.count(sess) == 1
 
 
 async def test_a_yes_the_model_answers_with_a_fresh_offer_still_adds_the_earlier_one() -> None:

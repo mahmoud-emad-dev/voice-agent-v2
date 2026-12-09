@@ -5,10 +5,10 @@
 const ORANGE = [255, 89, 23];
 const WHITE = [236, 234, 230];
 const TICKS = 64;
-const DISC = 30; // the disc's radius in CSS px
+const DISC = 30; // the disc's radius in CSS px, unless the centre callback gives its own (r)
 
 export class Visualizer {
-  /** @param centre () => {x, y} in CSS px within the canvas (the disc's centre). */
+  /** @param centre () => {x, y, r?} in CSS px within the canvas (the disc's centre and radius). */
   constructor(canvas, levels, state, reduceMotion, kind = "ring", centre = null) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d");
@@ -65,7 +65,7 @@ export class Visualizer {
     const g = this.ctx;
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, w, h);
-    const { x, y } = this.centre?.() ?? { x: w / 2, y: h / 2 };
+    const { x, y, r } = this.centre?.() ?? { x: w / 2, y: h / 2 };
     const phase = this.state();
     const host = c.getRootNode().host;
     const still = phase === "error" || (phase !== "speaking" && host?.hasAttribute("data-muted"));
@@ -77,7 +77,8 @@ export class Visualizer {
     const lv = this.level;
     const rgb = who === "agent" ? ORANGE : WHITE;
     const col = (a, c2 = rgb) => `rgb(${c2[0]} ${c2[1]} ${c2[2]} / ${a})`;
-    const r0 = DISC + 6;
+    const r0 = (r || DISC) + 6;
+    this.scale = r0 / (DISC + 6); // a smaller disc (the workspace dock) keeps its rings close
 
     // Time-based smoothing, so the wave rises with speech and settles slowly at any frame rate.
     const dt = this.prev ? Math.min(0.25, t - this.prev) : 0;
@@ -143,7 +144,7 @@ export class Visualizer {
     g.lineWidth = 1.5;
     for (const [k, a] of [[1, 0.35], [2, 0.16]]) {
       g.strokeStyle = col(a * (0.4 + lv));
-      g.beginPath(); g.arc(x, y, r0 + k * (9 + lv * 14), 0, Math.PI * 2); g.stroke();
+      g.beginPath(); g.arc(x, y, r0 + k * (9 + lv * 14) * this.scale, 0, Math.PI * 2); g.stroke();
     }
   }
 

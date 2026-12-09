@@ -305,7 +305,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     products = [catalog.get(h.id) for h in result.hits]  # the catalog's price and stock
     # A product named in full comes first even when a guessed category or brand left it out
     # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
-    named = catalog.named_in(request.query)
+    named = catalog.search_named(request.query, {p.id for p in valid.products})
     products = list({p.id: p for p in [*named, *products]}.values())[: request.limit]
     # A word the product texts never use ("bluetooth" on headphones under 1000 SAR, none of
     # which says it) matched 0-1 products, and the model told the visitor none existed. In a
@@ -1027,6 +1027,14 @@ def _answered_offer(product_id: str, ctx: ToolContext) -> str | None:
     return None
 
 
+def _latest_open_offer(ctx: ToolContext) -> CartProposal | None:
+    """The newest offer not yet added, made in an earlier turn (not by this very message)."""
+    for offer in reversed(ctx.session.proposals):
+        if not offer.confirmed_with:
+            return offer if offer.asked_in != ctx.message else None
+    return None
+
+
 async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOutput:
     """Add an offered line when the visitor's own next turn says yes to it (voice
     adds with one short confirmation). The server decides from their words, as for an order
@@ -1034,6 +1042,11 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
     revalidated, sent to the shop's cart once, and "added" only when the shop's cart shows it."""
     assert ctx.cart is not None  # the runner checks `requires`
     offer = next((p for p in ctx.session.proposals if p.proposal_id == args.proposal_id), None)
+    if offer is None and (latest := _latest_open_offer(ctx)) is not None:
+        # A made-up or mistyped id ("propose_add_to_cart_KT-220_1_", seen in voice): the
+        # visitor's yes is about the offer still open from an earlier turn, if any; the yes
+        # itself is checked below as always.
+        offer = latest
     if offer is None:
         why: str | None = "no_offer"
     else:
@@ -1058,11 +1071,12 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
             )
         )
     # One key per offer: a repeated yes (or a click after it) is the same effect.
+    assert offer is not None  # why is None only for a found offer
     done = await ctx.cart.confirm(
         _catalog(ctx),
         ctx.session.key,
-        args.proposal_id,
-        f"spoken-{args.proposal_id}",
+        offer.proposal_id,
+        f"spoken-{offer.proposal_id}",
         ctx.commerce,
         ctx.shop_cart,
     )
@@ -1075,7 +1089,14 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
                 cart_count=done.cart.count if done.cart else None,
                 note="The shop's cart has it now. Say so briefly.",
             ),
-            (CartEdited(action="add", name=done.line.name, quantity=done.line.quantity),),
+            (
+                CartEdited(
+                    action="add",
+                    name=done.line.name,
+                    quantity=done.line.quantity,
+                    product_id=done.line.product_id,
+                ),
+            ),
         )
     return ToolOutput(
         ConfirmAddResult(
@@ -1261,7 +1282,11 @@ async def edit_cart(args: EditCartArgs, ctx: ToolContext) -> ToolOutput:
         raise CatalogError("shop_unavailable", "the shop did not take the change") from error
     quantity = 0 if args.action == "remove" else (args.quantity or line.quantity)
     return ToolOutput(
-        _cart_now(view), (CartEdited(action=args.action, name=line.name, quantity=quantity),)
+        _cart_now(view),
+        (
+            # line.product_id is the shop's own id, not a catalog product: the name says it.
+            CartEdited(action=args.action, name=line.name, quantity=quantity),
+        ),
     )
 
 

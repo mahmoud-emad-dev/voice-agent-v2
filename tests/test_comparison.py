@@ -346,3 +346,29 @@ async def test_the_second_after_one_recommendation_is_asked_not_taken_from_the_p
         pair,
     )
     assert "error" not in both
+
+
+async def test_unrelated_products_nobody_named_are_asked_about_not_compared() -> None:
+    # The turn naming the pair was lost; "which one is better for travel?" then
+    # compared headphones with a camera the model took from the page.
+    ps5 = "NB-GC-001"
+    pair = {"product_ids": f"{SONY},{ps5}", "criteria": "price"}
+    sess = session()
+    ctx = ToolContext(
+        site_id="demo-electronics",
+        session=sess,
+        lang="en",
+        message="Which one is better for travel?",
+        catalog=CATALOG,
+    )
+    refused = await call(ToolRunner(COMPARISON_TOOLS, max_rounds=3).for_turn(ctx, VOCAB),
+                         "compare_products", pair)  # fmt: skip
+    assert refused["error"] == "unknown_product" and "ask which products" in refused["hint"]
+    # Asked for by name, a cross-kind comparison is made.
+    names = f"compare the {CATALOG.get(SONY).name.en} and the {CATALOG.get(ps5).name.en}"
+    asked = ToolContext(
+        site_id="demo-electronics", session=sess, lang="en", message=names, catalog=CATALOG
+    )
+    made = await call(ToolRunner(COMPARISON_TOOLS, max_rounds=3).for_turn(asked, VOCAB),
+                      "compare_products", pair)  # fmt: skip
+    assert "error" not in made
