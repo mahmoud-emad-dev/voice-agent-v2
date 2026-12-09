@@ -608,6 +608,57 @@ def test_in_voice_a_model_looked_up_to_be_offered_leaves_the_shops_page_alone(
     assert answered["highlight_products"] == "done"
 
 
+class LateAudioVoice(ScriptedVoice):
+    """A spoken answer about two products whose audio stops for a while between them."""
+
+    async def script(self, conn: Any) -> None:
+        while len(conn.audio) < 5:
+            conn.audio_arrived.clear()
+            await conn.audio_arrived.wait()
+        tone = b"\x00\x10\x00\xf0" * 12000  # 1 s at 24 kHz
+        conn.emit(
+            InputText("show me smartwatches"),
+            ToolCalls((ToolCall("c1", "search_products", self.args),)),
+        )
+        await asyncio.wait_for(conn.replied.wait(), 10)
+        conn.emit(OutputText("The Samsung Galaxy Watch is the cheapest, "), AudioOut(tone))
+        conn.emit(AudioOut(tone), OutputText("and the Apple Watch Series 7 has more apps."))
+        await asyncio.sleep(4)
+        conn.emit(*[AudioOut(tone)] * 4, TurnDone())
+
+
+def test_in_voice_the_next_product_waits_while_the_audio_is_late(tmp_path: Path) -> None:
+    with shop([], tmp_path, voice=LateAudioVoice()) as (page, _):
+        page.evaluate(f"""() => {{ window.seen = []; window.late = 0; setInterval(() => {{
+          const w = {WIDGET}, active = w.effects.active?.id;
+          if (w.voice?.buffering) late += 1;
+          if (active && active !== seen.at(-1)?.id)
+            seen.push({{ id: active, in_silence: !!w.voice?.buffering, after: late }});
+        }}, 20); }}""")
+        page.locator("agent-widget .mic").click()
+        page.wait_for_function("seen.length >= 2", timeout=20000)
+        seen = page.evaluate("seen")
+    assert [s["id"] for s in seen] == ["NB-SW-001", "NB-SW-002"]
+    # The silence came between them: the second waited for the voice to go on.
+    assert seen[0]["after"] == 0 and seen[1]["after"] > 20 and not seen[1]["in_silence"], seen
+
+
+def test_a_paced_set_stands_still_while_the_audio_is_late_and_ends_done(tmp_path: Path) -> None:
+    with shop([[search(category="smartwatches"), "Two watches."]], tmp_path) as (page, _):
+        ask(page, "watches?")
+        ended = page.evaluate(f"""async () => {{
+          const fx = {WIDGET}.effects, ids = ['NB-SW-001', 'NB-SW-002'];
+          let late = true;
+          setTimeout(() => {{ late = false; }}, 900);
+          const pacing = {{ dwell: (i) => (i ? 60000 : 100), paused: () => late }};
+          const run = fx.sequence(ids, 'recommended', pacing, () => {{}}, 'later');
+          while (fx.active?.id !== ids[1]) await new Promise((r) => setTimeout(r, 20));
+          fx.keep(); // the reply is over, with both products shown
+          return run; }}""")
+    assert ended["timing"]["paused_ms"] > 500
+    assert (ended["status"], ended["shown"]) == ("done", ["NB-SW-001", "NB-SW-002"])
+
+
 def test_in_voice_a_dropped_highlight_is_not_told_to_the_model_a_refused_action_is(
     tmp_path: Path,
 ) -> None:
@@ -659,6 +710,18 @@ def test_products_the_shop_cannot_list_are_in_the_chat_and_that_is_no_failure(
     assert listed["status"] == ("failed" if folded else "partial")
     assert listed["shown"] == ([] if folded else ids)
     assert "lists nothing" in listed["detail"]
+
+
+def test_an_empty_bag_that_has_nothing_to_open_is_no_failure(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        acks = page.evaluate(f"""async () => {{
+          const fx = {WIDGET}.effects, out = [];
+          for (const error of ['the cart is empty', 'no cart panel on this screen']) {{
+            fx.host.showCart = async () => ({{ ok: false, error }});
+            out.push((await fx.run({{ type: 'open_cart' }})).status);
+          }}
+          return out; }}""")
+    assert acks == ["skipped", "failed"]
 
 
 def test_a_section_the_shop_cannot_open_is_still_a_failure(tmp_path: Path) -> None:
@@ -1152,6 +1215,40 @@ def test_on_a_phone_the_visitor_types_in_the_bar_and_it_stays_on_the_next_page(
         playwright.expect(widget).to_have_attribute("data-view", "closed")
 
 
+def test_on_a_phone_the_bar_shows_the_whole_reply_with_its_closing_question(
+    tmp_path: Path,
+) -> None:
+    words = "One of these suits you, light to carry and quick enough for every day. " * 3
+    longest = words * 4 + "Which one do you prefer?"
+    replies: list[list[Step]] = [[words + "Which one do you prefer?"], [longest]]
+    with shop(replies, tmp_path, viewport=(390, 844)) as (page, _):
+        page.locator("agent-widget .pill-type").click()
+        reply = page.locator("agent-widget .pill-reply")
+        for reads in ("whole", "scrolls"):
+            page.locator("agent-widget .pill-form input").fill("a laptop?")
+            page.keyboard.press("Enter")
+            playwright.expect(reply).to_contain_text("Which one do you prefer?", timeout=30000)
+            room = reply.evaluate("e => e.scrollHeight - e.clientHeight")
+            assert (room <= 1) if reads == "whole" else (room > 100)
+            assert box(page, ".pill-reply")["y"] > 844 * 0.4  # the shop stays in view
+            reply.evaluate("e => { e.scrollTop = 0; }")
+            top = reply.evaluate(
+                "e => { const r = document.createRange(); r.selectNodeContents(e);"
+                " return r.getBoundingClientRect().top - e.getBoundingClientRect().top; }"
+            )
+            assert 0 < top < 30  # from its first line
+
+
+def test_the_recommended_products_come_first_among_the_cards(tmp_path: Path) -> None:
+    reply = "Take the Apple Watch Series 7, or the Samsung Galaxy Watch (46 mm)."
+    script: list[Step] = [search(category="smartwatches", sort="price_asc"), reply]
+    with shop([script], tmp_path) as (page, _):
+        ask(page, "a watch?")
+        cards = page.locator("agent-widget .strip .card")
+        order = cards.evaluate_all("els => els.map((e) => e.dataset.productId)")
+    assert order == ["NB-SW-002", "NB-SW-001"]
+
+
 def test_on_a_phone_back_and_a_short_swipe_close_the_full_screen_not_the_shops_page(
     tmp_path: Path,
 ) -> None:
@@ -1493,7 +1590,9 @@ def test_on_a_phone_the_guided_checkout_shows_one_step_at_a_time(tmp_path: Path)
         playwright.expect(co.locator(".va-co-where")).to_have_text("Step 1 of 4Items")
 
 
-def test_a_checkout_that_cannot_be_read_is_acked_failed_and_can_be_retried(tmp_path: Path) -> None:
+def test_a_checkout_that_cannot_be_read_is_open_not_failed_and_can_be_retried(
+    tmp_path: Path,
+) -> None:
     with shop([], tmp_path) as (page, _):
         page.evaluate(FAKE_CHECKOUT)
         page.evaluate(f"""() => {{ const api = {WIDGET}.checkout.api, real = api.checkout;
@@ -1501,13 +1600,72 @@ def test_a_checkout_that_cannot_be_read_is_acked_failed_and_can_be_retried(tmp_p
           api.checkout = async (...a) => window.shopDown ? {{ ok: false }} : real(...a); }}""")
         go = f"""() => {WIDGET}.effects.run({{ type: 'navigate', page: 'guided_checkout',
           surface: 'host' }})"""
-        assert page.evaluate(go)["status"] == "failed"  # open, but there is no order to show
+        ack = page.evaluate(go)  # its window is open, so the assistant never says it is not
+        assert (ack["status"], "order not read" in ack["detail"]) == ("partial", True)
         co = page.locator("agent-widget dialog.va-checkout")
         playwright.expect(co.locator(".va-native")).to_be_visible()  # the shop's own checkout
         page.evaluate("() => { window.shopDown = false; }")
         co.locator(".va-retry").click()
         playwright.expect(co.locator(".va-line")).to_have_count(2)
         assert page.evaluate(go)["status"] == "done"
+
+
+def test_a_checkout_read_lost_on_a_weak_connection_is_made_again(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        ack = page.evaluate(f"""async () => {{ const api = {WIDGET}.checkout.api;
+          const real = api.checkout, none = {{ ok: false, status: 0, data: {{}} }};
+          let lost = 2;
+          api.checkout = async (...a) => lost-- > 0 ? none : real(...a);
+          return await {WIDGET}.effects.onCheckout(); }}""")
+        assert ack == {"status": "done"}
+
+
+def test_on_a_phone_the_voices_circle_stays_over_the_checkout(tmp_path: Path) -> None:
+    with shop([], tmp_path, viewport=(390, 844)) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        page.evaluate(f"""async () => {{ const w = {WIDGET}; w.toggle(true);
+          w.voice = {{ active: true, pageMoved() {{}}, send() {{}} }};
+          await w.effects.onCheckout(); w.refresh(); }}""")
+        view = f"() => {WIDGET}.dataset.view"
+        top = f"""() => {{ const r = {WIDGET}.shadowRoot;
+          const box = (s) => r.querySelector(s).getBoundingClientRect(), l = box('.launcher');
+          const at = r.elementFromPoint(l.x + l.width / 2, l.y + l.height / 2);
+          return [!!at.closest('.launcher'), l.bottom <= box('.va-checkout-foot').top]; }}"""
+        assert page.evaluate(view) == "ambient"
+        assert page.evaluate(top) == [True, True]  # on top of the window, clear of its buttons
+        page.locator("agent-widget .launcher").click()
+        assert page.evaluate(view) == "compact"  # mute, end and typing
+        page.locator("agent-widget .pill-close").click()
+        assert page.evaluate(view) == "ambient"
+        playwright.expect(page.locator("agent-widget dialog.va-checkout")).to_be_visible()
+        page.evaluate(f"() => {WIDGET}.checkout.close()")
+        assert page.evaluate(view) == "compact"  # as it was before
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 5])
+def test_on_a_phone_every_product_card_is_whole(tmp_path: Path, count: int) -> None:
+    with shop([], tmp_path, viewport=(390, 844)) as (page, _):
+        boxes = page.evaluate(
+            f"""async (n) => {{ const w = {WIDGET}; w.dataset.look = 'studio';
+          w.toggle(true); w.expand(true);
+          w.addCard({{ kind: 'strip', cards: Array.from({{ length: n }}, (_, i) => ({{
+            product_id: 'P' + i, name: 'Prime Charger (100W, 3 Ports, GaN) ' + i,
+            price: 349, currency: 'SAR', in_stock: true }})) }});
+          await new Promise((r) => setTimeout(r, 300));
+          const strip = w.shadowRoot.querySelector('.strip');
+          const s = strip.getBoundingClientRect();
+          return {{ sideways: strip.scrollWidth > strip.clientWidth + 1,
+            cards: [...strip.children].map((c) => {{ const r = c.getBoundingClientRect();
+              const whole = r.x >= s.x - 1 && r.right <= s.right + 1 && r.width > 100;
+              return [whole, Math.round(r.y)]; }}) }}; }}""",
+            count,
+        )
+        assert not boxes["sideways"]
+        assert all(whole for whole, _ in boxes["cards"])
+        assert len(boxes["cards"]) == count
+        rows = len({y for _, y in boxes["cards"]})
+        assert rows == (1 if count <= 2 else count)  # two side by side, more under each other
 
 
 def test_an_order_whose_answer_was_lost_is_asked_about_again_with_the_same_key(

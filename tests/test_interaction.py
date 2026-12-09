@@ -440,14 +440,15 @@ def test_products_named_from_a_category_browse_are_pointed_at() -> None:
         browse=True,
     )
     d = dispatcher()
-    (shown,) = d.on_events([browse])
+    assert d.on_events([browse]) == []  # it waits for the reply
+    shown, named = d.on_reply("The Samsung Galaxy S23 Ultra is a good pick.", final=True)
     assert isinstance(shown, ShowProducts) and shown.browse and not shown.cards
-    (named,) = d.on_reply("The Samsung Galaxy S23 Ultra is a good pick.", final=True)
     assert isinstance(named, HighlightProducts) and named.product_ids == ["NB-PH-001"]
     assert named.cards and named.cards[0].product_id == "NB-PH-001"  # its card in the chat
     quiet = dispatcher()
     quiet.on_events([browse])
-    assert quiet.on_reply("Here are our phones.", final=True) == []
+    (only,) = quiet.on_reply("Here are our phones.", final=True)
+    assert only.type == "show_products"
 
 
 def named_search(query: str = "Galaxy S23 Ultra", **filters: object) -> ProductsFound:
@@ -538,3 +539,72 @@ def test_in_voice_a_looked_up_model_waits_only_when_the_first_sound_is_reported(
     assert waits.on_events([named_search()]) == []
     assert [c.type for c in waits.on_speech()] == ["show_products", "highlight_products"]
     assert waits.on_speech() == []  # once
+
+
+def whole_category() -> ProductsFound:
+    return ProductsFound(
+        search=SearchFilters(category="smartphones"),
+        product_ids=["NB-PH-001", "NB-PH-002"],
+        total=8,
+        browse=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("asked", "reply", "opens"),
+    [
+        # It asks first, then gives an example: the visitor has not chosen anything yet.
+        (
+            "تقصد أي جوال؟",
+            "أبشر، وش الميزانية اللي في بالك؟ مثلاً عندنا Samsung Galaxy S23 Ultra.",
+            False,
+        ),
+        ("I want a phone", "Sure! What is your budget?", False),
+        ("a phone for photos", "The Samsung Galaxy S23 Ultra is the best. Shall I add it?", True),
+        ("do you sell phones?", "Yes, eight of them are in stock.", True),
+        ("وريني الجوالات", "تفضل. وش ميزانيتك؟", True),  # asked to be shown
+        ("show me phones", "Here they are. What is your budget?", True),
+    ],
+)
+@pytest.mark.parametrize("live", [False, True])
+def test_a_whole_category_opens_only_when_the_reply_does_not_ask_first(
+    asked: str, reply: str, opens: bool, live: bool
+) -> None:
+    d = InteractionDispatcher(
+        catalog=CATALOG,
+        currency="SAR",
+        page=PHONES,
+        live_cues=live,
+        speech_reported=live,
+        asked=asked,
+    )
+    say = d.on_speech if live else d.on_reply
+    say("تبي جوال؟ لحظة. ")  # said before the search: not what decides
+    assert d.on_events([whole_category()]) == []
+    said = "تبي جوال؟ لحظة. "
+    for word in reply.split():
+        said += word + " "
+        say(said)
+    say(said, final=True)
+    assert ("show_products" in [c.type for c in d.commands]) is opens
+
+
+@pytest.mark.parametrize(
+    ("reply", "shows"), [("هل تفضلها رجالية أم نسائية؟", 0), ("هذه مختاراتنا.", 2)]
+)
+def test_looking_around_without_a_need_shows_nothing_while_the_reply_asks(
+    reply: str, shows: int
+) -> None:
+    """A search with nothing in it, one product read, then a question."""
+    d = dispatcher(page=None)
+    found = ProductsFound(search=SearchFilters(), product_ids=["NB-PH-001"], total=1)
+    assert d.on_events([found, ProductViewed(product_id="NB-LP-002")]) == []
+    d.on_reply(reply, final=True)
+    kinds = [c.type for c in d.commands if c.type != "highlight_products"]
+    assert kinds == ["show_products", "show_product_preview"][:shows]
+
+
+def test_a_category_narrowed_by_anything_opens_at_once() -> None:
+    for search in (SEARCH, SearchFilters(category="smartphones", max_price=2000)):
+        found = ProductsFound(search=search, product_ids=["NB-PH-001"], total=1)
+        assert [c.type for c in dispatcher().on_events([found])] == ["show_products"]

@@ -179,15 +179,15 @@ async def test_page_changes_that_did_not_happen_are_told_to_the_model_once() -> 
     await w.browser.wait("turn_done")
     refused = UIAck(seq=0, type="open_quick_view", status="failed",
                     detail="another store dialog is open")  # fmt: skip
-    moved = UIAck(seq=2, type="show_image", status="stale")
+    moved = UIAck(seq=2, type="show_image", status="stale")  # a newer one replaced it
     done = UIAck(seq=1, type="highlight_products", status="done")
     await session.ui_failed([refused, done, moved])
     await session.ui_failed([refused])  # the same command again: told once
     assert await w.stop() == "visitor"
     (note,) = conn.notes
     assert "not the visitor" in note and "open_quick_view (another store dialog is open)" in note
-    assert "show_image" in note and "highlight_products" not in note  # only what did not happen
-    assert "Never say they opened" in note
+    assert "show_image" not in note and "highlight_products" not in note
+    assert "whether they see it" in note
 
 
 async def test_context_echoed_into_a_reply_is_dropped_and_the_answer_kept() -> None:
@@ -819,6 +819,33 @@ async def test_a_widget_mode_change_mid_call_is_told_like_a_page_change(
     await asyncio.wait_for(conn.context_added.wait(), 2)
     assert len(conn.context) == 1
     assert "Widget mode: compact — the widget shows no" in conn.context[0]
+    assert conn.notes == []  # told without asking for a reply
+    await w.stop()
+
+
+async def test_a_product_the_visitor_opens_over_the_page_is_told_but_not_a_step_inside_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from tests.test_page_references import BY_PRICE, listing
+    from vagent.application import voice as voice_module
+    from vagent.domain.page import QuickViewState
+
+    monkeypatch.setattr(voice_module, "PAGE_SETTLE_S", 0.05)
+    monkeypatch.setattr(voice_module, "PAGE_POLL_S", 0.01)
+    w = World()
+    started = listing(BY_PRICE, rev=100)
+    session, conn = await w.start(page=started)
+    preview = QuickViewState(product_id=BY_PRICE[1])
+    await session.page_changed(started.model_copy(update={"rev": 200, "quick_view": preview}))
+    await asyncio.wait_for(conn.context_added.wait(), 2)
+    assert f"Quick view open: {BY_PRICE[1]}" in conn.context[0]  # "this one" is this product
+    specs = preview.model_copy(update={"tab": "specs"})
+    await session.page_changed(started.model_copy(update={"rev": 300, "quick_view": specs}))
+    await asyncio.sleep(0.2)
+    assert len(conn.context) == 1
+    await session.page_changed(started.model_copy(update={"rev": 400}))  # closed
+    await asyncio.sleep(0.2)
+    assert len(conn.context) == 2 and "Quick view open" not in conn.context[1]
     assert conn.notes == []  # told without asking for a reply
     await w.stop()
 

@@ -273,6 +273,10 @@ def build_catalog(
     # In name order, a stable catalog order; ties in the default listing keep it.
     for record in sorted(snapshot.products, key=lambda p: p.name):
         product = _product(record, _deepest(record.categories, parent))
+        if told := words.products.get(product.id):
+            product = product.model_copy(
+                update={"short": told.short, "description": told.description}
+            )
         for value in record.options.get("Color", ()) + record.options.get("color", ()):
             slug = option_slug(value)
             colors.setdefault(slug, Color(slug=slug, name=bilingual(value)))

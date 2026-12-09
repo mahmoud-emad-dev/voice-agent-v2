@@ -469,6 +469,8 @@ export class Effects {
       : this.host?.navigate ? () => this.host.navigate({ type: "navigate", page: "cart" }) : null;
     if (!open) return { status: "failed", detail: "host has no cart" };
     const result = await open();
+    // Nothing to show is not a failure: the agent read the cart itself and says it is empty.
+    if (result?.error === "the cart is empty") return { status: "skipped", detail: result.error };
     return result?.ok === false ? { status: "failed", detail: result.error || "host refused" } : { status: "done", detail: "the shop's cart" };
   }
 
@@ -677,8 +679,10 @@ export class Effects {
     // Done (or the speech it followed ended): the set stays in sight (keep). Cancelled:
     // cancelPresentation already cleared everything.
     if (this.presentation === p) this.keep();
-    if (p.reason) return end(p.reason === "the visitor moved the page" ? "stale" : "cancelled", p.reason);
     const all = p.steps.length === expected;
+    // The reply ended with every product already shown: nothing was cancelled.
+    if (p.reason && !(all && p.reason === "kept")) return end(p.reason === "the visitor moved the page" ? "stale" : "cancelled", p.reason);
+    if (all) why = null;
     if (why) return end(p.steps.length ? "partial" : "stale", `${why}: ${p.steps.length}/${expected} shown`);
     return end(all ? "done" : p.steps.length ? "partial" : "failed", located);
   }

@@ -7,8 +7,9 @@ import pytest
 from tests.test_facts import CATALOG, page, service
 from vagent.application.retrieval.text import normalize
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
-from vagent.application.services.discovery import Discovery, discover
-from vagent.application.services.needs import NEEDS, needs_in, refused_in
+from vagent.application.services.discovery import Discovery, discover, read_request
+from vagent.application.services.needs import NEEDS, for_someone_else, needs_in, refused_in
+from vagent.domain.catalog import Localized
 
 pytestmark = pytest.mark.anyio
 ALL_PHONES = ProductQuery(category="phones", limit=99)
@@ -31,6 +32,13 @@ async def find(catalog: CatalogService, message: str = "", **query: object) -> D
         ("وريني صور الجوال", []),
         ("a lightning cable", []),
         ("a light grey phone", []),
+        ("ابي شي للدراسة", ["study"]),
+        ("a chair for the office", ["work"]),
+        ("earbuds that block office noise", ["noise_cancelling"]),
+        ("افضل جوال عندكم", ["top_model"]),
+        ("best phone for photos", ["camera"]),
+        ("the best price", []),
+        ("جوال رخيص", ["low_price"]),
     ],
 )
 def test_needs_are_read_from_either_language(said: str, needs: list[str]) -> None:
@@ -209,3 +217,48 @@ def test_quiet_speaks_for_noise_cancelling_as_noise_does_but_not_a_quiet_room() 
         )
     ]
     assert speaks == [True, True, False]
+
+
+async def test_a_tablet_with_a_pen_is_a_search_for_tablets() -> None:
+    request = ProductQuery(category="phones-tablets", query="drawing")
+    catalog = CatalogService(CATALOG)
+    for said in ("a tablet with a phone holder", "تابلت مع حامل جوال"):
+        assert read_request(request, said, catalog).category == "tablets"
+
+
+def test_a_set_said_to_be_for_men_is_not_offered_for_a_mother_unless_the_page_says_both() -> None:
+    men, women, both, silent = CATALOG.products[:4]
+    named = [
+        men.model_copy(update={"name": Localized(en="Men\u2019s care set", ar="طقم عناية")}),
+        women.model_copy(update={"name": Localized(en="Women's gift set", ar="طقم نسائي")}),
+        both.model_copy(update={"name": Localized(en="Set for men and women", ar="طقم")}),
+        silent.model_copy(update={"name": Localized(en="Gift set", ar="طقم هدية")}),
+    ]
+    catalog = CatalogService(CATALOG.model_copy(update={"products": named}))
+    assert for_someone_else("طقم هدية للوالدة", named, catalog) == {men.id}
+    assert for_someone_else("a set for my husband", named, catalog) == {women.id}
+    assert for_someone_else("a gift set", named, catalog) == set()
+
+
+def test_a_drawing_need_is_not_read_from_fees() -> None:
+    assert [n.name for n in needs_in("تابلت للرسم")] == ["drawing"]
+    assert needs_in("كم رسوم التوصيل") == ()
+
+
+async def test_the_best_is_a_top_model_in_the_shops_order_and_cheap_is_the_low_priced() -> None:
+    first, second = PHONES[2], PHONES[5]
+    catalog = service(
+        page(first, ("Chip", "Snapdragon 8 Elite")), page(second, ("Chip", "A20 Pro"))
+    )
+    best = await find(catalog, query="best")
+    assert [p.id for p in best.products[:2]] == [first, second] and best.total == 2
+    cheap = [p.price for p in (await find(catalog, query="رخيص")).products]
+    everything = sorted(p.price for p in CATALOG.products if p.id in PHONES)
+    assert cheap == everything[:3]
+
+
+async def test_between_equal_lenses_the_makers_top_phone_leads() -> None:
+    lenses = ("Camera", "50MP main, 12MP ultra wide, 5x telephoto")
+    middle, top = PHONES[0], PHONES[-1]
+    catalog = service(page(middle, lenses), page(top, lenses, ("Chip", "Snapdragon 8 Elite")))
+    assert [p.id for p in (await find(catalog, query="camera")).products[:2]] == [top, middle]

@@ -52,6 +52,7 @@ from vagent.application.services.catalog import (
 from vagent.application.services.discovery import discover, read_request
 from vagent.application.services.needs import Fit, NeedRanking
 from vagent.application.services.product_notes import ProductNotes, product_notes
+from vagent.application.store_profile import says
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.cart import CartLine, CartProposal
 from vagent.domain.catalog import PolicyBook, Product
@@ -77,8 +78,9 @@ from vagent.domain.events import (
     SearchFilters,
     ShopPage,
 )
-from vagent.domain.sessions import Scope
-from vagent.domain.spoken_confirmation import check_reply
+from vagent.domain.picks import Pick
+from vagent.domain.sessions import Scope, SessionMessage
+from vagent.domain.spoken_confirmation import check_reply, classify
 from vagent.domain.workflows import ReturnRequest
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
@@ -173,6 +175,9 @@ class ProductBrief(BaseModel):
     # and those nobody states for it.
     why: list[str] | None = None
     unknown: list[str] | None = None
+    # The store specialists' choice, from published reviews: what it is best for and why.
+    pick: str | None = None
+    goes_with: list[str] | None = None  # names of products bought with it
 
 
 class SearchProductsResult(BaseModel):
@@ -217,7 +222,10 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         message=ctx.message,
     )
     q = found.query
-    products, total, verified = await _live(ctx, found.products, found.total, q)
+    picks = _picks(q, found.products, catalog, ctx)
+    products, total, verified = await _live(
+        ctx, _picks_first(picks, found.products, q, catalog), found.total, q
+    )
     filters = {
         "category": q.category,
         "brand": q.brand,
@@ -249,13 +257,70 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
             total=total,
             listing_total=found.listing_total,
             returned=len(products),
-            products=[_brief(p, catalog, q, ctx.lang, found.fit(p.id)) for p in products],
+            products=[
+                _with_pick(_brief(p, catalog, q, ctx.lang, found.fit(p.id)), picks, catalog)
+                for p in products
+            ],
             not_found=list(found.unsold) or None,
             note=_with_unverified(found.note, verified),
             terms_verified=verified,
         ),
         (event,),
         trace=retrieval_trace(found.ranked) if found.ranked else needs_trace(found.needs),
+    )
+
+
+_BEST = {normalize(w) for w in ("best", "top", "good", "great", "أفضل", "أحسن", "ممتاز", "زين")}
+
+
+def _picks(
+    q: ProductQuery, found: list[Product], catalog: CatalogService, ctx: ToolContext
+) -> dict[str, Pick]:
+    """The specialists' picks for this search, by product, in the order they are offered: those
+    for the use the visitor named, else the general ones. Only of the kind asked for (or the
+    kinds the search found), and only products that pass the request's filters."""
+    kind = q.category or ",".join(dict.fromkeys(p.category for p in found))
+    if ctx.picks is None or not kind:
+        return {}
+    kinds = replace(q, category=kind)
+    said = normalize(f"{ctx.message} {q.query or ''}")
+    fitting = [
+        pick
+        for pick in ctx.picks.pick
+        if (p := catalog.find(pick.product)) and p.in_stock and catalog.matches(p, kinds)
+    ]
+    for_use = [pick for pick in fitting if any(says(said, word) for word in pick.uses)]
+    general = [pick for pick in fitting if not pick.uses]
+    # "tv with a camera" says more than its kind: a general pick must be among what it found.
+    words = normalize(q.query or "").split()
+    if any(word not in _BEST and not catalog.category_slug(word) for word in words):
+        ids = {p.id for p in found}
+        general = [pick for pick in general if pick.product in ids]
+    chosen: dict[str, Pick] = {}
+    for pick in for_use or general:
+        chosen.setdefault(pick.product, pick)
+    return chosen
+
+
+def _picks_first(
+    picks: dict[str, Pick], found: list[Product], q: ProductQuery, catalog: CatalogService
+) -> list[Product]:
+    """Picks lead a listing nobody asked an order of; a product the visitor named leads its own."""
+    named = q.query and (catalog.named_in(q.query) or catalog.spoken(q.query))
+    if named or q.sort not in (None, "relevance", "featured"):
+        return found
+    lead = [catalog.get(product_id) for product_id in picks]
+    return [*lead, *(p for p in found if p.id not in picks)][: q.limit]
+
+
+def _with_pick(
+    brief: ProductBrief, picks: dict[str, Pick], catalog: CatalogService
+) -> ProductBrief:
+    if not (pick := picks.get(brief.id)):
+        return brief
+    others = [p.name.en for i in pick.goes_with if (p := catalog.find(i)) and p.in_stock]
+    return brief.model_copy(
+        update={"pick": f"{pick.best}: {pick.why}", "goes_with": others or None}
     )
 
 
@@ -908,15 +973,42 @@ def _answered_offer(product_id: str, ctx: ToolContext) -> str | None:
     for offer in reversed(ctx.session.proposals):
         if found is None or offer.line.product_id != found.id or offer.confirmed_with:
             continue
-        later = [
-            m.content for m in ctx.session.messages if m.role == "user" and m.at > offer.created_at
-        ]
-        yes = check_reply(
-            offer.created_at, offer.asked_in, ctx.message, ctx.asr_confidence,
-            datetime.now(UTC), later, offer="cart",
-        )  # fmt: skip
-        return offer.proposal_id if yes is None else None
+        return offer.proposal_id if _not_a_yes(offer, ctx) is None else None
     return None
+
+
+def _not_a_yes(offer: CartProposal, ctx: ToolContext) -> str | None:
+    """None when the visitor's words now are a yes to `offer`; else why not. One turn may come
+    in between ("how much is it?") when the yes itself says to add ("yes, add it") and that turn
+    brought up no other product; a bare yes may be the answer to whatever was asked there."""
+    since = [m for m in ctx.session.messages if m.at > offer.created_at]
+    later = [m.content for m in since if m.role == "user" and m.content != offer.asked_in]
+    if (
+        len(later) == 1
+        and not offer.confirmed_with
+        and classify(ctx.message, ctx.asr_confidence, offer="cart") == "explicit"
+        and not _another_product(offer, since, ctx)
+    ):
+        later = []
+    return check_reply(
+        offer.created_at,
+        offer.asked_in,
+        ctx.message,
+        ctx.asr_confidence,
+        datetime.now(UTC),
+        later,
+        offer="cart",
+    )
+
+
+def _another_product(offer: CartProposal, since: list[SessionMessage], ctx: ToolContext) -> bool:
+    """Whether the last turn named, showed or offered a product other than the offered one."""
+    this = {offer.line.product_id}
+    named = {p.id for m in since for p in _catalog(ctx).named_in(m.content)}
+    shown = ctx.session.recommendation
+    if shown is not None and shown.at_message == ctx.session.message_count:
+        named |= set(shown.product_ids)
+    return bool(named - this) or ctx.session.proposals[-1].proposal_id != offer.proposal_id
 
 
 _ID_IN_TEXT = re.compile(r"[A-Za-z]{2}(?:-[A-Za-z]{2})?-\d+")
@@ -1001,18 +1093,7 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
     if offer is None:
         why: str | None = "no_offer"
     else:
-        later = [
-            m.content for m in ctx.session.messages if m.role == "user" and m.at > offer.created_at
-        ]
-        why = check_reply(
-            offer.created_at,
-            offer.asked_in,
-            ctx.message,
-            ctx.asr_confidence,
-            datetime.now(UTC),
-            later,
-            offer="cart",
-        )
+        why = _not_a_yes(offer, ctx)
     if why is not None:
         return ToolOutput(
             ConfirmAddResult(

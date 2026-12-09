@@ -29,7 +29,7 @@ async def test_a_refusal_that_arrives_while_the_model_waits_is_told_with_its_rea
 
 
 async def test_every_status_but_done_and_partial_means_it_did_not_happen() -> None:
-    for status in ("failed", "rejected", "stale", "cancelled", "skipped"):
+    for status in ("failed", "rejected", "stale", "cancelled"):
         page = PageAnswers("s1")
         page.receive("s1", [ack(0, status)])
         assert (await page.outcome([0])).startswith("NOT done"), status
@@ -37,6 +37,13 @@ async def test_every_status_but_done_and_partial_means_it_did_not_happen() -> No
         page = PageAnswers("s1")
         page.receive("s1", [ack(0, status)])
         assert (await page.outcome([0])).startswith("done")
+
+
+async def test_nothing_to_show_is_told_as_its_reason_not_as_a_failure() -> None:
+    page = PageAnswers("s1")
+    page.receive("s1", [ack(0, "skipped", "the cart is empty")])
+    told = await page.outcome([0])
+    assert told.startswith("not opened") and "the cart is empty" in told and "NOT done" not in told
 
 
 async def test_silence_and_another_session_leave_it_unconfirmed_and_are_waited_for_once() -> None:

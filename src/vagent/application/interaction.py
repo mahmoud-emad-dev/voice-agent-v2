@@ -107,6 +107,12 @@ _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
 # said "زيفار رجالي" or just "زيفار" (matched on normalized text).
 _SIZE = re.compile(r"[\s,-]*\b\d+(?:\.\d+)?\s*(?:ml|g|gm|gram|مل|جم|جرام|غرام)$")
 _FOR_WHOM = re.compile(r"\s+(?:for (?:men|women)|(?:ال|لل)?(?:رجالي|نسائي|رجال|نساء))$")
+# The visitor asks to be shown something, on normalized text: the page then goes there at once,
+# whatever the reply still asks ("خلينا نشوف", let's see, is not such a request).
+_SHOW = re.compile(
+    r"\b(?:show|open|browse|display|take me|go to|(?:want|like) to see|(?:can i|let me) see"
+    r"|وريني|ورني|ورينا|اعرض\w*|افتح\w*|فرجني|ودني|خذني|اشوف|تصفح|اتصفح|وين|فين)\b"
+)
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 _QUICK_VIEW: TypeAdapter[QuickViewCommand] = TypeAdapter(QuickViewCommand)
 # Pages the expanded workspace shows itself; any other page asked for is the host's.
@@ -122,6 +128,7 @@ class InteractionDispatcher:
     # Voice: the caller reports the reply's first sound (`on_speech`), so a named model's
     # listing can wait as in a typed turn. False: it is sent at once, as nothing would release it.
     speech_reported: bool = False
+    asked: str = ""  # the visitor's words this turn, as far as they are known
     commands: list[UICommand] = field(default_factory=list)
     # Why each command was sent, aligned with `commands`: "event" (a verified DomainEvent)
     # or "reply_names" (the reply named verified or visible products).
@@ -142,7 +149,10 @@ class InteractionDispatcher:
     _quick_view: bool = False
     _comparison: bool = False
     _cards: list[str] = field(default_factory=list)  # workspace cards sent this turn
-    _held: list[UICommand] = field(default_factory=list)  # a named model's listing, not sent yet
+    _held: list[UICommand] = field(default_factory=list)  # a listing not sent yet
+    _broad: bool = False  # the held one is a whole category: the reply's words decide
+    _said: str = ""  # the reply so far
+    _said_before: str = ""  # what of it came before the held search
     _before: list[str] = field(default_factory=list)  # what the page lists while one is held
 
     def __post_init__(self) -> None:
@@ -161,6 +171,10 @@ class InteractionDispatcher:
         """Commands for one tool call's events; also kept in `commands`."""
         out: list[UICommand] = []
         for event in events:
+            if self._held and self._broad and isinstance(event, ProductViewed):
+                # Details read while choosing what to say: they wait for the reply's words too.
+                self._held += self._for_event(event)
+                continue
             if self._held:
                 shows_it = isinstance(
                     event, CartLineProposed | QuickViewRequested | ComparisonShown
@@ -171,16 +185,30 @@ class InteractionDispatcher:
                     out += self._release_held()
             before = self._shown
             commands = self._for_event(event)
-            if isinstance(event, ProductsFound) and self._names_one_model(event):
+            broad = isinstance(event, ProductsFound) and self._whole_category(event)
+            if broad or (isinstance(event, ProductsFound) and self._names_one_model(event)):
                 self._held, self._before = commands, before
+                self._broad, self._said_before = broad, self._said
             else:
                 out += commands
         self.commands += out
         self.sources += ["event"] * len(out)
         return out
 
-    def on_speech(self) -> list[UICommand]:
-        """Voice: the reply's first sound, or its end without any: what waited is shown now."""
+    def on_speech(self, said: str | None = None, final: bool = False) -> list[UICommand]:
+        """The reply is heard (or has ended, `final`): what waited is shown now. With its words
+        so far (`said`), a whole category waits for the reply to name one of its products, and
+        is not shown when the reply first asks something: the visitor has not chosen yet."""
+        if said is not None:
+            self._said = said
+            if self._held and self._broad and not _SHOW.search(normalize(self.asked)):
+                words = said.removeprefix(self._said_before)
+                question = re.search("[?؟]", words)
+                if not self._names_found(words[: question.start()] if question else words):
+                    if question:
+                        self._drop_held()
+                    if question or not final:
+                        return []
         held = self._release_held()
         self.commands += held
         self.sources += ["event"] * len(held)
@@ -190,7 +218,20 @@ class InteractionDispatcher:
         """Highlight the verified or visible products the reply names; when it names none,
         the products this turn's search listed, in result order. Only the `final` reply
         falls back: a streamed prefix may name them later."""
-        return self.on_speech() + self._for_reply(reply, final)
+        return self.on_speech(reply, final) + self._for_reply(reply, final)
+
+    def _names_found(self, words: str) -> bool:
+        assert self.catalog is not None  # only catalog tools find products
+        return bool(mentioned(words, [self.catalog.find(i) for i in self._found], self.catalog))
+
+    def _whole_category(self, event: ProductsFound) -> bool:
+        """The search asks for a category and nothing else (no words, price, brand, use or order),
+        or for nothing at all: the model looking around before it knows the need."""
+        waits = self.speech_reported or not self.live_cues
+        used = event.search.model_dump(exclude_none=True, exclude_defaults=True)
+        if used.get("sort") == "featured":
+            del used["sort"]
+        return waits and not self.workspace and not event.by_query and set(used) <= {"category"}
 
     def _names_one_model(self, event: ProductsFound) -> bool:
         """The search's words are the first result's own name, with a model number in them, and
@@ -216,6 +257,7 @@ class InteractionDispatcher:
         would have listed are not on it to be pointed at."""
         listed, self._held, self._listing = self._shown, [], None
         self._shown, self._results = self._before, []
+        self._browse, self._browse_ids = False, []
         self._found = [pid for pid in self._found if pid not in listed or pid in self._shown]
 
     def _for_reply(self, reply: str, final: bool) -> list[UICommand]:

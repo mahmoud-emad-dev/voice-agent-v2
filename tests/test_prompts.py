@@ -96,7 +96,9 @@ def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     assert "If they write or speak English" in arabic and "ع / EN" in arabic
     assert "chose English" in english and "If they write or speak Arabic" in english
     assert "Saudi" not in english  # no Arabic replies to give a dialect to
-    # The pointer to the switch only for a message in the other language, never routinely.
-    assert "ع / EN" not in english and "ع / EN" not in render_language(site, "ar", "عندكم؟")
+    # The pointer to the switch only for a message in the other language, never routinely;
+    # otherwise only as the answer to someone who asks for the other language.
+    for routine in (english, render_language(site, "ar", "عندكم؟")):
+        assert "This message is in" not in routine and "if they ask for" in routine
     plain = render_language(site.model_copy(update={"dialect": None}), "ar")
     assert "Saudi" not in plain

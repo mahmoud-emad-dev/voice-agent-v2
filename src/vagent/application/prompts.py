@@ -189,7 +189,9 @@ def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") 
         "Languages: you speak only Arabic and English, never any other language.",
         f"The visitor chose {language} in the chat widget: write and speak every reply, "
         f"the first one included, in {language}, whatever language their message is in.",
-        f"If they write or speak {other} or any other language, still answer in {language}.",
+        f"If they write or speak {other} or any other language, still answer in {language}. "
+        f"You cannot change it yourself: if they ask for {other}, tell them in one short "
+        f"{language} sentence to press the ع / EN button at the top of the chat.",
     ]
     # The pointer to the switch only when this message is in the other language: given as a
     # standing rule, the model added it to most replies, spoken ones included.

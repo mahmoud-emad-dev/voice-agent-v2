@@ -177,9 +177,8 @@ export class GuidedCheckout {
     const before = this.view;
     // A reload resumes past the steps already valid; read before load() saves this visit's state.
     const resuming = !this.resumed && this.step === 0 && !!sessionStorage.getItem(KEY);
-    if (!await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }))) {
-      return { status: "failed", detail: "checkout view unreadable" };
-    }
+    // The window is open and offers a retry: "failed" would have the assistant say it never opened.
+    if (!await this.load(this.read())) return { status: "partial", detail: `checkout open, order not read: ${this.why}` };
     if (wasOpen) this.touch(changedKeys(before, this.view)); // the assistant changed it while open
     // Resume: skip steps already valid (details complete, a delivery option chosen).
     if (resuming) this.step = this.firstOpenStep();
@@ -297,6 +296,17 @@ export class GuidedCheckout {
 
   complete(a) { return FIELDS.every((f) => OPTIONAL.has(f) || (a[f] || "").trim()) && /.+@.+\..+/.test(a.email); }
 
+  /** Reading changes nothing, so a call lost on a weak connection is made again (three in all). */
+  async read() {
+    const started = performance.now();
+    for (let attempt = 1; ; attempt++) {
+      const r = await this.api.checkout("/view", { payment_method: this.payment || "" });
+      const lost = r.status === 0 || r.status === 429 || r.status >= 500;
+      if (r.ok || !lost || attempt === 3 || !this.open || performance.now() - started > 8000) return r;
+      await new Promise((next) => setTimeout(next, attempt * 600));
+    }
+  }
+
   async load(call, failText) {
     this.busy = this.busy || this.t.loading;
     this.render();
@@ -307,6 +317,7 @@ export class GuidedCheckout {
       this.message = "";
       this.save(); // not after a failure: a retry would take it for a reload, and skip steps
     } else {
+      this.why = r.data?.detail?.code || r.data?.code || (r.status ? `http ${r.status}` : "network");
       this.message = failText || this.t.failed;
     }
     this.render();
@@ -398,6 +409,8 @@ export class GuidedCheckout {
   render() {
     const t = this.t;
     const d = this.dialog;
+    const host = d.getRootNode().host;
+    host.style.setProperty("--va-co-foot", "0px");
     // A redraw keeps the field the visitor is typing in, and where.
     const focused = d.querySelector("input:focus");
     const caret = focused && { name: focused.name, start: focused.selectionStart, end: focused.selectionEnd };
@@ -428,7 +441,8 @@ export class GuidedCheckout {
       main.append(alert);
     }
     body.append(this.renderSide());
-    d.append(this.renderFoot());
+    const foot = d.appendChild(this.renderFoot());
+    host.style.setProperty("--va-co-foot", `${foot.offsetHeight}px`); // the voice's circle stands above it
     if (this.busy) d.setAttribute("aria-busy", "true");
     else d.removeAttribute("aria-busy");
     if (caret) {

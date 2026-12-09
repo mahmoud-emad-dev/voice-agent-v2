@@ -5,7 +5,8 @@
   model it could not place the order its own checkout tools place.
 - `department_index`: the store's main sections with their product counts, from the catalog.
 - `StoreGuide`: the store's own words, from its data folder: a short business profile
-  (profile.md, always in context) and guides (skills/, each read only when relevant).
+  (profile.md, always in context), its catalog map (catalog_map.toml) and guides (skills/, each
+  read only when relevant).
 """
 
 import re
@@ -17,7 +18,9 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from vagent.application.context import estimate_tokens
+from vagent.application.retrieval.text import normalize
 from vagent.application.services.catalog import CatalogService
+from vagent.application.services.catalog_map import Kind, catalog_map, load_kinds
 
 MAX_PROFILE_TOKENS = 500
 MAX_GUIDE_TOKENS = 500
@@ -87,10 +90,14 @@ def abilities(offered: Collection[str]) -> tuple[list[str], list[str]]:
     return can, [*cannot, _NEVER]
 
 
-def department_index(catalog: CatalogService) -> str:
+def department_index(catalog: CatalogService, kinds: tuple[Kind, ...] = ()) -> str:
     """The store's main sections, both languages, with how many products each holds and the
     sections inside it. It is in every context and never dropped, so it bounds itself: a
-    large store lists fewer inner sections, then none, and says so."""
+    large store lists fewer inner sections, then none, and says so. A store with its own map
+    (`kinds`) gets that instead, unless the map outgrew its share."""
+    mapped = catalog_map(catalog, kinds)
+    if mapped and estimate_tokens(mapped) <= MAX_INDEX_TOKENS:
+        return mapped
     text = ""
     for inner in (8, 4, 0):
         text = _render_index(catalog, inner)
@@ -143,6 +150,9 @@ class Guide(BaseModel):
     key: str = Field(pattern=r"^[a-z0-9_]{1,40}$")
     when: str = Field(min_length=1, max_length=160)  # one line: when it helps
     departments: list[str] = []  # catalog sections it belongs to; empty: any
+    # What a visitor writes when they mean this subject, in any language; "gift*" also takes
+    # words that begin so. It comes by itself then, on any page and before any product.
+    words: list[str] = []
     text: str = Field(min_length=1)
 
 
@@ -151,6 +161,7 @@ class StoreGuide(BaseModel):
 
     profile: str = ""
     guides: dict[str, Guide] = {}
+    kinds: tuple[Kind, ...] = ()  # the store's catalog map (catalog_map.toml)
 
     @classmethod
     def load(cls, folder: Path) -> StoreGuide:
@@ -167,7 +178,12 @@ class StoreGuide(BaseModel):
                 text = (index.parent / f"{key}.md").read_text(encoding="utf-8").strip()
                 _check_size(f"skills/{key}.md", text, MAX_GUIDE_TOKENS)
                 guides[key] = Guide(key=key, text=text, **entry)
-        return cls(profile=profile, guides=guides)
+        return cls(profile=profile, guides=guides, kinds=load_kinds(folder / "catalog_map.toml"))
+
+    def for_message(self, text: str) -> Guide | None:
+        """The first guide, in the store's own order, whose words the visitor used."""
+        said = normalize(text)
+        return next((g for g in self.guides.values() if any(says(said, w) for w in g.words)), None)
 
     def for_section(self, slug: str | None, parents: Mapping[str, str | None]) -> Guide | None:
         """The guide of a catalog section, else of the nearest section above it."""
@@ -178,6 +194,14 @@ class StoreGuide(BaseModel):
             seen.add(slug)
             slug = parents.get(slug)
         return None
+
+
+def says(said: str, word: str) -> bool:
+    """Whether normalized text holds a word of a store's data file ("gift*": words so begun)."""
+    # Arabic writes "and", "for", "with" and "the" onto the word itself.
+    start = r"(?<!\w)(?:[وف])?(?:ال|لل|بال|ل|ب)?"
+    end = "" if word.endswith("*") else r"(?!\w)"
+    return re.search(start + re.escape(normalize(word.rstrip("*"))) + end, said) is not None
 
 
 def _check_size(name: str, text: str, limit: int) -> None:

@@ -16,7 +16,16 @@ from vagent.application.retrieval.query import (
 from vagent.application.retrieval.service import RetrievalResult, Retriever
 from vagent.application.retrieval.text import normalize
 from vagent.application.services.catalog import CatalogError, CatalogService, ProductQuery
-from vagent.application.services.needs import Fit, NeedRanking, needs_in, rank, refused_in, without
+from vagent.application.services.needs import (
+    Fit,
+    Need,
+    NeedRanking,
+    for_someone_else,
+    needs_in,
+    rank,
+    refused_in,
+    without,
+)
 from vagent.domain.catalog import Product
 
 _ALL = 10_000  # "every allowed product" for the filter stage
@@ -34,6 +43,8 @@ _UNRATED = (
     "no product here has a customer rating, so this is not a rating order: say there are no "
     "ratings yet, and call nothing top-rated, best-selling or popular"
 )
+# What follows comes with the thing asked for: "a tablet with a pen" asks for a tablet.
+_WITH = re.compile(r"\s(?:with|مع)\s")
 _JOINED = re.compile(r"\s[بل](?=[^\W\d_]{4,})")
 
 
@@ -103,7 +114,8 @@ async def discover(
         found = fitted
     elif ranker and request.query and request.sort is None:
         # Exactly to this page's end: what fills a short page is counted in its note.
-        found = await _ranked(replace(request, limit=start + request.limit), catalog, ranker)
+        page = replace(request, limit=start + request.limit)
+        found = await _ranked(page, message, catalog, ranker)
     else:
         found = _listed(whole, catalog)
     if meant := _named_in_message(whole, message, catalog):
@@ -164,16 +176,22 @@ def _fitting(request: ProductQuery, message: str, catalog: CatalogService) -> Di
     if not category:
         return None
     request = replace(request, category=category)
-    needs = needs_in(request.query or "")
+    kinds = {catalog.category_slug(c) or c for c in category.split(",")}
+
+    def needed(text: str) -> tuple[Need, ...]:
+        # "وريني العود" for the oud shelf, "best laptop" in laptops: the category's own name
+        # is not a need of it.
+        words = [w for w in text.split() if catalog.category_query(w) not in kinds]
+        return needs_in(" ".join(words))
+
+    needs = needed(request.query or "")
     if message and (needs or not request.query):
         # The model may leave the need out, or send half of it ("rose" of "a rose perfume for
         # girls"); the visitor's words count when they are about this kind of product only.
         said = extract_filters(message, catalog).categories
-        kinds = {catalog.category_slug(c) or c for c in category.split(",")}
         if set(said) <= kinds:
-            # "وريني العود" for the oud shelf: the category's own name is not a need of it.
-            words = [w for w in message.split() if catalog.category_query(w) not in kinds]
-            needs = tuple(dict.fromkeys([*needs, *needs_in(" ".join(words))]))
+            both = dict.fromkeys([*needs, *needed(message)])
+            needs = tuple(n for n in both if not n.alone or len(both) == 1)
     refused = refused_in(message)  # the model may search the very word they turned down
     needs = tuple(n for n in needs if n.name not in refused)
     if _unsold(request.query, catalog):
@@ -240,6 +258,8 @@ def _kind_needed(query: str, catalog: CatalogService) -> str | None:
     # A word for several kinds ("سماعة": earbuds, headphones, speakers) asks for all of them.
     said = [extract_filters(w, catalog).categories or (catalog.category_query(w),) for w in words]
     kinds = {",".join(filter(None, slugs)) for slugs in said} - {""}
+    if not kinds:  # a kind of two words: "power bank"
+        kinds = {",".join(extract_filters(" ".join(words), catalog).categories)} - {""}
     return kinds.pop() if len(kinds) == 1 else None
 
 
@@ -266,7 +286,9 @@ def _listed(request: ProductQuery, catalog: CatalogService) -> Discovery:
     )
 
 
-async def _ranked(request: ProductQuery, catalog: CatalogService, ranker: Retriever) -> Discovery:
+async def _ranked(
+    request: ProductQuery, message: str, catalog: CatalogService, ranker: Retriever
+) -> Discovery:
     assert request.query
     # First what is allowed, by the authority on it (raises on unknown values).
     valid = catalog.search(replace(request, query=None, sort=None, limit=_ALL))
@@ -282,7 +304,9 @@ async def _ranked(request: ProductQuery, catalog: CatalogService, ranker: Retrie
         source="tool_args",
     )
     allowed = [p.id for p in valid.products]
-    result = await ranker.retrieve(request.query, filters, within=allowed, limit=request.limit)
+    others = for_someone_else(f"{request.query} {message}", valid.products, catalog)
+    suitable = [i for i in allowed if i not in others] or allowed
+    result = await ranker.retrieve(request.query, filters, within=suitable, limit=request.limit)
     # A product named in full comes first even when a guessed category or brand left it out
     # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
     named = catalog.search_named(request.query, set(allowed))
@@ -315,7 +339,8 @@ async def _ranked(request: ProductQuery, catalog: CatalogService, ranker: Retrie
     short = len(products) < min(_FILL_BELOW, len(valid.products))
     if q.category and short and not unsold and not several:
         have = {p.id for p in products}
-        extra = [p for p in valid.products if p.id not in have][: request.limit - len(products)]
+        rest = [p for p in valid.products if p.id not in have and p.id in suitable]
+        extra = rest[: request.limit - len(products)]
         products, filled = [*products, *extra], len(extra)
     note = size_note
     if several:
@@ -346,7 +371,11 @@ async def _ranked(request: ProductQuery, catalog: CatalogService, ranker: Retrie
 
 def _kinds_said(message: str, catalog: CatalogService) -> tuple[str, ...]:
     """The kinds of product the visitor names, also with a preposition written onto the word
-    ("بمكبر صوت")."""
+    ("بمكبر صوت"); what it should come with is not one, unless nothing else is named."""
+    if (main := _WITH.split(message, maxsplit=1)[0]) != message and (
+        said := _kinds_said(main, catalog)
+    ):
+        return said
     said = extract_filters(message, catalog).categories
     return said or extract_filters(_JOINED.sub(" ", f" {message}"), catalog).categories
 

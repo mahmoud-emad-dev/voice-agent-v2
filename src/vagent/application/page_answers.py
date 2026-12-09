@@ -48,7 +48,7 @@ class PageAnswers:
         except TimeoutError:
             self._silent = True
         got = [self._acks[seq] for seq in asked if seq in self._acks]
-        refused = [a for a in got if a.status not in _HAPPENED]
+        refused = [a for a in got if a.status not in _HAPPENED and a.status != "skipped"]
         if refused:
             why = "; ".join(f"{a.type}: {a.detail or a.status}" for a in refused)
             return (
@@ -56,6 +56,9 @@ class PageAnswers:
                 "Say in one short sentence that it could not be done; if the shop's own window "
                 "was in the way, ask them to close it, then offer to try again."
             )
+        if skipped := [a for a in got if a.status == "skipped"]:
+            why = "; ".join(a.detail or a.type for a in skipped)
+            return f"not opened, and not a failure ({why}): say only that reason."
         if len(got) < len(set(asked)):
             return "not confirmed yet: say you are bringing it up, never that it is open or done"
         return "done: it is on their screen now"

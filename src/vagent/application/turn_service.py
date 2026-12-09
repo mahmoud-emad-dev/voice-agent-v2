@@ -81,6 +81,7 @@ from vagent.domain.delegation import DelegationRequest, Fact, VoiceExecutionMode
 from vagent.domain.events import CartLineProposed, DomainEvent, ProductsFound, ProductViewed
 from vagent.domain.memory import Preference
 from vagent.domain.page import PageState, is_stale
+from vagent.domain.picks import PickBook
 from vagent.domain.reviews import ReviewBook
 from vagent.domain.roles import ROLES, ModelTier, RoleProfile
 from vagent.domain.sessions import (
@@ -268,6 +269,7 @@ class TurnService:
         catalogs: Mapping[str, CatalogService] | None = None,
         policies: Mapping[str, PolicyBook] | None = None,
         reviews: Mapping[str, ReviewBook] | None = None,
+        picks: Mapping[str, PickBook] | None = None,
         knowledge: Mapping[str, KnowledgeService] | None = None,
         page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
         tools: ToolRunner | None = None,
@@ -320,6 +322,7 @@ class TurnService:
         self._policies = policies or {}
         self._page_answers: dict[str, PageAnswers] = {}  # by turn id, while its model works
         self._reviews = reviews or {}  # attributed review research, for comparisons
+        self._picks = picks or {}  # the specialists' picks, for searches
         self._knowledge = knowledge or {}
         self._retrieval = retrieval if retrieval is not None else {}
         self._page_policy = page_policy
@@ -912,6 +915,8 @@ class TurnService:
             patience_s=self.execution.tool_timeout_s if work else 0.0,
         )
         dispatcher = self._dispatcher(site, request.page or session.page, tools)
+        if dispatcher is not None:
+            dispatcher.asked = request.message
         sections = self._sections(
             site,
             session,
@@ -1125,6 +1130,7 @@ class TurnService:
             checkout=self._checkout,
             orders=site.checkout == "guided",
             reviews=self._reviews.get(site.site_id),
+            picks=self._picks.get(site.site_id),
             knowledge=self._knowledge.get(site.site_id),
         )
         tools = self._tools.for_turn(
@@ -1290,7 +1296,9 @@ class TurnService:
         layered = self._engines["cheap"].context.budget.keep_categories
         catalog = self._catalogs.get(site.site_id) if tools else None
         if catalog and (
-            categories := department_index(catalog) if layered else catalog.category_context()
+            categories := department_index(catalog, guide.kinds if guide else ())
+            if layered
+            else catalog.category_context()
         ):
             sections.append(
                 ContextSection(
@@ -1301,7 +1309,12 @@ class TurnService:
             ids = ",".join(i for fact in evidence for i in fact.evidence_ids)
             text = "\n\n".join(_policy_text(fact) for fact in evidence)
             sections.append(ContextSection("evidence", "policy", f"shop:{ids}", text))
-        if layered and catalog and guide and (found := _active_guide(guide, catalog, session)):
+        if (
+            layered
+            and catalog
+            and guide
+            and (found := _active_guide(guide, catalog, session, request.message))
+        ):
             source = f"guide:{site.site_id}/{found.key}"
             sections.append(ContextSection("store_guide", "guide", source, found.text))
         if remembered:
@@ -1511,9 +1524,14 @@ def command_ids(command: UICommand) -> list[str]:
     return []
 
 
-def _active_guide(guide: StoreGuide, catalog: CatalogService, session: Session) -> Guide | None:
-    """The store's guide for what is being discussed: the last recommended product's section,
-    else the product or category open on the page."""
+def _active_guide(
+    guide: StoreGuide, catalog: CatalogService, session: Session, message: str
+) -> Guide | None:
+    """The store's guide for what is being discussed: what the visitor's words name, else the
+    last recommended product's section, else the product or category open on the page, else
+    what their previous message named ("a gift", then "you choose")."""
+    if found := guide.for_message(message):
+        return found
     page, made = session.page, session.recommendation
     ids = list(made.product_ids[:1]) if made else []
     if page and page.product:
@@ -1522,7 +1540,10 @@ def _active_guide(guide: StoreGuide, catalog: CatalogService, session: Session) 
     if page and page.category:
         slugs.append(page.category)
     parents = {c.slug: c.parent for c in catalog.catalog.categories}
-    return next((g for slug in slugs if (g := guide.for_section(slug, parents))), None)
+    if found := next((g for slug in slugs if (g := guide.for_section(slug, parents))), None):
+        return found
+    previous = next((m.content for m in reversed(session.messages) if m.role == "user"), "")
+    return guide.for_message(previous)
 
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")

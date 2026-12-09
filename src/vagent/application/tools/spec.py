@@ -41,6 +41,7 @@ from vagent.application.services.docs import DocsService
 from vagent.application.services.knowledge import KnowledgeService
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import DomainEvent
+from vagent.domain.picks import PickBook
 from vagent.domain.reviews import ReviewBook
 from vagent.domain.sessions import Session
 
@@ -104,6 +105,7 @@ class ToolContext:
     orders: bool = True  # the site's checkout is the guided one (Site.checkout), see SiteData
     asr_confidence: float | None = None  # speech recognition's confidence in `message`, if known
     reviews: ReviewBook | None = None  # the shop's attributed review research on product pairs
+    picks: PickBook | None = None  # the store specialists' picks per kind and use
     skills: Mapping[str, Skill] = field(default_factory=dict, repr=False)  # by id
     knowledge: KnowledgeService | None = None  # researched advice, comparisons and findings
     # A budget a search in this turn already applied, per category ("" for none): a later

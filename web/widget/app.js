@@ -432,6 +432,7 @@ class AgentWidget extends HTMLElement {
     // It never shows with the workspace: from expanded the widget first goes back to the view
     // the visitor had, and the checkout opens in the middle of the page beside the chat.
     this.effects.onCheckout = (step, orderId) => {
+      if (!this.checkout.open) this.checkoutBar = false;
       if (this.view() === "expanded") this.expand(false);
       // One overlay at a time: the checkout replaces a preview or comparison (not itself).
       this.overlays.opening("checkout");
@@ -440,6 +441,10 @@ class AgentWidget extends HTMLElement {
       return shown;
     };
     this.ui.launcher.addEventListener("click", () => {
+      if (this.talkingInCheckout()) { // the circle over the checkout opens the small bar there
+        this.checkoutBar = true;
+        return this.refresh();
+      }
       if (this.minimised) return this.minimise(false);
       this.toggle(this.ui.panel.hidden);
     });
@@ -477,7 +482,12 @@ class AgentWidget extends HTMLElement {
       this.fillScreen(true);
     });
     // The chevron puts the typing field away first, then the bar.
-    root.querySelector(".pill-close").addEventListener("click", () => (this.typing ? this.typeInBar(false) : this.toggle(false)));
+    root.querySelector(".pill-close").addEventListener("click", () => {
+      if (this.typing) return this.typeInBar(false);
+      if (!this.talkingInCheckout()) return this.toggle(false);
+      this.checkoutBar = false; // back to the circle: closing the assistant would close the checkout
+      this.refresh();
+    });
     root.querySelector(".pill-type").addEventListener("click", () => this.typeInBar(true));
     this.ui.pillForm.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -973,6 +983,7 @@ class AgentWidget extends HTMLElement {
           break;
         case "assistant_done":
           replyText = event.result.reply;
+          recommended = event.result.ui?.findLast((c) => c.type === "highlight_products" && c.reason === "recommended")?.product_ids ?? [];
           reveal.finish(replyText);
           break;
         case "error":
@@ -983,6 +994,7 @@ class AgentWidget extends HTMLElement {
 
     let failure = null;
     let completed = false;
+    let recommended = [];
     try {
       // Only what never reached the server is sent again by itself (offline, the agent
       // down, a busy answer with Retry-After). A reply that started is never replayed
@@ -1067,6 +1079,7 @@ class AgentWidget extends HTMLElement {
       this.lastTiming = { turn, model_done_to_visible_ms: Math.round(reveal.visibleAt - reveal.completedAt) };
     }
     await chain;
+    this.orderCards(user, recommended);
     // The streaming width was fixed (widget.css); settle to the reply's own size smoothly.
     const wide = reply.offsetWidth;
     reply.classList.remove("streaming");
@@ -1697,6 +1710,7 @@ class AgentWidget extends HTMLElement {
     if (previous && PHONE.matches) sessionStorage.setItem(`vagent:${SITE}:bar`, view === "closed" ? "" : "1");
     if (view !== "compact") this.typing = false;
     this.toggleAttribute("data-typing", !!this.typing);
+    this.toggleAttribute("data-in-checkout", this.talkingInCheckout());
     this.paintBarReply();
     this.holdBack(view);
     if (view !== previous) {
@@ -1762,11 +1776,18 @@ class AgentWidget extends HTMLElement {
    * runtime under all of them: changing view never touches the conversation or voice. */
   view() {
     const preferred = this.preferredView();
+    // On a phone the checkout covers the assistant, so with the voice on
+    // its circle stays over it: the visitor sees it is there, listening or speaking.
+    if (this.talkingInCheckout()) return this.checkoutBar && this.allows("compact") ? "compact" : "ambient";
     // The top-layer dialog owns the screen; the normal placement ladder's compact
     // step is temporary and does not change the visitor's preference or saved position.
     // On a phone the guided checkout is a bottom sheet of its own: the chat sheet folds the same way.
     const covering = this.page?.quick_view && !this.overPreview || this.effects?.comparison?.open || this.checkout?.open && !this.placement.movable;
     return preferred === "standard" && this.allows("compact") && covering ? "compact" : preferred;
+  }
+
+  talkingInCheckout() {
+    return PHONE.matches && !!this.checkout?.open && !!this.voice?.active && this.allows("ambient");
   }
 
   /** The site's views (bootstrap `views`, kept for the next first paint); null: all five. A
@@ -1950,7 +1971,11 @@ class AgentWidget extends HTMLElement {
     const d = this.t.done;
     if (PACED.has(command.type)) return;
     // Products were found, only the shop's page cannot list them: their cards are in the chat.
-    if (outcome?.status === "failed" && command.type === "show_products" && command.cards?.length) return this.toasts.show("info", d.inChat);
+    // With the chat open, or without cards, nothing is said: nobody asked for a page.
+    if (outcome?.status === "failed" && command.type === "show_products") {
+      const chatOpen = ["standard", "expanded"].includes(this.view());
+      return command.cards?.length && !chatOpen ? this.toasts.show("info", d.inChat) : undefined;
+    }
     if (outcome?.status === "failed") return this.toasts.show("error", d.failed);
     if (outcome?.status !== "done" || outcome.deferred) return; // confirmed outcomes only
     let text = null;
@@ -2319,6 +2344,18 @@ class AgentWidget extends HTMLElement {
     this.fillProduct(item, body, card);
     this.ui.log.append(item);
     this.scrollLog();
+  }
+
+  /** The products a reply recommended come first among the turn's cards, in the reply's order
+   * (the search's own order stays for the others). */
+  orderCards(user, ids) {
+    const strip = [...this.ui.log.querySelectorAll(".strip")].at(-1);
+    if (!strip || !(user.compareDocumentPosition(strip) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+    for (const id of ids.toReversed()) {
+      const card = [...strip.children].find((c) => c.dataset.productId === id);
+      if (card) strip.prepend(card);
+    }
+    strip.scrollLeft = 0;
   }
 
   /** A card's picture, name and price (with the old price struck when it is on sale). */

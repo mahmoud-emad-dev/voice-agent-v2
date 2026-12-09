@@ -77,6 +77,7 @@ from vagent.config import (
 )
 from vagent.domain.catalog import Catalog, PolicyBook, Vocabulary
 from vagent.domain.knowledge import KnowledgeBook
+from vagent.domain.picks import PickBook
 from vagent.domain.reviews import ReviewBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import MAX_MESSAGE_CHARS, ModelInfo
@@ -183,6 +184,16 @@ def load_reviews(sites: Mapping[str, Site]) -> dict[str, ReviewBook]:
         path = FIXTURE_DIR / str(site.data) / "reviews.json"
         if site.data and path.exists():
             books[site_id] = ReviewBook.model_validate_json(path.read_text(encoding="utf-8"))
+    return books
+
+
+def load_picks(sites: Mapping[str, Site]) -> dict[str, PickBook]:
+    """The store specialists' picks in each site's data folder (picks.toml, if any)."""
+    books = {}
+    for site_id, site in sites.items():
+        path = FIXTURE_DIR / str(site.data) / "picks.toml"
+        if site.data and path.exists():
+            books[site_id] = PickBook.model_validate(tomllib.loads(path.read_text("utf-8")))
     return books
 
 
@@ -569,6 +580,7 @@ def build_turn_service(
         catalogs=catalogs,
         policies=policies if policies is not None else load_policies(sites),
         reviews=load_reviews(sites),
+        picks=load_picks(sites),
         knowledge=load_knowledge(sites),
         retrieval=retrieval.sites if retrieval else None,
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),

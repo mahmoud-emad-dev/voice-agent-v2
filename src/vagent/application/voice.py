@@ -168,7 +168,9 @@ PAGE_POLL_S = 0.2
 # What makes a page change worth telling: where the visitor is, what the list holds and
 # what the widget itself shows (its mode).
 # The language (the widget's ع / EN switch) is told too: the replies follow it. Highlights,
-# the recent trail and the read time do not change what "the second one" points at.
+# the recent trail and the read time do not change what "the second one" points at. Of an open
+# quick view or comparison only which products it holds counts ("this one"): the agent's own
+# steps inside it (a tab, a picture, a spec) are not news.
 _PAGE_GIST = {
     "lang",
     "view",
@@ -192,7 +194,7 @@ _DONE = {
     "added_to_the_cart": "it is in the cart and they can remove it there themselves",
 }
 # Page command outcomes that mean it did not happen on the visitor's screen.
-_NOT_DONE = frozenset({"failed", "stale", "rejected"})
+_NOT_DONE = frozenset({"failed", "rejected"})
 FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
 
@@ -676,11 +678,18 @@ class VoiceSession:
         self._track(self._tell(outcome))
 
     async def ui_failed(self, acks: Sequence[UIAck]) -> None:
-        """The page did not carry out commands the agent asked for (failed: the shop's own
-        dialog was open; stale: the page had moved; rejected: invalid). Quick view and other
-        page changes run after the reply is heard, so the reply already said they were on
-        screen: the model is told at once, once per command, to put that right."""
-        failed = [a for a in acks if a.status in _NOT_DONE and (a.type, a.seq) not in self._refused]
+        """The page reports commands it did not carry out (failed: the shop's own dialog was
+        open; rejected: invalid). Quick view and other page changes run after the reply is
+        heard, so the model is told at once, once per command. A stale or repeated command is
+        no failure: a newer one took its place, and a note made the agent apologise for a
+        page that was open."""
+        failed = [
+            a
+            for a in acks
+            if a.status in _NOT_DONE
+            and a.detail != "duplicate"
+            and (a.type, a.seq) not in self._refused
+        ]
         if not failed or self._conn is None:
             return
         self._refused.update((a.type, a.seq) for a in failed)
@@ -688,10 +697,10 @@ class VoiceSession:
         with contextlib.suppress(ModelError):
             await self._conn.send_note(
                 "[From the website, not the visitor: these page actions did not happen: "
-                f"{what}. Never say they opened or were done: they are not on their screen. "
-                "Say in one short sentence that it could not be done, and offer to try again; "
-                "if the shop's own window (like the bag) was in the way, ask them to close it "
-                "first.]"
+                f"{what}. If the page context shows it open, it is open: say nothing about "
+                "this. If the shop's own window (like the bag) was in the way, ask them to "
+                "close it first. Otherwise do not apologise: ask in one short sentence "
+                "whether they see it, and offer the other way to get there if they don't.]"
             )
 
     async def _tell(self, outcome: dict[str, Any]) -> None:
@@ -1124,6 +1133,8 @@ class VoiceSession:
                     if not text:
                         continue
                     turn.said.append(text)
+                    if not turn.interrupted:
+                        self._show_held(turn)
                     # With its turn: the browser shows the words once that turn is heard.
                     await self._client.message("said", text=text, turn_id=turn.turn_id)
                 case ToolCalls(calls=calls):
@@ -1397,10 +1408,11 @@ class VoiceSession:
         tools.on_started.append(started)
         tools.on_finished.append(finished)
 
-    def _show_held(self, turn: _Turn) -> None:
-        """Send the listing that waited for the reply's sound, if one did."""
+    def _show_held(self, turn: _Turn, final: bool = False) -> None:
+        """Send the listing that waited for the reply's sound or words, if one did."""
         if turn.dispatcher is not None:
-            self._send_ui(turn, turn.dispatcher.on_speech())
+            turn.dispatcher.asked = turn.user_text
+            self._send_ui(turn, turn.dispatcher.on_speech(turn.reply_text, final))
 
     def _send_ui(self, turn: _Turn, commands: list[UICommand]) -> None:
         if not commands:
@@ -1427,7 +1439,7 @@ class VoiceSession:
         if turn.user_text:
             self._said.append(turn.user_text)
         if not turn.interrupted:  # talked over: their page must not move for the old answer
-            self._show_held(turn)  # nothing was said after the search: shown all the same
+            self._show_held(turn, final=True)  # nothing more is said: shown, unless it asked
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
         self._queue(turn)
         for text in self._typed_echo:  # typed over this reply: shown after its end, in order
@@ -1621,7 +1633,11 @@ async def _close_words(stream: SttStream) -> None:
 
 def _gist(page: PageState | None, *, checkout: bool) -> str | None:
     told = _PAGE_GIST | {"checkout"} if checkout else _PAGE_GIST
-    return page.model_dump_json(include=told) if page is not None else None
+    if page is None:
+        return None
+    opened = page.quick_view and (page.quick_view.product_id, page.quick_view.variant_id)
+    compared = page.comparison and page.comparison.product_ids
+    return f"{page.model_dump_json(include=told)}|{opened}|{compared}"
 
 
 def _ms(start: float | None, end: float | None) -> float | None:

@@ -163,6 +163,15 @@ class CategoryWords(BaseModel):
     aliases: list[str] = []
 
 
+class ProductWords(BaseModel):
+    """What the site says about a product, instead of the shop's own text."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    short: Localized
+    description: Localized
+
+
 class Vocabulary(BaseModel):
     """The words shoppers use for a commerce site's brands and categories, and what it does
     not sell: a synchronized catalog carries only the shop's own names, so Arabic names,
@@ -175,6 +184,8 @@ class Vocabulary(BaseModel):
     # Other spellings of words in product names: {"qc": "quietcomfort"}.
     words: dict[str, str] = {}
     categories: dict[str, CategoryWords] = {}
+    # By product id, for products the shop describes thinly or in one language only.
+    products: dict[str, ProductWords] = {}
     other_brands: list[str] = []
     other_categories: list[str] = []
 

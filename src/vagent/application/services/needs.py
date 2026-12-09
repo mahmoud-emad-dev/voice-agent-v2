@@ -36,8 +36,12 @@ class Need:
     criteria: tuple[Criterion, ...]
     suits: str | None = None  # the shop page's own "who it is for" speaking for it
     told: str | None = None  # the shop's description speaking for it
+    alone: bool = False  # only when nothing more is said: "best for photos" is about photos
 
 
+# The makers' own top lines, by the published chip name.
+_FAST_PHONE = r"8 Elite|A(?:19|20) Pro|Dimensity 9[4-9]|Tensor G5"
+_FAST_COMPUTER = r"\bM[45]\b|Core Ultra [79]|Core i9|Ryzen AI 9"
 _PERFUME = Criterion("product_type", says=r"perfume|mukhallat|oil", supports=True)
 
 
@@ -57,15 +61,18 @@ def _scent(name: str, words: str, says: str) -> Need:
 NEEDS = (
     Need(
         "camera",
-        r"camera|photograph|كاميرا|كاميره|تصوير|يصور|تصور",
+        r"camera|photograph|for photos\b|taking photos|كاميرا|كاميره|تصوير|يصور|تصور",
         (
             Criterion("camera", says=r"telephoto|periscope|\dx", weight=2),
             Criterion("camera_telephoto", weight=2),
             Criterion("camera", says=r"ultra ?-?wide"),
             Criterion("camera_ultrawide"),
             Criterion("camera"),
+            # Lens rows alone put a mid-range phone level with the makers' own best.
+            Criterion("chip", says=_FAST_PHONE, supports=True),
         ),
         r"photo|camera|portrait|zoom",
+        r"photograph|shoot a lot|camera-first|flagship cameras",
     ),
     Need(
         "battery",
@@ -107,7 +114,12 @@ NEEDS = (
     Need(
         "gaming",
         r"gaming|games?\b|gamer|العاب|قيمنق|جيمنج|قيمر",
-        (Criterion("refresh_rate", "more", "Hz", weight=2), Criterion("graphics", weight=2)),
+        (
+            Criterion("refresh_rate", "more", "Hz", weight=2),
+            Criterion("graphics", weight=2),
+            Criterion("graphics", says=r"RTX (?:40[789]0|50[6-9]0|50-series)"),
+            Criterion("chip", says=_FAST_PHONE, weight=2),
+        ),
         r"\bgam(?:e|es|ing|er|ers)\b|ps5|xbox",
     ),
     Need(
@@ -124,6 +136,65 @@ NEEDS = (
             Criterion("charging", "more", "W", weight=2),
         ),
         r"laptop|macbook",
+    ),
+    Need(
+        "study",
+        r"study|student|school|college|universit|دراس|مذاكر|جامع[هي]|مدرس[هي]\b|كلي[هت]|طالب|طلاب",
+        (
+            Criterion("price", "less", supports=True),
+            Criterion("battery_life", "more", "h", supports=True),
+        ),
+        r"\bstud(?:y|ents)\b(?! comfortable)",
+        r"\bstud(?:y|ents)\b",
+    ),
+    Need(
+        "work",
+        r"office\b(?! noise)|business|for work\b|work laptop|شغل\b|عمل\b|مكتب\b|دوام|اجتماع",
+        (Criterion("weight", "less", "g", supports=True),),
+        r"professional|office|spreadsheet|business|meeting",
+        r"\boffice\b|\bbusiness\b|hybrid workers|home-office",
+    ),
+    Need(
+        "programming",
+        r"programm|coding|developer|برمج|مبرمج",
+        (Criterion("chip", says=_FAST_COMPUTER), Criterion("ram", "more", "GB")),
+        r"\bdevelopers?\b|\bcode\b",
+        r"\bdevelopers?\b|\bcoders?\b",
+    ),
+    Need(
+        "editing",
+        r"edit|photoshop|graphic design|designer|render|montage|مونتاج|رندر|جرافيك|مصمم"
+        r"|للتصميم|والتصميم",
+        (Criterion("graphics"), Criterion("chip", says=_FAST_COMPUTER)),
+        r"designer|timeline|visual work|creator",
+        r"(?:photo|video)(?:graphers|s)?,? (?:and (?:photo|video) )?edit|for creators|creative",
+    ),
+    Need(
+        "low_price",
+        r"cheap\b|affordable|inexpensive|budget (?:phone|laptop|option)|رخيص|اقتصادي",
+        (Criterion("price", "less"),),
+    ),
+    Need(
+        "easy_use",
+        r"easy|simple|سهل|بسيط|كبار السن|كبيره? في السن",
+        (),
+        r"large text|first smartphone",
+        r"\beasy to use|\bsimplest\b",
+    ),
+    Need(
+        "top_model",
+        r"(?:best|flagship|(?:most )?powerful|strongest|افضل|احسن|اقوي|فلاقشيب|فلاجشيب)\b"
+        r"(?! (?:price|deal|value|seller|selling|سعر|عرض))",
+        (Criterion("chip", says=f"{_FAST_PHONE}|{_FAST_COMPUTER}"),),
+        told=r"^(?!.*\bwithout\b).*(?<!-)\bflagship\b(?!-| prices| cameras|\.)|\btop\b.*\bmodel\b",
+        alone=True,
+    ),
+    Need(
+        "drawing",
+        r"draw|sketch|handwrit|رسم\b",  # not "رسوم" (fees) or "رسمي" (official)
+        (Criterion("stylus", weight=2), Criterion("stylus", says=r"included")),
+        r"draw|illustrat|sketch|handwrit",
+        r"\bdraw|sketch",
     ),
     Need(
         "for_women",
@@ -214,7 +285,8 @@ def _refused(words: list[str], at: int) -> bool:
 
 def needs_in(text: str) -> tuple[Need, ...]:
     wanted, _ = _said(text)
-    return tuple(n for n in NEEDS if n.name in wanted)
+    found = tuple(n for n in NEEDS if n.name in wanted)
+    return tuple(n for n in found if not n.alone or len(found) == 1)
 
 
 def refused_in(text: str) -> frozenset[str]:
@@ -240,6 +312,27 @@ def without(
     # A refused scent is said of a perfume: mists and sets of the listing follow.
     kept.sort(key=lambda p: not _judge(_PERFUME, p, catalog, {})[0])
     return kept + silent, len(silent)
+
+
+_MEN = re.compile(r"\bmen\b|\bmens\b|رجال")
+_WOMEN = re.compile(r"\bwomen\b|\bwomens\b|\blad(?:y|ies)\b|نسائ|نساء")
+
+
+def for_someone_else(text: str, products: Iterable[Product], catalog: CatalogService) -> set[str]:
+    """The products whose name or page gives them to men only when the text asks for a woman,
+    or the other way round: a gift set for a mother is not a men's care set."""
+    asked = {n.name for n in needs_in(text)} & {"for_women", "for_men"}
+    if len(asked) != 1:
+        return set()
+    wanted, other = (_WOMEN, _MEN) if asked == {"for_women"} else (_MEN, _WOMEN)
+    out = set[str]()
+    for p in products:
+        page = catalog.facts.suits(p.id)
+        said = f"{p.name.en} {p.name.ar} {page.en if page else ''}"
+        said = normalize(re.sub(r"['\u2019]", "", said))
+        if other.search(said) and not wanted.search(said):
+            out.add(p.id)
+    return out
 
 
 def _is_scent(need: Need) -> bool:
@@ -284,11 +377,13 @@ def rank(
                 page = f"the shop's description: {told}"
             if score > before:
                 met += 1
+                if need.alone:  # which of the top models leads is the shop's own order
+                    score = before + 1
             else:
                 unknown |= dict.fromkeys(
                     c.field
                     for c in need.criteria
-                    if catalog.facts.state(product.id, c.field) == "unknown"
+                    if c.field != "price" and catalog.facts.state(product.id, c.field) == "unknown"
                 )
         if score > 0:
             why = (*list(reasons)[:2], page) if page else tuple(reasons)[:3]
@@ -330,6 +425,8 @@ def _judge(
     values = spread[rule]
     below = sum(v < number for v in values) + sum(v == number for v in values) / 2
     share = below / len(values)
+    if rule.field == "price":  # in the result already, and dear is no evidence of cheap
+        return max(0.0, 1 - 2 * share), None
     fact = catalog.facts.get(product.id, rule.field)[0]
     good = share if rule.prefer == "more" else 1 - share
     # Below the middle of the listing the value is no reason to pick it.
@@ -337,5 +434,7 @@ def _judge(
 
 
 def _number(rule: Criterion, product: Product, catalog: CatalogService) -> float | None:
+    if rule.field == "price":
+        return product.price
     facts = catalog.facts.get(product.id, rule.field)
     return facts[0].number if facts and facts[0].unit == rule.unit else None

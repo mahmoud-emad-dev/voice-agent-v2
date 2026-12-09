@@ -6,8 +6,10 @@ import pytest
 
 from vagent.application.context import ContextBudget, ContextSection, assemble, estimate_tokens
 from vagent.application.prompts import PromptRegistry
+from vagent.application.services.catalog import ProductQuery
 from vagent.application.store_profile import (
     MAX_INDEX_TOKENS,
+    Guide,
     StoreGuide,
     abilities,
     department_index,
@@ -89,3 +91,35 @@ def test_guides_load_from_the_store_data_and_match_the_nearest_section(tmp_path:
     index.write_text('["../secrets"]\nwhen = "never"\n')
     with pytest.raises(ValueError, match="bad guide key"):
         StoreGuide.load(tmp_path)
+
+
+def test_a_guide_comes_by_the_visitors_own_words_on_any_page() -> None:
+    gifts = Guide(key="gifts", when="for someone else", words=["هديه", "gift*"], text="Show two.")
+    oud = Guide(
+        key="oud", when="incense", words=["عود", "بخور"], departments=["incense"], text="Show it."
+    )
+    guide = StoreGuide(guides={"gifts": gifts, "oud": oud})
+
+    def key(text: str) -> str | None:
+        return found.key if (found := guide.for_message(text)) else None
+
+    assert key("أبي بخور للبيت") == "oud" and key("وش عندكم بالعود؟") == "oud"
+    assert key("أبي هدية بخور") == "gifts"  # the store's order decides
+    assert key("any GIFTS?") == "gifts"
+    assert key("متى عودة المنتج؟") is None  # a longer word is another word
+
+
+def test_a_store_map_gives_live_counts_and_hides_what_is_not_sold(tmp_path: Path) -> None:
+    (tmp_path / "catalog_map.toml").write_text(
+        '[[kind]]\nname = "Phones"\ncategory = "smartphones"\n'
+        'ask = "main use"\ngoes_with = "charger"\n'
+        '[[kind]]\nname = "Boats"\ncategory = "boats"\n',
+        encoding="utf-8",
+    )
+    catalog = load_catalogs(load_sites())["demo-electronics"]
+    phones = catalog.search(ProductQuery(category="smartphones", limit=999)).products
+    text = department_index(catalog, StoreGuide.load(tmp_path).kinds)
+    low, high = min(p.price for p in phones), max(p.price for p in phones)
+    assert f"- Phones (`smartphones`): {len(phones)}, {low:,.0f}-{high:,.0f};" in text
+    assert "Ask: main use. With: charger" in text and "Boats" not in text
+    assert "- Others: " in text  # what no line covers is still told, never read as not sold

@@ -47,7 +47,9 @@ def shown(
 ) -> ShowProducts:
     page = PageState(view="listing", route="/shop", capabilities=caps)
     event = ProductsFound(search=search, product_ids=IDS, total=2, **found)
-    (show, *_) = InteractionDispatcher(CATALOG, "SAR", page).on_events([event])
+    dispatcher = InteractionDispatcher(CATALOG, "SAR", page)
+    # A whole category waits for the reply: it opens unless the agent asks something first.
+    (show, *_) = dispatcher.on_events([event]) or dispatcher.on_speech("Here they are.", final=True)
     assert isinstance(show, ShowProducts)
     return show
 

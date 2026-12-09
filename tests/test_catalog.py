@@ -15,7 +15,14 @@ from vagent.application.services.catalog import (
     normalize,
 )
 from vagent.bootstrap import load_sites
-from vagent.domain.catalog import BrandWords, Catalog, CategoryWords, Vocabulary
+from vagent.domain.catalog import (
+    BrandWords,
+    Catalog,
+    CategoryWords,
+    Localized,
+    ProductWords,
+    Vocabulary,
+)
 from vagent.domain.commerce import SyncedCategory, SyncedProduct
 
 FIXTURE = Path(__file__).parents[1] / "src" / "vagent" / "fixtures" / "demo-electronics"
@@ -212,6 +219,12 @@ def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
         brands={"samsung": BrandWords(aliases=["سامسونج"])},
         categories={"smartphones": CategoryWords(ar="الجوالات", aliases=["جوال"])},
         other_brands=["Huawei", "هواوي"],
+        products={
+            "P-1": ProductWords(
+                short=Localized(en="A phone for photos.", ar="جوال للتصوير."),
+                description=Localized(en="It has three cameras.", ar="فيه ثلاث كاميرات."),
+            )
+        },
     )
     site = load_sites()["demo-electronics"]
 
@@ -223,6 +236,9 @@ def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
     assert worded.catalog.categories[0].aliases == ["جوال"]
     assert worded.catalog.brands[0].aliases == ["سامسونج"]
     assert worded.catalog.other_brands == ["Huawei", "هواوي"]
+    assert plain.catalog.products[0].short.ar == ""
+    assert worded.catalog.products[0].short.ar == "جوال للتصوير."
+    assert worded.catalog.products[0].description.en == "It has three cameras."
 
 
 def test_a_synchronized_product_sits_in_its_subcategory_and_still_under_the_parent() -> None:

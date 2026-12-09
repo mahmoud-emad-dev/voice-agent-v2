@@ -157,6 +157,35 @@ async def test_a_later_turn_or_no_open_offer_adds_nothing() -> None:
     assert await shop.count(sess) == 0
 
 
+@pytest.mark.parametrize(
+    ("between", "answer", "added"),
+    [
+        ("how much is it?", "yes, add it", True),
+        ("كم سعره؟", "ايه ضيفه", True),
+        ("how much is it?", "yes", False),  # a bare yes may answer whatever was asked there
+        ("what about the Sony WH-1000XM3?", "yes, add it", False),  # which one?
+    ],
+)
+async def test_a_yes_that_says_add_still_counts_after_one_question_about_it(
+    between: str, answer: str, added: bool
+) -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    await shop.turn(sess, between, "get_cart", {})
+    result, _ = await shop.turn(sess, answer, "confirm_add_to_cart", {"proposal_id": pid})
+    assert result["added_to_cart"] is added
+    assert await shop.count(sess) == int(added)
+
+
+async def test_a_yes_that_says_add_is_not_taken_two_turns_later() -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+    for between in ("how much is it?", "is it new?"):
+        await shop.turn(sess, between, "get_cart", {})
+    result, _ = await shop.turn(sess, "yes, add it", "confirm_add_to_cart", {"proposal_id": pid})
+    assert result["reason"] == "not_next_turn" and await shop.count(sess) == 0
+
+
 async def test_a_yes_with_a_made_up_offer_id_answers_the_open_offer() -> None:
     # The model once sent an id it made up from the tool's name and the product.
     shop = Shop()
