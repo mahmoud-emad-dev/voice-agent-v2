@@ -151,6 +151,7 @@ class InteractionDispatcher:
     _cards: list[str] = field(default_factory=list)  # workspace cards sent this turn
     _held: list[UICommand] = field(default_factory=list)  # a listing not sent yet
     _broad: bool = False  # the held one is a whole category: the reply's words decide
+    _lookup: bool = False  # the held one was only looked up: shown when the reply names one
     _said: str = ""  # the reply so far
     _said_before: str = ""  # what of it came before the held search
     _before: list[str] = field(default_factory=list)  # what the page lists while one is held
@@ -185,10 +186,11 @@ class InteractionDispatcher:
                     out += self._release_held()
             before = self._shown
             commands = self._for_event(event)
-            broad = isinstance(event, ProductsFound) and self._whole_category(event)
+            lookup = isinstance(event, ProductsFound) and event.lookup
+            broad = lookup or (isinstance(event, ProductsFound) and self._whole_category(event))
             if broad or (isinstance(event, ProductsFound) and self._names_one_model(event)):
                 self._held, self._before = commands, before
-                self._broad, self._said_before = broad, self._said
+                self._broad, self._lookup, self._said_before = broad, lookup, self._said
             else:
                 out += commands
         self.commands += out
@@ -205,9 +207,10 @@ class InteractionDispatcher:
                 words = said.removeprefix(self._said_before)
                 question = re.search("[?؟]", words)
                 if not self._names_found(words[: question.start()] if question else words):
-                    if question:
+                    drop = question or (final and self._lookup)
+                    if drop:
                         self._drop_held()
-                    if question or not final:
+                    if drop or not final:
                         return []
         held = self._release_held()
         self.commands += held

@@ -659,6 +659,54 @@ def test_a_paced_set_stands_still_while_the_audio_is_late_and_ends_done(tmp_path
     assert (ended["status"], ended["shown"]) == ("done", ["NB-SW-001", "NB-SW-002"])
 
 
+def test_the_product_whose_own_page_is_open_is_never_scrolled_to(tmp_path: Path) -> None:
+    with shop([[search(category="smartwatches"), "Two watches."]], tmp_path) as (page, _):
+        ask(page, "watches?")
+        moved = page.evaluate(f"""async () => {{ const fx = {WIDGET}.effects, out = [];
+          const frame = async () => {{ fx.clear(); scrollTo({{ top: 0, behavior: 'instant' }});
+            const ack = await fx.highlight(['NB-SW-001'], 'referenced');
+            await new Promise((r) => setTimeout(r, 200)); out.push([ack.status, scrollY > 0]); }};
+          document.body.prepend(Object.assign(document.createElement('div'),
+            {{ style: 'height: 2000px' }})); // the photos above it
+          await frame();
+          fx.pageProduct = () => 'NB-SW-001';
+          await frame();
+          return out; }}""")
+    assert moved == [["done", True], ["done", False]]
+
+
+def test_on_a_phone_one_tap_on_the_bars_talk_words_starts_the_voice(tmp_path: Path) -> None:
+    with shop([], tmp_path, voice=LookupVoice(), viewport=(390, 844)) as (page, _):
+        page.evaluate(f"""() => {{ const w = {WIDGET}; w.toggle(false); w.toggle(true);
+          window.started = 0; w.toggleVoice = () => {{ window.started += 1; }}; }}""")
+        words = page.locator("agent-widget .pill-label")
+        playwright.expect(words).to_have_text("Talk to me")
+        words.click()
+        assert page.evaluate("started") == 1
+        playwright.expect(page.locator("agent-widget")).to_have_attribute("data-view", "compact")
+
+
+def test_only_a_refused_request_of_the_visitor_is_shown_as_a_failure(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        shown = page.evaluate(f"""() => {{ const w = {WIDGET}, out = [];
+          w.toasts.show = (kind) => out.push(kind);
+          const said = (command, status, detail) => {{
+            out.length = 0; w.feedback(command, {{ status, detail }}); return out[0] ?? null; }};
+          const page = {{ type: 'navigate', page: 'category' }};
+          const search = {{ type: 'show_products', cards: [] }};
+          return {{
+            asked: said(page, 'failed'), no_such_page: said(page, 'rejected'),
+            asked_category: said({{ ...search, browse: true }}, 'failed'),
+            moved_on: said(page, 'stale'), interrupted: said(page, 'cancelled'),
+            twice: said(page, 'rejected', 'duplicate'), search: said(search, 'failed'),
+            focus: said({{ type: 'focus_spec' }}, 'failed'),
+            highlight: said({{ type: 'highlight_products' }}, 'failed'),
+            cart_notice: said({{ type: 'cart_updated' }}, 'failed') }}; }}""")
+    told = {name for name, kind in shown.items() if kind == "error"}
+    assert told == {"asked", "no_such_page", "asked_category"}
+    assert all(shown[name] is None for name in shown.keys() - told)
+
+
 def test_in_voice_a_dropped_highlight_is_not_told_to_the_model_a_refused_action_is(
     tmp_path: Path,
 ) -> None:

@@ -22,7 +22,7 @@ import asyncio
 import json
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, get_args
 
 import structlog
@@ -54,6 +54,7 @@ _SITE_DATA: tuple[SiteData, ...] = get_args(SiteData)
 _MAX_ERRORS = 4  # validation errors shown to the model per call
 
 
+_LAST_ROUND = "no more tool calls for this message: answer the visitor now from these results"
 _NOT_OFFERED = {"error": "unknown_tool", "hint": "use only the tools offered"}
 
 _Executed = tuple[
@@ -132,6 +133,10 @@ class TurnTools:
         started = time.perf_counter()
         replies = [ToolReply(c.id, c.name, await self._one(c)) for c in calls]
         self.spans.append((started, time.perf_counter()))
+        if self.rounds == self.max_rounds:  # said now: a model told only afterwards went on
+            replies = [
+                replace(r, content={**r.content, "last_round": _LAST_ROUND}) for r in replies
+            ]
         return replies
 
     async def _one(self, call: ToolCall) -> dict[str, Any]:

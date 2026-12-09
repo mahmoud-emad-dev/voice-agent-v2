@@ -170,8 +170,18 @@ NEEDS = (
         r"(?:photo|video)(?:graphers|s)?,? (?:and (?:photo|video) )?edit|for creators|creative",
     ),
     Need(
+        "engineering",
+        r"engineer|autocad|solidworks|revit|cad\b|هندس[هي]|اوتوكاد|سوليدوركس",
+        (
+            Criterion("graphics", says=r"RTX|Radeon RX", weight=2),
+            Criterion("ram", "more", "GB"),
+        ),
+        r"\bcad\b|engineer",
+        r"\bcad\b|engineer",
+    ),
+    Need(
         "low_price",
-        r"cheap\b|affordable|inexpensive|budget (?:phone|laptop|option)|رخيص|اقتصادي",
+        r"cheap\b|affordable|inexpensive|budget (?:phone|laptop|option)|^budget$|رخيص|اقتصادي",
         (Criterion("price", "less"),),
     ),
     Need(

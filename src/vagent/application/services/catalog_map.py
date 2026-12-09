@@ -1,5 +1,5 @@
 """A short map of what a store sells, for the model to know before any search: the kinds of
-product, what to ask about each, and what goes with it.
+product, what decides the choice of each, and what goes with it.
 
 The kinds and the advice are the store's own file (catalog_map.toml in its data folder). The
 counts, price ranges and brands come from the catalog in use, so they never go stale, and a
@@ -26,7 +26,7 @@ class Kind(BaseModel):
 
     name: str = Field(min_length=1, max_length=100)
     category: str = Field(min_length=1)  # category slugs, comma-separated
-    ask: str | None = Field(default=None, max_length=160)  # what decides the choice
+    ask: str | None = Field(default=None, max_length=160)  # what changes the choice
     goes_with: str | None = Field(default=None, max_length=160)
 
 
@@ -57,9 +57,9 @@ def catalog_map(catalog: CatalogService, kinds: tuple[Kind, ...]) -> str:
         rows.append(f"- Others: {also}")
     return (
         "# What the store sells\n"
-        "Each line: kind (`category` for a search): count, prices, main brands. Ask: the question "
-        "when only the kind is named; with a use, a person or a budget, search at once. With: "
-        "goes with it, if they need it. Names and prices of products come only from a search.\n"
+        "Each line: kind (`category` for a search): count, prices, main brands. Matters: what "
+        "changes the choice, and so what is worth asking when they have not said it. With: goes "
+        "with it, if they need it. Names and prices of products come only from a search.\n"
         + "\n".join(rows)
     )
 
@@ -69,10 +69,11 @@ def _row(kind: Kind, slugs: list[str], products: list[Product], catalog: Catalog
     price = f"{low:,.0f}" if low == high else f"{low:,.0f}-{high:,.0f}"
     names = {b.slug: b.name for b in catalog.catalog.brands}
     counted = Counter(p.brand for p in products if p.brand)
-    brands = [names.get(slug, slug) for slug, _ in counted.most_common(_MAX_BRANDS)]
+    # The largest brands, by name: the one with most products first read as the shop's favourite.
+    brands = sorted(names.get(slug, slug) for slug, _ in counted.most_common(_MAX_BRANDS))
     if len(counted) > _MAX_BRANDS:
         brands.append(f"{len(counted) - _MAX_BRANDS} more")
     row = f"- {kind.name} ({', '.join(f'`{s}`' for s in slugs)}): {len(products)}, {price}"
     row += f"; {', '.join(brands)}" if brands else ""
-    row += f". Ask: {kind.ask}" if kind.ask else ""
+    row += f". Matters: {kind.ask}" if kind.ask else ""
     return row + (f". With: {kind.goes_with}" if kind.goes_with else "")

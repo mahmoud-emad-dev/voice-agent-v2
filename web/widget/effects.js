@@ -20,6 +20,17 @@ const SEEN_MAX = 200; // (turn, seq) pairs remembered against a second delivery
 // waits until the first has been seen (a minimum dwell, not a fixed delay: an earlier one that
 // has stood long enough is replaced at once). A highlight of an interrupted turn is dropped.
 export const PACED = new Set(["highlight_products", "highlight_section"]);
+// What a visitor asks for by name. Only these are worth a word when the page refuses them; the
+// rest is the page's own touch (highlights, focus, a search's listing) or a notice of something
+// the server's own record decides (the cart, the order): their failure is only recorded.
+const ASKED = new Set(["navigate", "go_to_page", "open_cart", "open_quick_view", "open_product_page", "show_image", "switch_tab",
+                       "select_variant", "show_comparison", "filter_comparison", "show_cart_proposal", "show_return_proposal"]);
+/** Whether the visitor should hear that this did not happen. Stale, cancelled and skipped are no
+ * failures: something newer took its place. A category asked for counts unless its cards are shown. */
+export function refusedAsk(command, outcome) {
+  if (!["failed", "rejected"].includes(outcome?.status) || outcome.detail === "duplicate") return false;
+  return ASKED.has(command.type) || command.type === "show_products" && !!command.browse && !command.cards?.length;
+}
 const DWELL_MS = 1200;
 const FACTS_MAX = 300;
 /** The products a command is about. */
@@ -499,7 +510,7 @@ export class Effects {
       const shown = page?.view === "product" && (!page.product || page.product.id === command.product_id);
       if (page && !shown) return { status: "failed", detail: "product page not shown" };
       if (!timed) {
-        const element = await this.locate(command.product_id);
+        const element = this.openProduct = await this.locate(command.product_id);
         if (element && this.visible(element)) this.drawRings([{ id: command.product_id, element }], "referenced", 1, false, null, false, true);
       }
     }
@@ -919,6 +930,12 @@ export class Effects {
    * previously framed one keeps a quiet number, no frame. */
   focus(target, reason = "recommended", numbered = true) {
     const before = this.active;
+    // The product whose own page is open is in front of the visitor already: framed where it
+    // is, never scrolled to (on a phone that went past its photos, down to the price).
+    const own = this.pageProduct?.() === target.id;
+    if (own) this.openProduct = target.element;
+    const { top, bottom } = target.element.getBoundingClientRect();
+    if (own && (top >= innerHeight || bottom <= 0)) return { status: "done", detail: "its page is open" };
     const outcome = this.drawRings([target], reason, 1, true, numbered ? target.n : null, true, true);
     if (outcome.status !== "done") return outcome;
     if (before && before.id !== target.id && numbered && before.n != null && before.element.isConnected) {
@@ -1010,6 +1027,7 @@ export class Effects {
   /** Scroll so the card is fully visible inside the free band (centred in it when it fits);
    * no scroll at all when it already is. A card in a sideways carousel is brought into its row first. */
   reveal(element, behavior) {
+    if (element === this.openProduct) return; // its own page: the visitor is in front of it
     let rect = element.getBoundingClientRect();
     if (rect.left < 0 || rect.right > innerWidth) {
       element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });

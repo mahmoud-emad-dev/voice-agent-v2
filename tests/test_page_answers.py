@@ -29,14 +29,18 @@ async def test_a_refusal_that_arrives_while_the_model_waits_is_told_with_its_rea
 
 
 async def test_every_status_but_done_and_partial_means_it_did_not_happen() -> None:
-    for status in ("failed", "rejected", "stale", "cancelled"):
+    for status in ("failed", "rejected"):
         page = PageAnswers("s1")
         page.receive("s1", [ack(0, status)])
         assert (await page.outcome([0])).startswith("NOT done"), status
-    for status in ("done", "partial"):
+    for status in ("stale", "cancelled"):  # replaced by something newer: nobody's failure
         page = PageAnswers("s1")
         page.receive("s1", [ack(0, status)])
-        assert (await page.outcome([0])).startswith("done")
+        assert (await page.outcome([0])).startswith("set aside"), status
+    for status, told in (("done", "done"), ("partial", "partly shown")):
+        page = PageAnswers("s1")
+        page.receive("s1", [ack(0, status)])
+        assert (await page.outcome([0])).startswith(told)
 
 
 async def test_nothing_to_show_is_told_as_its_reason_not_as_a_failure() -> None:
@@ -49,10 +53,10 @@ async def test_nothing_to_show_is_told_as_its_reason_not_as_a_failure() -> None:
 async def test_silence_and_another_session_leave_it_unconfirmed_and_are_waited_for_once() -> None:
     page = PageAnswers("s1")
     page.receive("someone-else", [ack(0, "done")])
-    assert (await page.outcome([0], wait_s=0.01)).startswith("not confirmed")
+    assert (await page.outcome([0], wait_s=0.01)).startswith("requested, not confirmed")
     # The same silent client is not waited for again in this turn.
     again = await asyncio.wait_for(page.outcome([1], wait_s=30), 1)
-    assert again.startswith("not confirmed")
+    assert again.startswith("requested, not confirmed")
 
 
 async def test_what_follows_the_replys_words_is_not_waited_for() -> None:

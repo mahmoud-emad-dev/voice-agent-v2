@@ -373,8 +373,8 @@ async def test_a_model_overlay_reaches_only_its_profile_and_is_traced(tmp_path: 
 async def test_the_model_context_window_caps_the_context_budget() -> None:
     store = InMemorySessionStore(idle_ttl_s=60, max_sessions=10)
     model, records = FakeTextModel(), list[TurnRecord]()
-    # 1800 window - 400 reserved for the reply = 1400 input tokens for ~1020 of policy and site.
-    service = make_service(model, records, store=store, context_window=1800)
+    # 1900 window - 400 reserved for the reply = 1500 input tokens, most of them policy and site.
+    service = make_service(model, records, store=store, context_window=1900)
     session = await store.create(PERFUME)
     now = datetime.now(UTC)
     long = [
@@ -390,7 +390,7 @@ async def test_the_model_context_window_caps_the_context_budget() -> None:
     [record] = records
     recent = next(s for s in record.sections if s.name == "recent")
     assert recent.trimmed == "over total budget" and recent.messages == 4  # of 8
-    assert record.estimated_input_tokens <= 1400
+    assert record.estimated_input_tokens <= 1500
 
 
 class LateUsageModel(FakeTextModel):

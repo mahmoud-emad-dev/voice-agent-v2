@@ -3,7 +3,8 @@ and what the agent recommended for it, older subjects included.
 
 Every write comes from code (validated tool calls and verified events), never from the
 model's text or a summary. Live prices, stock, cart and order stay with the shop: this holds
-product ids and references, and each is read again before anything is stated from it.
+product ids, and of a product whose details were read its lasting facts (a weight, a chip,
+the notes of a scent), so a follow-up question does not start from its name alone.
 """
 
 from typing import Literal
@@ -12,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 MAX_SETS = 5
 MAX_DISCUSSED = 20
+MAX_FACTS_CHARS = 500
 
 
 class _State(BaseModel):
@@ -42,11 +44,13 @@ class TopicSet(_State):
 
 
 class Discussed(_State):
-    """A product whose details were read, and in which turn: a reference, not the facts."""
+    """A product whose details were read, in which turn, and what they said that does not
+    change from one turn to the next. Never its price, stock or options."""
 
     product_id: str
     reason: str = Field(max_length=160)
     fact_refs: tuple[str, ...] = ()
+    facts: str = Field(default="", max_length=MAX_FACTS_CHARS)
 
 
 class ShoppingState(_State):

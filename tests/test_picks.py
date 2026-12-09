@@ -8,6 +8,7 @@ from tests.test_tools import CATALOG, VOCAB, call, session
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
+from vagent.domain.catalog import Product
 from vagent.domain.picks import Pick, PickBook
 
 pytestmark = pytest.mark.anyio
@@ -59,3 +60,52 @@ async def test_a_pick_never_breaks_a_budget_or_an_order_the_visitor_asked_for() 
     assert DEAR.id not in [p["id"] for p in within]
     cheapest = await search("the cheapest phone", sort="price_asc")
     assert cheapest[0]["id"] == CHEAP.id
+
+
+@pytest.mark.parametrize(("product", "paired"), [(DEAR, [CHEAP.name.en]), (CHEAP, None)])
+async def test_what_a_product_goes_with_is_told_with_its_details(
+    product: Product, paired: list[str] | None
+) -> None:
+    ctx = ToolContext(
+        site_id="demo-electronics", session=session(), lang="en", catalog=CATALOG, picks=BOOK
+    )
+    tools = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    details = await call(tools, "get_product", {"product_id": product.id})
+    assert details.get("goes_with") == paired
+
+
+def use(product: str, best: str, uses: list[str], **more: Any) -> Pick:
+    return pick(product, best, uses, []).model_copy(update=more)
+
+
+LEVELS = PickBook(
+    pick=[
+        use(DEAR.id, "best overall", []),
+        use(DEAR.id, "strong for games", ["game*"], type="use_case", trade_off="heavy"),
+        use(PHONES[1].id, "games for less", ["game*"], type="use_case"),
+        use(CHEAP.id, "cheap", ["cheap"], type="budget", avoid=["camera"]),
+    ]
+)
+
+
+async def test_a_need_no_pick_covers_is_not_answered_with_the_general_picks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "A cheap phone" was answered with the dearest one, a general pick."""
+    monkeypatch.setitem(globals(), "BOOK", PickBook(pick=LEVELS.pick[:1]))
+    assert (await search("a cheap phone"))[0]["id"] == CHEAP.id
+
+
+async def test_a_use_comes_before_a_level_and_cheap_puts_its_cheaper_pick_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(globals(), "BOOK", LEVELS)
+    first, second, *_ = await search("a cheap phone for games")
+    assert [first["pick"], second["pick"]] == [
+        "games for less: A reviewer said so.",
+        "strong for games: A reviewer said so.",
+    ]
+    assert second["trade_off"] == "heavy"
+    assert "pick" in (await search("a cheap phone"))[0]
+    ruled_out = (await search("a cheap phone, camera first"))[0]
+    assert not ruled_out.get("pick", "").startswith("cheap")

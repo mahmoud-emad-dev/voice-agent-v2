@@ -7,7 +7,7 @@
 import { productImage, useImageHost } from "./media.js";
 import { COMPARISON, Comparison } from "./comparison.js";
 import { GuidedCheckout } from "./checkout.js";
-import { Effects, PACED, QUICK_VIEW, configureLook } from "./effects.js";
+import { Effects, PACED, QUICK_VIEW, configureLook, refusedAsk } from "./effects.js";
 import { HighlightCues, mentions, textPacing, textQuickCues } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
@@ -431,6 +431,7 @@ class AgentWidget extends HTMLElement {
     // The guided checkout is the last step of an order, a view of its own.
     // It never shows with the workspace: from expanded the widget first goes back to the view
     // the visitor had, and the checkout opens in the middle of the page beside the chat.
+    this.effects.pageProduct = () => this.page?.product?.id;
     this.effects.onCheckout = (step, orderId) => {
       if (!this.checkout.open) this.checkoutBar = false;
       if (this.view() === "expanded") this.expand(false);
@@ -474,11 +475,16 @@ class AgentWidget extends HTMLElement {
     });
     this.ui.minimise.addEventListener("click", () => { this.autoCompacted = false; this.minimise(true); });
     // A phone has no standard view: the bar's disc is the microphone, the
-    // rest of it opens the full-screen assistant, and its × leaves (ambient with voice on).
+    // rest of it (or a swipe up) opens the full-screen assistant, and its × leaves (ambient with voice on).
     // Folded to the disc alone, or with no words beside it, the disc opens the assistant.
     this.ui.pillOpen.addEventListener("click", (e) => {
       if (!PHONE.matches) return this.minimise(false);
-      if (e.target.closest(".pill-dot") && this.api.voice && this.ui.pillLabel.offsetWidth) return this.toggleVoice();
+      const says = this.ui.pillLabel.offsetWidth && !this.ui.mic.hidden;
+      // With the voice off its words are "Talk to me": one tap on them talks.
+      // By place: the bar captures the pointer (it can be swiped), which hides the click's target.
+      const hit = this.shadowRoot.elementFromPoint(e.clientX, e.clientY);
+      const talk = hit?.closest(".pill-dot") || !this.voice?.active && this.phase() === "idle" && hit?.closest(".pill-label");
+      if (talk && says && this.api.voice) return this.toggleVoice();
       this.fillScreen(true);
     });
     // The chevron puts the typing field away first, then the bar.
@@ -1372,15 +1378,11 @@ class AgentWidget extends HTMLElement {
       this.scrollLog();
       return item;
     };
-    // A change the page did not make (failed, stale, rejected) is told to the live call
-    // too: quick view runs after the reply is heard, so the reply already said it was shown.
-    // Not a highlight: the page's own touch, dropped whenever a newer one or the visitor's
-    // move takes over. The model never spoke of it, and broke off to say its sentence again.
-    // Nor the listing of products a search found: their cards are in the chat, and nobody asked
-    // for the page. A section the visitor asked to see has no cards: that one is told.
-    const quiet = (a) => PACED.has(a.type) || a.type === "show_products" && (a.status === "stale" || a.cards_visible != null);
-    const refused = (acks) => {
-      const failed = acks.filter((a) => !quiet(a) && ["failed", "stale", "rejected"].includes(a.status)).map(cleanAck);
+    // Told to the live call too: quick view runs after the reply is heard, so the reply already
+    // said it was shown. Only what the visitor asked for (refusedAsk): told of a dropped
+    // highlight, the model broke off a good answer to apologise.
+    const refused = (msg, acks) => {
+      const failed = acks.filter((a) => refusedAsk(msg.commands[a.seq - msg.seq], a)).map(cleanAck);
       if (failed.length) this.voice?.send({ type: "ui_failed", acks: failed });
     };
     const timedUI = (msg) => {
@@ -1439,7 +1441,7 @@ class AgentWidget extends HTMLElement {
         }));
       });
       Promise.all(jobs).then((acks) => {
-        refused(acks);
+        refused(msg, acks);
         return this.api.ack(turn, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
       }).catch(() => {});
     };
@@ -1583,7 +1585,7 @@ class AgentWidget extends HTMLElement {
         });
         // Delivery is not execution: the server learns what the page actually did.
         chain = chain.then(() => {
-          refused(acks);
+          refused(msg, acks);
           return this.api.ack(msg.turn_id, sessionStorage.getItem(this.sessionKey), acks.map(cleanAck));
         }).catch(() => {});
       },
@@ -1971,12 +1973,10 @@ class AgentWidget extends HTMLElement {
     const d = this.t.done;
     if (PACED.has(command.type)) return;
     // Products were found, only the shop's page cannot list them: their cards are in the chat.
-    // With the chat open, or without cards, nothing is said: nobody asked for a page.
-    if (outcome?.status === "failed" && command.type === "show_products") {
-      const chatOpen = ["standard", "expanded"].includes(this.view());
-      return command.cards?.length && !chatOpen ? this.toasts.show("info", d.inChat) : undefined;
+    if (outcome?.status === "failed" && command.type === "show_products" && command.cards?.length) {
+      return ["standard", "expanded"].includes(this.view()) ? undefined : this.toasts.show("info", d.inChat);
     }
-    if (outcome?.status === "failed") return this.toasts.show("error", d.failed);
+    if (refusedAsk(command, outcome)) return this.toasts.show("error", d.failed);
     if (outcome?.status !== "done" || outcome.deferred) return; // confirmed outcomes only
     let text = null;
     if (command.type === "show_products") {

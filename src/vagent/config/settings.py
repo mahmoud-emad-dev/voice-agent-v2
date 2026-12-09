@@ -143,23 +143,24 @@ class TurnSettings(_Group):
 class ContextSettings(_Group):
     """How a turn's context is built. Budgets are estimated tokens (see application/context).
 
-    Over the total budget the assembler drops page context first, then older recent turns
-    (keeping at least `min_recent_messages`), then the session summary. Policy and the
-    current message are never dropped.
+    What goes first over the total budget: ContextBudget in application/context. Policy, the
+    store profile and the current message are never dropped.
     """
 
     # ctx_v2: the store's main sections are permanent (a short index, never dropped), and the
     # store's guide for the section being discussed is added when it fits.
     policy_version: Literal["ctx_v1", "ctx_v2"] = "ctx_v1"
-    # Keep and send what the visit is about (subject, limits, recommendations of older
+    # Keep and send what the visitor was recommended and offered (recommendations of older
     # subjects too), apart from the page.
     shopping_state: bool = False
-    recent_max_messages: int = Field(default=10, ge=0)
+    # Twelve turns word for word. Real conversations rarely pass that and their messages are
+    # short, while a summary costs about 4 s before the reply and loses the exact words.
+    recent_max_messages: int = Field(default=24, ge=0)
     min_recent_messages: int = Field(default=2, ge=0)
-    total_budget_tokens: int = Field(default=4000, gt=0)
+    total_budget_tokens: int = Field(default=8000, gt=0)
     site_budget_tokens: int = Field(default=250, gt=0)
     summary_budget_tokens: int = Field(default=400, gt=0)
-    recent_budget_tokens: int = Field(default=1500, gt=0)
+    recent_budget_tokens: int = Field(default=2000, gt=0)
     page_budget_tokens: int = Field(default=600, gt=0)
     memory_budget_tokens: int = Field(default=200, gt=0)
 
@@ -247,8 +248,9 @@ class SessionSettings(_Group):
     # checked at load); a turn that still outlives it cannot write (its writes are fenced).
     lease_ttl_s: float = Field(default=120, gt=0)
     summary_prompt_version: str = Field(default="summary_v2", pattern=r"^[a-z0-9_]+$")
-    summary_trigger_tokens: int = Field(default=1200, gt=0)
-    keep_recent_messages: int = Field(default=6, ge=2)
+    # Below `context.recent_budget_tokens`: older messages are summarized, never just cut.
+    summary_trigger_tokens: int = Field(default=1800, gt=0)
+    keep_recent_messages: int = Field(default=12, ge=2)
 
 
 class IdentitySettings(_Group):

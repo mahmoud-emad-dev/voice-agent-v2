@@ -7,6 +7,7 @@ import pytest
 from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.ports import UnknownSession
 from vagent.application.sessions import SummaryPolicy
+from vagent.config.settings import Settings
 from vagent.domain.sessions import Scope, SessionMessage, SessionSummary
 from vagent.domain.turns import Message
 
@@ -75,3 +76,20 @@ def test_the_summary_policy_folds_older_messages_past_a_threshold(
     ]
 
     assert policy.messages_to_fold(messages) == fold
+
+
+def test_by_default_an_ordinary_conversation_is_kept_word_for_word() -> None:
+    settings = Settings(_env_file=None)
+    context, sessions = settings.context, settings.sessions
+    policy = SummaryPolicy(
+        context.recent_max_messages, sessions.summary_trigger_tokens, sessions.keep_recent_messages
+    )
+    turn = [
+        Message(role="user", content="ابغى لابتوب للدراسة خفيف وما يزيد عن ٣٥٠٠ ريال"),
+        Message(role="assistant", content="عندك خيارين مناسبين للدراسة ضمن ميزانيتك. " * 3),
+    ]
+
+    assert policy.messages_to_fold(turn * 12) == 0
+    assert policy.messages_to_fold(turn * 13) == 14
+    # Messages too long to send are summarized before the budget would cut them unseen.
+    assert sessions.summary_trigger_tokens < context.recent_budget_tokens

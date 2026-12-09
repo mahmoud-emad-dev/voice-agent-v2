@@ -19,6 +19,7 @@ from vagent.domain.page import CheckoutState, PageState
 from vagent.domain.sessions import Session
 from vagent.domain.shopping import (
     MAX_DISCUSSED,
+    MAX_FACTS_CHARS,
     MAX_SETS,
     Constraints,
     Discussed,
@@ -27,7 +28,7 @@ from vagent.domain.shopping import (
 )
 
 SHOWN_IDS = 3  # of an older subject
-SHOWN_DETAILS = 5
+SHOWN_DETAILS = 4  # products whose facts are repeated to the model: the last ones read
 
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹٫", "01234567890123456789.")  # noqa: RUF001
 _NUMBER = re.compile(r"\d+(?:[,٬]\d{3})*(?:\.\d+)?")
@@ -47,7 +48,15 @@ def after_turn(
     """The state after a turn; the same object when the turn changed nothing."""
     done = [c for c in calls if c.status == "ok"]
     searches = [c.args for c in done if c.name == "search_products" and c.args]
-    viewed = [e.product_id for c in done for e in c.events if isinstance(e, ProductViewed)]
+    known = {d.product_id: d.facts for d in state.discussed}
+    read: dict[str, str] = {}
+    for call in done:
+        for pid, facts in _compared(call.result or {}).items():
+            # A comparison's few rows never replace the whole details of a product.
+            read[pid] = read.get(pid) or known.get(pid) or facts
+        for event in call.events:
+            if isinstance(event, ProductViewed):
+                read[event.product_id] = _lasting_facts(call.result or {})
     topic = _topic(searches, recommended, catalog) or state.topic_id
     constraints = state.constraints
     if topic != state.topic_id:  # back to an earlier subject: with its own limits
@@ -70,9 +79,12 @@ def after_turn(
         # One set per subject, the latest: an older one would only blur "the second one".
         sets = (*(s for s in sets if s.topic_id != topic), made)[-MAX_SETS:]
     discussed = state.discussed
-    for pid in dict.fromkeys(viewed):
+    for pid, facts in read.items():
         entry = Discussed(
-            product_id=pid, reason="details read", fact_refs=(f"get_product:{pid}@{turn_id}",)
+            product_id=pid,
+            reason="details read",
+            fact_refs=(f"details:{pid}@{turn_id}",),
+            facts=facts,
         )
         discussed = (*(d for d in discussed if d.product_id != pid), entry)[-MAX_DISCUSSED:]
     changed = state.model_copy(
@@ -86,6 +98,40 @@ def after_turn(
     if changed == state:
         return state
     return changed.model_copy(update={"revision": state.revision + 1})
+
+
+def _lasting_facts(result: dict[str, object]) -> str:
+    """What a product's details said that a later turn may still state, in one line."""
+    specs, box, limits = result.get("specs"), result.get("in_box"), result.get("limits")
+    parts = [f"{k}: {v}" for k, v in specs.items()] if isinstance(specs, dict) else []
+    if isinstance(box, list) and box:
+        parts.append(f"in the box: {', '.join(map(str, box))}")
+    if isinstance(limits, list) and limits:
+        parts.append(f"limit: {limits[0]}")
+    if not parts and (summary := result.get("summary")):
+        parts = [str(summary)]
+    return _joined(parts)
+
+
+def _compared(result: dict[str, object]) -> dict[str, str]:
+    """What a comparison said of each of its products."""
+    ids, rows = result.get("product_ids"), result.get("rows")
+    if not isinstance(ids, list) or not isinstance(rows, list):
+        return {}
+    facts: dict[str, list[str]] = {str(i): [] for i in ids}
+    for row in rows:
+        for pid, value in zip(facts, row.get("values") or (), strict=False):
+            if value and (label := row.get("label")):
+                facts[pid].append(f"{label}: {value}")
+    return {pid: _joined(parts) for pid, parts in facts.items() if parts}
+
+
+def _joined(parts: Sequence[str]) -> str:
+    kept: list[str] = []
+    for part in (" ".join(p.split()) for p in parts):  # whole facts only: half of one misleads
+        if len("; ".join([*kept, part])) <= MAX_FACTS_CHARS:
+            kept.append(part)
+    return "; ".join(kept)
 
 
 def named_in(reply: str, calls: Sequence[ToolExecution], catalog: CatalogService) -> list[str]:
@@ -120,32 +166,35 @@ def named_in(reply: str, calls: Sequence[ToolExecution], catalog: CatalogService
 def render_shopping(
     session: Session, page: PageState | None, catalog: CatalogService | None
 ) -> str:
-    """The state as the model reads it; empty when there is nothing to say."""
+    """The state as the model reads it; empty when there is nothing to say.
+
+    Only what the conversation's own words do not hold: product ids in the order they were
+    recommended, the lasting facts of the last products read, an offer still waiting, the
+    checkout step. Not the subject or the limits:
+    they came from the model's searches, so "back to the phone" was read against "subject
+    now: chargers" and a brand the model had tried became something the visitor asked for.
+    """
     state = session.shopping or ShoppingState()
-    lines = []
-    if state.topic_id or _limits(state.constraints):
-        asked = _limits(state.constraints)
-        lines.append(
-            f"subject now: {state.topic_id or 'open'}" + (f"; asked: {asked}" * bool(asked))
-        )
     now = _latest(state, state.topic_id)
     recent = None
     if now:
         ago = max(0, session.message_count - now.at_message) // 2
         recent = RecentSet(now.ordered_ids, ago) if ago <= SALIENT_TURNS else None
-    lines += recommended_lines(recent, catalog)
+    lines = recommended_lines(recent, catalog)
     for made in reversed(state.recommendation_sets):
         if made is now and recent:
             continue
-        limits = _limits(made.constraints)
         names = ", ".join(_name(i, catalog) for i in made.ordered_ids[:SHOWN_IDS])
-        asked = f" ({limits})" if limits else ""
+        lines.append(f"recommended earlier for {made.topic_id or 'another subject'}: {names}")
+    if lines:
+        lines.insert(0, "which of these the visitor means now is in their own words, not here")
+    if read := [d for d in state.discussed if d.facts][-SHOWN_DETAILS:]:
         lines.append(
-            f"recommended earlier for {made.topic_id or 'another subject'}{asked}: {names}"
+            "product details you already read here, from the store: state them as they are. "
+            "Their price, stock and options can change, and a fact missing here is not a no: "
+            "read the product again for those:"
         )
-    if state.discussed:
-        ids = ", ".join(d.product_id for d in state.discussed[-SHOWN_DETAILS:])
-        lines.append(f"details read earlier (read again before stating a fact): {ids}")
+        lines += [f"- {_name(d.product_id, catalog)}: {d.facts}" for d in reversed(read)]
     if offer := _open_offer(session):
         lines.append(offer)
     if page and page.checkout and page.checkout.open:
@@ -215,15 +264,6 @@ def _merged(held: Constraints, args: dict[str, object], said: set[float]) -> Con
 def _numbers(words: str) -> set[float]:
     found = _NUMBER.findall(words.translate(_DIGITS))
     return {float(re.sub(r"[,٬]", "", n)) for n in found}
-
-
-def _limits(c: Constraints) -> str:
-    out = [*c.brands]
-    if c.price_min is not None:
-        out.append(f"from {c.price_min:g}")
-    if c.price_max is not None:
-        out.append(f"up to {c.price_max:g}")
-    return ", ".join([*out, *c.use_cases])
 
 
 def _name(product_id: str, catalog: CatalogService | None) -> str:

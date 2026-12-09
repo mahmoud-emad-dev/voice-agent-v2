@@ -44,13 +44,13 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 import structlog
 
-from vagent.application.context import page_update
+from vagent.application.context import guide_note, language_button_note, page_update
 from vagent.application.delegation import TOOL_NAME, Delegations, Job, Repeat, declaration
 from vagent.application.grounding import unsupported_numbers
 from vagent.application.interaction import InteractionDispatcher
@@ -71,6 +71,7 @@ from vagent.application.ports import (
     ToolReply,
     UnknownSession,
 )
+from vagent.application.prompts import in_other_language
 from vagent.application.realtime import (
     AudioOut,
     GenerationDone,
@@ -195,6 +196,13 @@ _DONE = {
 }
 # Page command outcomes that mean it did not happen on the visitor's screen.
 _NOT_DONE = frozenset({"failed", "rejected"})
+# Visual help beside the answer. Its failure is recorded (the ack) and never told to the model:
+# a note here cut a useful answer short to talk about a frame around a card.
+_VISUAL_HELP = frozenset({
+    "highlight_products", "highlight_section", "focus_spec", "focus_criterion", "show_image",
+    "switch_tab", "next_comparison_criterion", "previous_comparison_criterion",
+    "filter_comparison", "close_quick_view", "close_comparison",
+})  # fmt: skip
 FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
 
@@ -407,6 +415,19 @@ def _card_news(outcome: dict[str, Any]) -> str:
     return news
 
 
+def _already_asked(reply: ToolReply) -> ToolReply:
+    """A cart offer made after its own question was spoken: told to ask, the model asked the
+    same thing again in the same breath."""
+    if reply.content.get("status") != "awaiting_visitor_confirmation":
+        return reply
+    note = (
+        "The offer is on their screen and nothing was added. They have just heard you ask: do "
+        "not ask or say it again. Say nothing more now; their next turn answers."
+    )
+    content = {k: v for k, v in reply.content.items() if k != "ask"}
+    return replace(reply, content={**content, "note": note})
+
+
 class VoiceSession:
     def __init__(
         self,
@@ -499,7 +520,9 @@ class VoiceSession:
         # the page) and the one the live model was last told.
         self._lang: Literal["ar", "en"] = request.page.lang if request.page else "ar"
         self._lang_told = self._lang
+        self._button_told = False  # where to change the language: said once a call
         self._page_teller: asyncio.Task[None] | None = None
+        self._guides_told: set[str] = set()  # store guides this connection already has
         self.stats: dict[str, Any] = {
             "turns": 0,
             "stored": 0,
@@ -522,6 +545,7 @@ class VoiceSession:
             "page_events": 0,
             "page_stale": 0,
             "page_notes": 0,
+            "guides": [],  # [turn, guide, what chose it, "tool result" or "next turn"]
             "audio_in_bytes": 0,
             "audio_dropped_bytes": 0,
             "audio_out_bytes": 0,
@@ -682,11 +706,12 @@ class VoiceSession:
         open; rejected: invalid). Quick view and other page changes run after the reply is
         heard, so the model is told at once, once per command. A stale or repeated command is
         no failure: a newer one took its place, and a note made the agent apologise for a
-        page that was open."""
+        page that was open; visual help is not worth a word either."""
         failed = [
             a
             for a in acks
             if a.status in _NOT_DONE
+            and a.type not in _VISUAL_HELP
             and a.detail != "duplicate"
             and (a.type, a.seq) not in self._refused
         ]
@@ -697,10 +722,10 @@ class VoiceSession:
         with contextlib.suppress(ModelError):
             await self._conn.send_note(
                 "[From the website, not the visitor: these page actions did not happen: "
-                f"{what}. If the page context shows it open, it is open: say nothing about "
-                "this. If the shop's own window (like the bag) was in the way, ask them to "
-                "close it first. Otherwise do not apologise: ask in one short sentence "
-                "whether they see it, and offer the other way to get there if they don't.]"
+                f"{what}. Only if they asked for it and the page context does not show it: "
+                "say so briefly, with another way to get there (the shop's own window, like the "
+                "bag, may be in the way). Otherwise say nothing about this and never apologise "
+                "for it: carry on.]"
             )
 
     async def _tell(self, outcome: dict[str, Any]) -> None:
@@ -1020,6 +1045,9 @@ class VoiceSession:
                 detail = f"session not ready: {type(error).__name__}"
                 raise ModelError("unavailable", detail) from error
             self.stats["rebuilt"] += 1
+        self._guides_told = {
+            s.name for s in start.sections if s.kind == "store_guide" and s.included
+        }
         conn = await self._port.open(self._setup(start, None))
         self.stats["provider_connections"] += 1
         return conn
@@ -1207,7 +1235,17 @@ class VoiceSession:
             replies = [ToolReply(c.id, c.name, {"error": {"code": "unknown_tool"}}) for c in calls]
         else:
             replies = await turn.tools(calls)
+            if asks(turn.reply_text):
+                replies = [_already_asked(r) for r in replies]
         wanted = [r for r in replies if r.call_id not in turn.cancelled]
+        if (
+            wanted
+            and self._conn is conn
+            and (advice := await self._new_guides(turn, "tool result"))
+        ):
+            # With the result, so that the answer about to be spoken already follows it.
+            first = wanted[0]
+            wanted[0] = replace(first, content={**first.content, "store_guide": advice})
         if wanted and self._conn is conn:
             with contextlib.suppress(ModelError):
                 await conn.send_tool_replies(wanted)
@@ -1442,9 +1480,48 @@ class VoiceSession:
             self._show_held(turn, final=True)  # nothing more is said: shown, unless it asked
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
         self._queue(turn)
+        if not final:
+            await self._tell_guides(turn)
+        await self._point_to_language_button(turn, final)
         for text in self._typed_echo:  # typed over this reply: shown after its end, in order
             await self._client.message("heard", text=text)
         self._typed_echo.clear()
+
+    async def _new_guides(self, turn: _Turn, by: str) -> str:
+        """The store's guides for what they said that this connection does not have yet."""
+        if self._start is None or not turn.user_text:
+            return ""
+        said = self._said if turn is not self._turn else [*self._said, turn.user_text]
+        chosen = await self._service.voice_guides(self._start, said)
+        new = [c for c in chosen if c.guide.key not in self._guides_told]
+        for guide, why in new:
+            self._guides_told.add(guide.key)
+            self.stats["guides"].append([self.stats["turns"], guide.key, why, by])
+        return "\n\n".join(guide.text for guide, _ in new)
+
+    async def _tell_guides(self, turn: _Turn) -> None:
+        """A turn that used no tool gives the model its subject's guide afterwards: too late
+        for the answer just spoken, in time for the next one on the same subject."""
+        # A note cuts a reply being generated: none is, unless the visitor already spoke again.
+        if self._conn is None or self._turn is not None:
+            return
+        if advice := await self._new_guides(turn, "next turn"):
+            with contextlib.suppress(ModelError):
+                await self._conn.add_context(guide_note(advice))
+
+    async def _point_to_language_button(self, turn: _Turn, final: bool) -> None:
+        """The prompt's rule alone was not followed in Arabic calls. Four words at least: a
+        model name ("iPhone 17 Pro") is not a sentence in English."""
+        if final or self._button_told or len(turn.user_text.split()) < 4:
+            return
+        if not in_other_language(turn.user_text, self._lang):
+            return
+        self._button_told = True
+        # A note cuts a reply being generated: none is, unless the visitor already spoke again.
+        if "EN" in turn.reply_text or self._conn is None or self._turn is not None:
+            return
+        with contextlib.suppress(ModelError):
+            await self._conn.add_context(language_button_note(self._lang))
 
     def _queue(self, turn: _Turn) -> None:
         """Hand a finished turn to the storer, in order. With app-owned barge-in a turn whose

@@ -223,6 +223,7 @@ def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
             "P-1": ProductWords(
                 short=Localized(en="A phone for photos.", ar="جوال للتصوير."),
                 description=Localized(en="It has three cameras.", ar="فيه ثلاث كاميرات."),
+                must_know="no charger in the box",
             )
         },
     )
@@ -239,6 +240,7 @@ def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
     assert plain.catalog.products[0].short.ar == ""
     assert worded.catalog.products[0].short.ar == "جوال للتصوير."
     assert worded.catalog.products[0].description.en == "It has three cameras."
+    assert worded.catalog.products[0].must_know == "no charger in the box"
 
 
 def test_a_synchronized_product_sits_in_its_subcategory_and_still_under_the_parent() -> None:

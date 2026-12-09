@@ -608,3 +608,21 @@ def test_a_category_narrowed_by_anything_opens_at_once() -> None:
     for search in (SEARCH, SearchFilters(category="smartphones", max_price=2000)):
         found = ProductsFound(search=search, product_ids=["NB-PH-001"], total=1)
         assert [c.type for c in dispatcher().on_events([found])] == ["show_products"]
+
+
+@pytest.mark.parametrize(
+    ("reply", "opens"),
+    [
+        ("Yes, we have phones under 2000.", False),
+        ("For photos or for games?", False),
+        ("I'd take the Samsung Galaxy S23 Ultra.", True),
+    ],
+)
+def test_a_search_made_only_to_know_moves_the_page_when_its_product_is_recommended(
+    reply: str, opens: bool
+) -> None:
+    d = dispatcher()
+    looked_up = whole_category().model_copy(update={"browse": False, "lookup": True})
+    assert d.on_events([looked_up]) == []
+    d.on_reply(reply, final=True)
+    assert ("show_products" in [c.type for c in d.commands]) is opens

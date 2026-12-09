@@ -49,7 +49,7 @@ from vagent.application.services.catalog import (
     ProductQuery,
     normalize,
 )
-from vagent.application.services.discovery import discover, read_request
+from vagent.application.services.discovery import Discovery, discover, read_request
 from vagent.application.services.needs import Fit, NeedRanking
 from vagent.application.services.product_notes import ProductNotes, product_notes
 from vagent.application.store_profile import says
@@ -78,7 +78,7 @@ from vagent.domain.events import (
     SearchFilters,
     ShopPage,
 )
-from vagent.domain.picks import Pick
+from vagent.domain.picks import TIERS, Pick
 from vagent.domain.sessions import Scope, SessionMessage
 from vagent.domain.spoken_confirmation import check_reply, classify
 from vagent.domain.workflows import ReturnRequest
@@ -156,6 +156,14 @@ class SearchProductsArgs(_Args):
         json_schema_extra={"vocab": "sort"},
     )
     limit: int = Field(default=5, ge=1, le=10, description="Products to return.")
+    show_on_page: bool | None = Field(
+        default=None,
+        description=(
+            "false when you only need the facts: to answer a question, check something, or ask "
+            "a better question. Their page then stays as it is unless you recommend one of the "
+            "results. Leave it out when they are choosing or asked to see products."
+        ),
+    )
 
 
 class ProductBrief(BaseModel):
@@ -168,6 +176,7 @@ class ProductBrief(BaseModel):
     was: float | None = None  # regular price when on sale
     colors: list[str] | None = None
     key: str | None = None  # two short identifying specs
+    must_know: str | None = None  # tell the visitor whenever this product is named
     stock: Literal["out_of_stock", "backorder"] | None = None  # only when not in stock
     # With a storage size asked: the variant the price and stock are for.
     variant: dict[str, str] | None = None
@@ -177,6 +186,10 @@ class ProductBrief(BaseModel):
     unknown: list[str] | None = None
     # The store specialists' choice, from published reviews: what it is best for and why.
     pick: str | None = None
+    evidence: str | None = None  # whose word the pick's reason is
+    trade_off: str | None = None
+    not_for: str | None = None
+    needs: str | None = None  # what it only works with
     goes_with: list[str] | None = None  # names of products bought with it
 
 
@@ -222,10 +235,10 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         message=ctx.message,
     )
     q = found.query
-    picks = _picks(q, found.products, catalog, ctx)
-    products, total, verified = await _live(
-        ctx, _picks_first(picks, found.products, q, catalog), found.total, q
-    )
+    picks = _picks(found, catalog, ctx)
+    listed = _picks_first(picks, found.products, q, catalog)
+    led = listed is not found.products
+    products, total, verified = await _live(ctx, listed, found.total, q)
     filters = {
         "category": q.category,
         "brand": q.brand,
@@ -250,7 +263,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         len(products) if found.ranked or found.needs else total,
         browse=browse,
         by_query=bool(q.query),
-    )
+    ).model_copy(update={"lookup": args.show_on_page is False})
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
@@ -262,7 +275,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
                 for p in products
             ],
             not_found=list(found.unsold) or None,
-            note=_with_unverified(found.note, verified),
+            note=_with_unverified(_picks_note(found.note) if led else found.note, verified),
             terms_verified=verified,
         ),
         (event,),
@@ -273,13 +286,12 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
 _BEST = {normalize(w) for w in ("best", "top", "good", "great", "أفضل", "أحسن", "ممتاز", "زين")}
 
 
-def _picks(
-    q: ProductQuery, found: list[Product], catalog: CatalogService, ctx: ToolContext
-) -> dict[str, Pick]:
+def _picks(found: Discovery, catalog: CatalogService, ctx: ToolContext) -> dict[str, Pick]:
     """The specialists' picks for this search, by product, in the order they are offered: those
     for the use the visitor named, else the general ones. Only of the kind asked for (or the
     kinds the search found), and only products that pass the request's filters."""
-    kind = q.category or ",".join(dict.fromkeys(p.category for p in found))
+    q = found.query
+    kind = q.category or ",".join(dict.fromkeys(p.category for p in found.products))
     if ctx.picks is None or not kind:
         return {}
     kinds = replace(q, category=kind)
@@ -287,19 +299,32 @@ def _picks(
     fitting = [
         pick
         for pick in ctx.picks.pick
-        if (p := catalog.find(pick.product)) and p.in_stock and catalog.matches(p, kinds)
+        if (p := catalog.find(pick.product))
+        and p.in_stock
+        and catalog.matches(p, kinds)
+        and not any(says(said, word) for word in pick.avoid)
     ]
-    for_use = [pick for pick in fitting if any(says(said, word) for word in pick.uses)]
-    general = [pick for pick in fitting if not pick.uses]
-    # "tv with a camera" says more than its kind: a general pick must be among what it found.
-    words = normalize(q.query or "").split()
-    if any(word not in _BEST and not catalog.category_slug(word) for word in words):
-        ids = {p.id for p in found}
-        general = [pick for pick in general if pick.product in ids]
-    chosen: dict[str, Pick] = {}
-    for pick in for_use or general:
-        chosen.setdefault(pick.product, pick)
-    return chosen
+    # More of the visitor's own words first ("woody, for work"), then the file's order.
+    fit = [(sum(says(said, word) for word in pick.uses), pick) for pick in fitting]
+    chosen = [pick for n, pick in sorted(fit, key=lambda f: -f[0]) if n]
+    # "A cheap phone for games" is for games first: cheap alone also names slow phones.
+    chosen = [pick for pick in chosen if pick.type not in TIERS] or chosen
+    needs = set(found.needs.needs if found.needs else ())
+    if chosen and "low_price" in needs:
+        chosen.sort(key=lambda pick: catalog.get(pick.product).price)
+    # A need the facts speak for and no pick covers keeps their order: general picks put the
+    # dearest phone first for "a cheap phone". "The best phone" asks for the general ones.
+    if not chosen and needs <= {"top_model"}:
+        chosen = [pick for pick in fitting if not pick.uses]
+        # "tv with a camera" says more than its kind: a general pick must be among its finds.
+        words = normalize(q.query or "").split()
+        if any(word not in _BEST and not catalog.category_slug(word) for word in words):
+            ids = {p.id for p in found.products}
+            chosen = [pick for pick in chosen if pick.product in ids]
+    first: dict[str, Pick] = {}
+    for pick in chosen:
+        first.setdefault(pick.product, pick)
+    return first
 
 
 def _picks_first(
@@ -307,10 +332,33 @@ def _picks_first(
 ) -> list[Product]:
     """Picks lead a listing nobody asked an order of; a product the visitor named leads its own."""
     named = q.query and (catalog.named_in(q.query) or catalog.spoken(q.query))
-    if named or q.sort not in (None, "relevance", "featured"):
+    if not picks or named or q.sort not in (None, "relevance", "featured"):
         return found
     lead = [catalog.get(product_id) for product_id in picks]
     return [*lead, *(p for p in found if p.id not in picks)][: q.limit]
+
+
+def _goes_with(product_id: str, ctx: ToolContext) -> list[str] | None:
+    """What the specialists pair with a product: those in stock and not in the cart."""
+    if ctx.picks is None:
+        return None
+    held = {product_id, *(line.product_id for line in ctx.session.cart.lines)}
+    catalog = _catalog(ctx)
+    paired = dict.fromkeys(
+        i for pick in ctx.picks.pick if pick.product == product_id for i in pick.goes_with
+    )
+    names = [
+        p.name.en for i in paired if (p := catalog.find(i)) and p.in_stock and p.id not in held
+    ]
+    return names[:3] or None
+
+
+def _picks_note(note: str | None) -> str:
+    first = (
+        "those with 'pick' come first: candidates for what each says, not a ranking. Choose by "
+        "what this visitor needs and can spend"
+    )
+    return f"{first}; the others: {note}" if note else first
 
 
 def _with_pick(
@@ -320,7 +368,14 @@ def _with_pick(
         return brief
     others = [p.name.en for i in pick.goes_with if (p := catalog.find(i)) and p.in_stock]
     return brief.model_copy(
-        update={"pick": f"{pick.best}: {pick.why}", "goes_with": others or None}
+        update={
+            "pick": f"{pick.best}: {pick.why}",
+            "evidence": pick.evidence,
+            "trade_off": pick.trade_off,
+            "not_for": pick.not_for,
+            "needs": pick.needs,
+            "goes_with": others or None,
+        }
     )
 
 
@@ -465,6 +520,7 @@ def _brief(
         was=p.regular_price if p.on_sale else None,
         colors=[catalog.color_name(c) for c in p.colors[:4]] or None,
         key=", ".join(p.key_specs[:2]) or None,
+        must_know=p.must_know,
         stock=_stock(p.stock_status),
         why=list(fit.reasons) or None if fit else None,
         unknown=list(fit.unknown) or None if fit else None,
@@ -591,6 +647,7 @@ class ProductDetails(BaseModel):
     buying_note: str | None = None
     in_box: list[str] | None = None
     works_with: list[str] | None = None
+    goes_with: list[str] | None = None  # what the store's specialists pair with it
     specs_source: str | None = None
     # Attributed review research on this product against a close alternative: opinion and
     # test results with their source, never specifications of the product.
@@ -647,6 +704,7 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             buying_note=notes.buying_note,
             in_box=notes.in_box or None,
             works_with=notes.works_with or None,
+            goes_with=_goes_with(p.id, ctx),
             specs_source=notes.specs_source,
             reviews=_reviews(p, ctx),
         ),
@@ -816,8 +874,10 @@ class ProposalResult(BaseModel):
     # A new offer for a product already offered (say "make it three" before it was added):
     # still nothing in the cart, whatever the visitor's words suggest.
     replaces_earlier_offer: bool | None = None
+    ask: str | None = None
     note: str = (
-        "NOT added to the cart yet. Ask once, briefly, whether to add it; when they say yes "
+        "NOT added to the cart yet. Your reply is only the `ask` question with the price, once, "
+        'and does not begin with "I added" (أضفت); when they say yes '
         "in their next turn call confirm_add_to_cart. They can also press Add on the card. "
         "Never say it was added before a result says added_to_cart: true."
     )
@@ -872,6 +932,14 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     )
     line = proposal.line
     ctx.cart_changed.add(line.product_id)
+    # The whole question, ready to say: told only to ask, the voice said "I added it, confirm?"
+    # over an empty cart.
+    many = f"{line.quantity} x " if line.quantity > 1 else ""
+    ask = (
+        f"أضيف لك {many}{line.name} للسلة؟"
+        if ctx.lang == "ar"
+        else f"Shall I add {many}{line.name} to your cart?"
+    )
     replaced = any(
         o.line.product_id == line.product_id and not o.confirmed_with and o is not proposal
         for o in ctx.session.proposals
@@ -884,6 +952,7 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
             options=line.options or None,
             quantity=line.quantity,
             unit_price=line.unit_price,
+            ask=ask,
         ),
         (
             CartLineProposed(
@@ -913,6 +982,7 @@ class ConfirmAddResult(BaseModel):
     quantity: int | None = None
     cart_count: int | None = None
     reason: str | None = None
+    goes_with: list[str] | None = None  # what the store's specialists pair with it
     note: str
 
 
@@ -1127,6 +1197,7 @@ async def _add_offer(offer: CartProposal, ctx: ToolContext) -> ToolOutput:
                 name=done.line.name,
                 quantity=done.line.quantity,
                 cart_count=done.cart.count if done.cart else None,
+                goes_with=_goes_with(done.line.product_id, ctx),
                 note="The shop's cart has it now. Say so briefly.",
             ),
             (

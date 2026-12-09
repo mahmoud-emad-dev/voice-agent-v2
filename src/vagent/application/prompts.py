@@ -172,7 +172,7 @@ class PromptRegistry:
         ).strip()
 
 
-def _in_other_language(message: str, chosen: Literal["ar", "en"]) -> bool:
+def in_other_language(message: str, chosen: Literal["ar", "en"]) -> bool:
     arabic = any("\u0600" <= ch <= "\u06ff" for ch in message)
     latin = any(ch.isascii() and ch.isalpha() for ch in message)
     return (arabic and not latin) if chosen == "en" else (latin and not arabic)
@@ -190,15 +190,17 @@ def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") 
         f"The visitor chose {language} in the chat widget: write and speak every reply, "
         f"the first one included, in {language}, whatever language their message is in.",
         f"If they write or speak {other} or any other language, still answer in {language}. "
-        f"You cannot change it yourself: if they ask for {other}, tell them in one short "
-        f"{language} sentence to press the ع / EN button at the top of the chat.",
+        f"You cannot change it yourself: if they ask you to use {other}, you do not switch and "
+        f"never say you did or that {language} is what they asked for. Tell them warmly in one "
+        f"short {language} sentence that the ع / EN button at the top of the chat changes it, "
+        "then go on helping.",
     ]
     # The pointer to the switch only when this message is in the other language: given as a
     # standing rule, the model added it to most replies, spoken ones included.
-    if _in_other_language(message, chosen):
+    if in_other_language(message, chosen):
         lines.append(
-            f"This message is in {other}: add one short sentence saying they can change the "
-            "language with the ع / EN button at the top of the chat."
+            f"This message is in {other}: answer it first, then end with one short sentence "
+            "saying the ع / EN button at the top of the chat changes the language."
         )
     if chosen == "ar" and site.dialect and site.dialect != "msa":
         lines.append(

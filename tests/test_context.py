@@ -161,6 +161,21 @@ def test_total_budget_drops_in_policy_order_and_keeps_policy_and_user() -> None:
     assert len(context.messages) == 1
 
 
+def test_the_guide_for_the_subject_outlasts_old_turns_and_the_summary() -> None:
+    guide = ContextSection("store_guide", "guide", "guide:shop/laptops", "Judge by weight. " * 10)
+    sections = [POLICY, SITE, guide, SUMMARY, turns(8, words=20), USER]
+    budget = ContextBudget(
+        total=sum(s.tokens for s in (POLICY, SITE, guide, USER)) + 68,
+        site_profile=200,
+        session_summary=200,
+        recent_turns=1000,
+        page_context=200,
+    )
+    by_name = {s.name: s for s in assemble(sections, budget).sections}
+    assert by_name["guide"].included and by_name["recent"].messages == 2
+    assert not by_name["summary"].included
+
+
 def test_required_context_over_budget_is_an_error_not_a_silent_cut() -> None:
     with pytest.raises(ContextOverflow):
         assemble([POLICY, USER], ContextBudget(1, 200, 200, 200, 200))

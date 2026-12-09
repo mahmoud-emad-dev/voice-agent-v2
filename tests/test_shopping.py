@@ -33,7 +33,7 @@ from vagent.bootstrap import build_turn_service
 from vagent.config import Settings
 from vagent.domain.events import ProductViewed
 from vagent.domain.page import PageState
-from vagent.domain.sessions import Scope
+from vagent.domain.sessions import Scope, Session
 from vagent.domain.shopping import Constraints, ShoppingState
 from vagent.domain.turns import TurnRequest
 
@@ -76,6 +76,47 @@ def test_going_back_to_a_subject_brings_its_own_limits_and_products() -> None:
     assert (phones.revision, away.revision, back.revision) == (1, 2, 3)
 
 
+def test_details_read_earlier_are_kept_for_later_turns_without_what_can_change() -> None:
+    result = {
+        "price": 2499, "stock": "low_stock", "specs": {"Weight": "187 g", "Notes": "x" * 600},
+        "in_box": ["cable"],
+    }  # fmt: skip
+    read = ToolExecution(
+        round=1, call_id="c", name="get_product", status="ok", args={}, error=None, ms=1,
+        result_tokens=1, started=0, result=result,
+        events=(ProductViewed(product_id=PHONES[0], product=None),),
+    )  # fmt: skip
+    state = turn(ShoppingState(), 1, "how heavy is it?", read)
+    now = datetime.now(UTC)
+    kept = render_shopping(
+        Session(
+            session_id="s", tenant_id="t", site_id=SITE, created_at=now,
+            shopping=state,
+        ), None, service(),
+    )  # fmt: skip
+
+    # A fact too long for the line is left out whole, never cut.
+    assert state.discussed[0].facts == "Weight: 187 g; in the box: cable"
+    assert "187 g" in kept and "2499" not in kept and "low_stock" not in kept
+
+
+def test_a_comparison_leaves_its_facts_with_each_product() -> None:
+    compared = ToolExecution(
+        round=1, call_id="c", name="compare_products", status="ok", args={}, error=None, ms=1,
+        result_tokens=1, started=0,
+        result={"product_ids": PHONES, "rows": [
+            {"criterion": "weight", "label": "Weight", "values": ["187 g", None]},
+            {"criterion": "battery", "label": "Battery", "values": ["4000 mAh", "5000 mAh"]},
+        ]},
+    )  # fmt: skip
+    state = turn(ShoppingState(), 1, "compare them", compared)
+
+    assert {d.product_id: d.facts for d in state.discussed} == {
+        PHONES[0]: "Weight: 187 g; Battery: 4000 mAh",
+        PHONES[1]: "Battery: 5000 mAh",
+    }
+
+
 def test_only_a_price_the_visitor_said_becomes_their_limit() -> None:
     held = ShoppingState(constraints=Constraints(price_max=2000, brands=("Samsung",)))
     wider = turn(held, 1, "around 5000 is fine", search(max_price=5500, query="iPhone"))
@@ -101,7 +142,7 @@ async def test_a_turn_without_a_page_reads_the_state_only_when_it_is_on() -> Non
         return model.calls[-1][1][-1].content
 
     kept = await second_turn(on=True)
-    assert "<shopping_state>" in kept and "asked: Samsung" in kept and "NB-PH-003" in kept
+    assert "<shopping_state>" in kept and "NB-PH-003" in kept
     assert await second_turn(on=False) == "the first one?"
 
 
@@ -167,7 +208,7 @@ async def test_a_call_rebuilt_after_a_drop_knows_what_was_recommended_without_a_
     await w.stop()
 
     read = rebuilt.setup.history[-1].content
-    assert "<shopping_state>" in read and "1. NB-SW-001" in read and "asked: samsung" in read
+    assert "<shopping_state>" in read and "1. NB-SW-001" in read
 
 
 @pytest.mark.anyio

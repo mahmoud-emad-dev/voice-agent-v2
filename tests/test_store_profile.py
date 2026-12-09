@@ -1,6 +1,7 @@
 """The permanent context of the layered policy: abilities, store sections, guides, budget."""
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -93,20 +94,62 @@ def test_guides_load_from_the_store_data_and_match_the_nearest_section(tmp_path:
         StoreGuide.load(tmp_path)
 
 
-def test_a_guide_comes_by_the_visitors_own_words_on_any_page() -> None:
-    gifts = Guide(key="gifts", when="for someone else", words=["هديه", "gift*"], text="Show two.")
-    oud = Guide(
-        key="oud", when="incense", words=["عود", "بخور"], departments=["incense"], text="Show it."
-    )
-    guide = StoreGuide(guides={"gifts": gifts, "oud": oud})
+PARENTS = {"smartphones": "phones", "phones": None, "laptops": None, "incense": None}
 
-    def key(text: str) -> str | None:
-        return found.key if (found := guide.for_message(text)) else None
 
-    assert key("أبي بخور للبيت") == "oud" and key("وش عندكم بالعود؟") == "oud"
-    assert key("أبي هدية بخور") == "gifts"  # the store's order decides
-    assert key("any GIFTS?") == "gifts"
-    assert key("متى عودة المنتج؟") is None  # a longer word is another word
+def _store_guides() -> StoreGuide:
+    entries: list[dict[str, Any]] = [
+        {"key": "returns", "role": "support", "words": ["cancel*", "الغاء*"],
+         "ignore": ["noise cancel*", "الغاء الضوضاء"]},
+        {"key": "value", "role": "skill", "words": ["غالي*", "too expensive"]},
+        {"key": "computing", "departments": ["laptops"], "words": ["لابتوب*", "laptop*"]},
+        {"key": "phones", "departments": ["phones"], "words": ["جوال*", "phone*"],
+         "hints": ["تصوير"]},
+        {"key": "audio", "words": ["سماعه*", "سماعات*", "headphone*"]},
+        {"key": "power", "words": ["شاحن*", "charger*"]},
+        {"key": "oud", "departments": ["incense"], "words": ["عود", "بخور"]},
+    ]  # fmt: skip
+    return StoreGuide(guides={e["key"]: Guide(when="w", text="t", **e) for e in entries})
+
+
+@pytest.mark.parametrize(
+    ("message", "earlier", "sections", "expected"),
+    [
+        ("أبي بخور للبيت", [], [], ["oud"]),
+        ("متى عودة المنتج؟", [], [], []),  # a longer word is another word
+        # The thing asked for, not what it is for or what they own.
+        ("أبي شاحن للابتوب", [], [], ["power"]),
+        ("عندي لابتوب وأبي سماعة", [], [], ["audio"]),
+        ("My laptop is old, which headphones suit it?", [], [], ["audio"]),
+        ("يشتغل مع جوالي؟", ["أبي سماعة"], [], ["audio"]),
+        # An order question gets no sales advice, and a feature is not an order question.
+        ("ابي الغاء طلب السماعة", [], ["laptops"], ["returns"]),
+        ("سماعات الغاء الضوضاء", [], [], ["audio"]),
+        ("noise cancelling headphones", [], [], ["audio"]),
+        # What they refuse is not what they ask for.
+        ("ما أبي جوال، أبي لابتوب", [], [], ["computing"]),
+        ("something for home, no oud please", [], [], []),
+        # A way to help comes with the subject.
+        ("هذا غالي", ["أبي جوال"], [], ["value", "phones"]),
+        # What they named last beats what was recommended before it.
+        ("للهندسة", ["أبي لابتوب"], ["smartphones"], ["computing"]),
+        ("وش رايك؟", [], ["smartphones"], ["phones"]),
+        # A hint counts only while nothing is being discussed.
+        ("التصوير", [], [], ["phones"]),
+        ("التصوير", ["أبي لابتوب"], [], ["computing"]),
+    ],
+)
+def test_guides_follow_what_the_conversation_is_about(
+    message: str, earlier: list[str], sections: list[str], expected: list[str]
+) -> None:
+    chosen = _store_guides().choose(message, earlier, sections, PARENTS)
+    assert [c.guide.key for c in chosen] == expected
+
+
+def test_a_question_about_the_open_product_gets_its_guide() -> None:
+    guides = _store_guides()
+    chosen = guides.choose("هل هذا مناسب للسفر؟", ["أبي جوال"], [], PARENTS, pointed="laptops")
+    assert [(c.guide.key, c.why) for c in chosen] == [("computing", "open product")]
 
 
 def test_a_store_map_gives_live_counts_and_hides_what_is_not_sold(tmp_path: Path) -> None:
@@ -121,5 +164,5 @@ def test_a_store_map_gives_live_counts_and_hides_what_is_not_sold(tmp_path: Path
     text = department_index(catalog, StoreGuide.load(tmp_path).kinds)
     low, high = min(p.price for p in phones), max(p.price for p in phones)
     assert f"- Phones (`smartphones`): {len(phones)}, {low:,.0f}-{high:,.0f};" in text
-    assert "Ask: main use. With: charger" in text and "Boats" not in text
+    assert "Matters: main use. With: charger" in text and "Boats" not in text
     assert "- Others: " in text  # what no line covers is still told, never read as not sold

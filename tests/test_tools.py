@@ -234,6 +234,7 @@ async def test_get_policy_and_cart() -> None:
     policy = await call(t, "get_policy", {"topic": "shipping"}, "c1")
     unknown = await call(t, "get_policy", {"topic": "jobs"}, "c2")
     cart = await call(t, "get_cart", {}, "c3")
+    cart.pop("last_round")
 
     assert "299" in policy["summary"] and policy["sections"]
     assert unknown["error"] == "unknown_topic"
@@ -282,8 +283,9 @@ async def test_timeouts_and_crashes_are_contained() -> None:
 
 async def test_round_limit_then_hard_stop() -> None:
     t = tools(max_rounds=1)
-    await call(t, "get_cart", {}, "c1")
+    last = await call(t, "get_cart", {}, "c1")
     assert t.exhausted
+    assert "answer the visitor now" in last["last_round"]
     limited = await call(t, "get_cart", {}, "c2")
 
     assert limited["error"] == "tool_limit"
@@ -326,6 +328,7 @@ async def test_a_proposal_says_plainly_that_nothing_was_added() -> None:
     assert offer["status"] == "awaiting_visitor_confirmation"
     assert offer["added_to_cart"] is False
     assert offer["note"].startswith("NOT added to the cart")
+    assert offer["ask"].startswith("أضيف لك") and offer["name"] in offer["ask"]
     stored = await store.get(sess.key.scope, sess.session_id)
     assert stored is not None and stored.cart.count == 0
 

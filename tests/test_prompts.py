@@ -99,6 +99,6 @@ def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     # The pointer to the switch only for a message in the other language, never routinely;
     # otherwise only as the answer to someone who asks for the other language.
     for routine in (english, render_language(site, "ar", "عندكم؟")):
-        assert "This message is in" not in routine and "if they ask for" in routine
+        assert "This message is in" not in routine and "if they ask you to use" in routine
     plain = render_language(site.model_copy(update={"dialect": None}), "ar")
     assert "Saudi" not in plain

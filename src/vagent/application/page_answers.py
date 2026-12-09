@@ -22,6 +22,7 @@ CONFIRMED = (QUICK_VIEW_COMMAND_TYPES | COMPARISON_COMMAND_TYPES | {"open_cart"}
 ANSWER_WAIT_S = 2.5
 
 _HAPPENED = frozenset({"done", "partial"})
+_REPLACED = frozenset({"stale", "cancelled"})  # by the visitor or a newer action: no failure
 
 
 @dataclass
@@ -48,17 +49,24 @@ class PageAnswers:
         except TimeoutError:
             self._silent = True
         got = [self._acks[seq] for seq in asked if seq in self._acks]
-        refused = [a for a in got if a.status not in _HAPPENED and a.status != "skipped"]
+        refused = [a for a in got if a.status in ("failed", "rejected")]
         if refused:
             why = "; ".join(f"{a.type}: {a.detail or a.status}" for a in refused)
             return (
-                f"NOT done ({why}). It is not on their screen: never say it opened or was done. "
-                "Say in one short sentence that it could not be done; if the shop's own window "
-                "was in the way, ask them to close it, then offer to try again."
+                f"NOT done ({why}): do not say it opened. If they asked to see it, say so "
+                "briefly with another way to get there (if the shop's own window is in the "
+                "way, they can close it). If they did not, do not mention it: give the answer."
             )
         if skipped := [a for a in got if a.status == "skipped"]:
             why = "; ".join(a.detail or a.type for a in skipped)
             return f"not opened, and not a failure ({why}): say only that reason."
+        if any(a.status in _REPLACED for a in got):
+            return "set aside for something newer: not a failure, not open. Do not mention it."
         if len(got) < len(set(asked)):
-            return "not confirmed yet: say you are bringing it up, never that it is open or done"
+            return (
+                "requested, not confirmed: say neither that it opened nor that it failed; "
+                "carry on with the answer"
+            )
+        if any(a.status == "partial" for a in got):
+            return "partly shown: claim only what the page context shows"
         return "done: it is on their screen now"

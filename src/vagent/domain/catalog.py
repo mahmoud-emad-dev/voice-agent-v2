@@ -101,6 +101,8 @@ class Product(BaseModel):
     description: Localized
     features: list[str]
     key_specs: list[str]
+    # What a buyer must hear before choosing it ("no Google apps"): for the assistant only.
+    must_know: str | None = None
     specs: dict[str, str]
     compat: list[str]
     # Curated fixture metadata for intent words (budget, premium, gaming...), not retrieval.
@@ -170,6 +172,7 @@ class ProductWords(BaseModel):
 
     short: Localized
     description: Localized
+    must_know: str | None = Field(default=None, max_length=160)  # see Product.must_know
 
 
 class Vocabulary(BaseModel):

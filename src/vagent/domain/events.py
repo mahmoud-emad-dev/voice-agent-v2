@@ -64,6 +64,9 @@ class ProductsFound(_Event):
     # The products were chosen by words (a query, ranked by relevance), not by the filters
     # alone: a storefront's own filters cannot be trusted to list this set.
     by_query: bool = False
+    # Looked up to answer or to ask better, not to list: the page moves only if the reply
+    # then recommends one of them.
+    lookup: bool = False
 
 
 class ProductViewed(_Event):

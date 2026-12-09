@@ -72,7 +72,7 @@ from vagent.application.services.docs import DocsService
 from vagent.application.services.knowledge import KnowledgeService
 from vagent.application.sessions import Summarizer
 from vagent.application.shopping import after_turn, checkout_line, named_in, render_shopping
-from vagent.application.store_profile import Guide, StoreGuide, department_index
+from vagent.application.store_profile import GuideChoice, StoreGuide, department_index
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
@@ -626,13 +626,27 @@ class TurnService:
             shown += "\n" + checkout_line(page.checkout)
         return shown
 
+    async def voice_guides(self, start: VoiceStart, said: Sequence[str]) -> list[GuideChoice]:
+        """The store's guides for what the visitor said in this call, newest last. A native
+        call reads its instructions once, when it opens, so the session gives it these as it
+        goes."""
+        guide = self._guides.get(start.site.site_id)
+        catalog = self._catalogs.get(start.site.site_id)
+        if not (guide and catalog and said and start.surface.direct_tools is None):
+            return []
+        session = await self._sessions.get(start.session.key.scope, start.session.session_id)
+        if session is None:
+            return []
+        before = [m.content for m in session.messages if m.role == "user" and m.content not in said]
+        return _chosen_guides(guide, catalog, session, [*before, *said], session.page)
+
     def _named(self, system: str) -> str:
         """The system text with each tool named as the model sees it (settings tools.surface)."""
         return self._tools.phrase(system) if self._tools else system
 
     def _voice_rules(self, site: Site, rules: str) -> str:
         if site.voice and site.voice.style:
-            rules += f"\n- Speaking style for this site: {site.voice.style}"
+            rules += f"\n\nVoice persona\n{site.voice.style}"
         return rules
 
     async def voice_tools(
@@ -1309,14 +1323,14 @@ class TurnService:
             ids = ",".join(i for fact in evidence for i in fact.evidence_ids)
             text = "\n\n".join(_policy_text(fact) for fact in evidence)
             sections.append(ContextSection("evidence", "policy", f"shop:{ids}", text))
-        if (
-            layered
-            and catalog
-            and guide
-            and (found := _active_guide(guide, catalog, session, request.message))
-        ):
-            source = f"guide:{site.site_id}/{found.key}"
-            sections.append(ContextSection("store_guide", "guide", source, found.text))
+        if layered and catalog and guide:
+            shown = request.page or session.page
+            earlier = [m.content for m in session.messages if m.role == "user"]
+            for found, why in _chosen_guides(
+                guide, catalog, session, [*earlier, request.message], shown
+            ):
+                source = f"guide:{site.site_id}/{found.key}|{why}"
+                sections.append(ContextSection("store_guide", found.key, source, found.text))
         if remembered:
             sections.append(
                 ContextSection(
@@ -1524,26 +1538,40 @@ def command_ids(command: UICommand) -> list[str]:
     return []
 
 
-def _active_guide(
-    guide: StoreGuide, catalog: CatalogService, session: Session, message: str
-) -> Guide | None:
-    """The store's guide for what is being discussed: what the visitor's words name, else the
-    last recommended product's section, else the product or category open on the page, else
-    what their previous message named ("a gift", then "you choose")."""
-    if found := guide.for_message(message):
-        return found
-    page, made = session.page, session.recommendation
-    ids = list(made.product_ids[:1]) if made else []
-    if page and page.product:
-        ids.append(page.product.id)
-    slugs = [product.category for i in ids if (product := catalog.find(i))]
-    if page and page.category:
-        slugs.append(page.category)
-    parents = {c.slug: c.parent for c in catalog.catalog.categories}
-    if found := next((g for slug in slugs if (g := guide.for_section(slug, parents))), None):
-        return found
-    previous = next((m.content for m in reversed(session.messages) if m.role == "user"), "")
-    return guide.for_message(previous)
+# How many of the visitor's earlier messages can still say what is being discussed.
+_TOPIC_MESSAGES = 4
+_POINTS = re.compile(r"(?<!\w)(?:هذا|هذي|هذه|هالجهاز|this|it)(?!\w)", re.IGNORECASE)
+
+
+def _chosen_guides(
+    guide: StoreGuide,
+    catalog: CatalogService,
+    session: Session,
+    said: Sequence[str],
+    page: PageState | None,
+) -> list[GuideChoice]:
+    """The store's guides for what is being discussed (StoreGuide.choose); `said` is the
+    visitor's messages, this one last."""
+    made = session.recommendation
+
+    def section(product_id: str) -> str | None:
+        return product.category if (product := catalog.find(product_id)) else None
+
+    recommended = made.product_ids if made else ()
+    opened = page.product.id if page and page.product else None
+    # "Is this good for travel?" on a product they opened themselves means that one.
+    pointed = section(opened) if opened and opened not in recommended else None
+    return guide.choose(
+        said[-1],
+        said[-2 : -_TOPIC_MESSAGES - 2 : -1],
+        [
+            *(section(i) for i in recommended[:1]),
+            section(opened) if opened else None,
+            page.category if page else None,
+        ],
+        {c.slug: c.parent for c in catalog.catalog.categories},
+        pointed=pointed if _POINTS.search(said[-1]) else None,
+    )
 
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")

@@ -37,6 +37,7 @@ from vagent.application.realtime import (
     VoiceSetup,
     VoiceUsage,
 )
+from vagent.application.store_profile import Guide, StoreGuide
 from vagent.application.turn_service import SessionBusy, TurnService
 from vagent.application.voice import MARKUP_NOTE, VoiceClient, VoicePricing, VoiceSession
 from vagent.bootstrap import build_turn_service, load_sites
@@ -180,14 +181,16 @@ async def test_page_changes_that_did_not_happen_are_told_to_the_model_once() -> 
     refused = UIAck(seq=0, type="open_quick_view", status="failed",
                     detail="another store dialog is open")  # fmt: skip
     moved = UIAck(seq=2, type="show_image", status="stale")  # a newer one replaced it
-    done = UIAck(seq=1, type="highlight_products", status="done")
-    await session.ui_failed([refused, done, moved])
+    done = UIAck(seq=1, type="show_products", status="done")
+    frame = UIAck(seq=3, type="highlight_products", status="failed")  # visual help only
+    await session.ui_failed([refused, done, moved, frame])
     await session.ui_failed([refused])  # the same command again: told once
     assert await w.stop() == "visitor"
     (note,) = conn.notes
     assert "not the visitor" in note and "open_quick_view (another store dialog is open)" in note
+    assert "focus_spec" not in note
     assert "show_image" not in note and "highlight_products" not in note
-    assert "whether they see it" in note
+    assert "never apologise" in note
 
 
 async def test_context_echoed_into_a_reply_is_dropped_and_the_answer_kept() -> None:
@@ -315,6 +318,31 @@ async def test_spoken_agreement_never_adds_to_the_cart() -> None:
     scope = Scope(tenant_id="demo", site_id="demo-electronics")
     session = await w.store.get(scope, w.session.session_id or "")
     assert session is not None and session.cart.count == 0  # offered, not added
+
+
+@pytest.mark.parametrize("asked_first", [True, False])
+async def test_an_offer_whose_question_was_already_spoken_is_not_asked_again(
+    asked_first: bool,
+) -> None:
+    w = World()
+    _, conn = await w.start()
+    said = "تحب أضيفه لسلتك؟" if asked_first else "لحظة."
+    offer = ToolCall("c1", "propose_add_to_cart", {"product_id": "NB-PH-007"})
+    conn.emit(InputText("أبي هذا"), AudioOut(b"\0\0"), OutputText(said), ToolCalls((offer,)))
+    await asyncio.wait_for(conn.replied.wait(), 5)
+    await w.stop()
+    assert ("do not ask or say it again" in conn.replies[0].content["note"]) is asked_first
+
+
+async def test_a_sentence_in_the_other_language_points_to_the_button_once() -> None:
+    w = World()
+    _, conn = await w.start()
+    conn.emit(*spoken(["iPhone 17 Pro"], ["عندنا."]))
+    conn.emit(*spoken(["Which one has the better battery?"], ["الأول."]))
+    conn.emit(*spoken(["And which one is lighter?"], ["الثاني."]))
+    await asyncio.wait_for(conn.context_added.wait(), 5)
+    await w.stop()
+    assert len([c for c in conn.context if "ع / EN" in c]) == 1
 
 
 async def test_a_barge_in_tells_the_browser_and_stores_the_cut_reply_once() -> None:
@@ -777,7 +805,7 @@ async def test_a_page_moved_mid_call_reaches_the_live_model_once_settled_and_bet
         started.model_copy(update={"rev": 150, "highlighted": [BY_PRICE[0]]})
     )
     # Re-sorted while the visitor is speaking: told only after that turn is over.
-    conn.emit(InputText("show the dearest first"))
+    conn.emit(InputText("dearest first"))
     await w.browser.wait("heard")
     await session.page_changed(listing(BY_PRICE[:3], rev=200))
     await session.page_changed(listing(BY_PRICE[::-1], rev=300))  # settles on this one
@@ -1162,3 +1190,28 @@ async def test_added_context_is_a_user_turn_the_model_does_not_answer() -> None:
             }
         }
     ]
+
+
+async def test_a_store_guide_reaches_a_call_as_its_subject_comes_up() -> None:
+    world = World()
+    guides = [
+        Guide(key="phones", when="w", words=["phone*"], text="Ask about the camera."),
+        Guide(key="audio", when="w", words=["headphone*"], text="Ask about the fit."),
+    ]
+    world.service._guides = {world.site: StoreGuide(guides={g.key: g for g in guides})}
+    _, conn = await world.start()
+
+    # With the first result: in time for the answer that speaks of it.
+    call = ToolCall(id="c1", name="search_products", arguments={"query": "phone"})
+    conn.emit(InputText("phone please"), ToolCalls((call,)))
+    await asyncio.wait_for(conn.replied.wait(), 5)
+    assert conn.replies[0].content["store_guide"] == "Ask about the camera."
+    conn.emit(TurnDone())
+    await world.browser.wait("turn_done")
+    assert conn.context == []  # given once
+
+    # A turn without a tool gets it afterwards, for the next answer; nothing is asked for.
+    conn.emit(InputText("and headphones?"), OutputText("In fit."), TurnDone())
+    await asyncio.wait_for(conn.context_added.wait(), 5)
+    assert "Ask about the fit." in conn.context[0] and conn.notes == []
+    await world.stop()
