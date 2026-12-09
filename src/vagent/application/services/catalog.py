@@ -11,12 +11,16 @@ shown on the page with the page's filters and list the same products.
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable, Collection
 from dataclasses import dataclass, replace
 from typing import Literal
 
-from vagent.domain.catalog import Catalog, Product, Variant
+from vagent.application.services.facts import FactService
+from vagent.application.services.names import ProductNames, one_edit
+from vagent.domain.catalog import Catalog, Localized, Product, Variant
 from vagent.domain.events import MAX_CUE_ALIASES, ProductCue
+from vagent.domain.facts import FactBook
 
 Sort = Literal["featured", "relevance", "price_asc", "price_desc", "rating", "newest"]
 CatalogErrorCode = Literal[
@@ -36,6 +40,7 @@ CatalogErrorCode = Literal[
     "unknown_section",  # a section the help page does not have
     "order_not_found",  # no order matches that number, key and email (one answer for all)
     "too_many_attempts",  # too many failed order lookups in this conversation
+    "stale_cursor",  # "show more" of a listing made from an earlier catalog version
     "preview_not_open",  # an image/spec/tab/variant action with no quick view of it open
 ]
 
@@ -71,6 +76,16 @@ class SearchOutcome:
     total: int
     query: ProductQuery  # as applied: brand and colour as slugs, the sort actually used
     relaxed: bool  # no product matched every query word; these match all but one
+
+
+@dataclass(frozen=True)
+class CategoryCount:
+    slug: str
+    name: Localized
+    products: int
+    in_stock: int
+    brands: list[str]  # the most common first
+    has_more_below: bool
 
 
 _DIACRITICS = re.compile("[\u064b-\u065f\u0670\u0640]")  # not the Arabic digits at U+0660
@@ -114,14 +129,16 @@ _UNIT = re.compile(r"\d+(gb|tb|mah|wh|w|hz|mm|cm|in|mp|k)")
 
 
 class CatalogService:
-    def __init__(self, catalog: Catalog) -> None:
+    def __init__(self, catalog: Catalog, book: FactBook | None = None) -> None:
         self._catalog = catalog
+        self.facts = FactService(catalog.products, book)
         self._by_id = {p.id: p for p in catalog.products}
         self._children: dict[str, list[str]] = {}
         for category in catalog.categories:
             if category.parent:
                 self._children.setdefault(category.parent, []).append(category.slug)
         self._categories = {c.slug: c for c in catalog.categories}
+        self._within = {slug: self._descendants(slug) for slug in self._categories}
         # A category named as the shop or a shopper names it ("Laptops", "laptop", "جوالات"),
         # like brands below: models and visitors rarely use the slug itself.
         self._category_words = {
@@ -133,6 +150,11 @@ class CatalogService:
         for word, slug in self._category_words.items():
             if key := _category_key(word):
                 self._category_spellings.setdefault(key, set()).add(slug)
+        self._spoken = ProductNames(
+            catalog.products,
+            _spellings(catalog),
+            [w for c in catalog.categories for w in (c.name.en, c.name.ar, *c.aliases)],
+        )
         self._brands = {
             normalize(name): b.slug for b in catalog.brands for name in (b.slug, b.name, *b.aliases)
         }
@@ -203,7 +225,27 @@ class CatalogService:
         found = self.named_in(text)
         for word in normalize(text).split():
             found += [self._by_id[i] for i in self._one_word.get(word, ()) if i in within]
+        if not found:
+            found = self.spoken(text)
         return list({p.id: p for p in found}.values())
+
+    def spoken(self, text: str) -> list[Product]:
+        """The product a name means as spoken or transcribed ("سوني إكس إم ستة"); several when
+        it fits several equally (see ProductNames)."""
+        found = self._spoken.named(text)
+        if len(found) > 1:  # "sony xm6 headphones": the kind said with the name decides
+            said = {slug for w in normalize(text).split() if (slug := self.category_slug(w))}
+            of_kind = [p for p in found if any(self.in_category(p, slug) for slug in said)]
+            found = of_kind or found
+        return found
+
+    def unsold_codes(self, text: str) -> list[str]:
+        """Model codes of a line the shop sells only in other numbers (see ProductNames)."""
+        return self._spoken.unsold(text)
+
+    def nearest_models(self, text: str) -> list[Product]:
+        """What the shop sells of the line of a model it does not sell (see ProductNames)."""
+        return self._spoken.nearest(text)
 
     def name_part(self, text: str) -> list[Product]:
         """The products whose name holds the whole text (two words at least, or one model
@@ -236,11 +278,12 @@ class CatalogService:
         empty ones (WooCommerce's default "uncategorized") are not offered to the model."""
         held: set[str] = set()
         for product in self._catalog.products:
-            slug: str | None = product.category
-            while slug and slug not in held:
-                held.add(slug)
-                category = self._categories.get(slug)
-                slug = category.parent if category else None
+            for filed in (product.category, *product.categories):
+                slug: str | None = filed
+                while slug and slug not in held:
+                    held.add(slug)
+                    category = self._categories.get(slug)
+                    slug = category.parent if category else None
         return [slug for slug in self._categories if slug in held]
 
     def department(self, product: Product) -> str | None:
@@ -276,12 +319,35 @@ class CatalogService:
             matches = {
                 slug
                 for alias, slugs in self._category_spellings.items()
-                if _one_edit(key, alias)
+                if one_edit(key, alias)
                 for slug in slugs
             }
         if matches and category in matches:
             return category
         return next(iter(matches)) if matches and len(matches) == 1 else None
+
+    def overview(self, category: str | None = None, brands: int = 5) -> list[CategoryCount]:
+        """The shop at a glance: the top categories, or what is right below `category`, with
+        how many products each holds now and the brands most of them are. A product filed in
+        several categories counts in each, so the counts do not add up to the shop's total."""
+        rows = []
+        for slug in self.category_slugs():
+            entry = self._categories[slug]
+            if entry.parent != category:
+                continue
+            held = [p for p in self._catalog.products if self.in_category(p, slug)]
+            made = Counter(p.brand for p in held if p.brand)
+            rows.append(
+                CategoryCount(
+                    slug=slug,
+                    name=entry.name,
+                    products=len(held),
+                    in_stock=sum(p.in_stock for p in held),
+                    brands=[self.brand_name(b) for b, _ in made.most_common(brands)],
+                    has_more_below=bool(self._children.get(slug)),
+                )
+            )
+        return sorted(rows, key=lambda r: -r.products)
 
     def category_context(self) -> str:
         """Bilingual labels and aliases, once per site prompt (the tool enums keep the slugs)."""
@@ -294,8 +360,9 @@ class CatalogService:
         return "\nShop categories (slug=names/aliases):\n" + "\n".join(rows) if rows else ""
 
     def product_cue(self, product: Product) -> ProductCue:
-        brand = self.brand_name(product.brand).strip() or product.brand
         name = product.name.en.strip()
+        # A shop may leave the brand empty; the cue needs one, and the name is always spoken.
+        brand = self.brand_name(product.brand).strip() or name
         # Some catalogs have no separate model field: use the verified title minus its brand.
         model = next(
             (v.strip() for k, v in product.specs.items() if k.lower() == "model" and v.strip()), ""
@@ -404,8 +471,24 @@ class CatalogService:
         raise CatalogError("unknown_color", "colours: " + ", ".join(self._colors))
 
     def in_category(self, product: Product, category: str) -> bool:
-        """The product is in the category or one of its subcategories."""
-        return product.category in (category, *self._children.get(category, []))
+        """The product is in the category or below it, through any category the shop files it
+        under: a watch is also a gift, and each of those listings holds it."""
+        inside = self._within.get(category, {category})
+        return product.category in inside or not inside.isdisjoint(product.categories)
+
+    def _descendants(self, slug: str) -> set[str]:
+        found, todo = {slug}, [slug]
+        while todo:
+            children = [c for c in self._children.get(todo.pop(), []) if c not in found]
+            found.update(children)
+            todo += children
+        return found
+
+    def related(self, category: str, other: str) -> str | None:
+        """The narrower of two categories when one lies inside the other, else None."""
+        if other in self._within.get(category, ()):
+            return other
+        return category if category in self._within.get(other, ()) else None
 
     def color_matches(self, product: Product, color: str) -> bool:
         """The product comes in the colour (slug) or a colour of that family ("green")."""
@@ -422,7 +505,7 @@ class CatalogService:
         """The product's variants with the storage size asked for that themselves meet the
         price bounds and stock filter, cheapest first. Storage is checked on the same
         variant as the price: a 256 GB variant under budget does not make a 512 GB request
-        true. Products without a storage option have none (as on the storefront's facet)."""
+        true. Products without a storage option have none: see `one_price_storage`."""
         if q.storage_gb is None:
             return []
         offers = [
@@ -434,6 +517,15 @@ class CatalogService:
             and not (q.in_stock and v.stock_status == "outofstock")
         ]
         return sorted(offers, key=lambda v: v.price)
+
+    def one_price_storage(self, p: Product, gb: int) -> bool:
+        """The product is not sold by storage option, but its published specification lists
+        this size ("256GB / 512GB"): it is sold, at one price whichever size is meant."""
+        if any("storage" in v.options for v in p.variants):
+            return False
+        stated = " ".join(f.text.en for f in self.facts.get(p.id, "storage"))
+        sizes = {size_gb(s.replace(" ", "")) for s in _STATED_SIZE.findall(stated)}
+        return gb in sizes
 
     def matches(self, p: Product, q: ProductQuery) -> bool:
         """Whether a product (possibly on newer terms than the catalog's) meets the query's
@@ -447,7 +539,7 @@ class CatalogService:
             return False
         if q.color and not self.color_matches(p, q.color):
             return False
-        if q.storage_gb is not None:
+        if q.storage_gb is not None and not self.one_price_storage(p, q.storage_gb):
             if not self.storage_offers(p, q):  # price checked on the matching variant
                 return False
         else:
@@ -471,7 +563,8 @@ class CatalogService:
                 rest += [c.name.en, c.name.ar]
         for slug in p.colors:
             rest += [slug, self.color_name(slug, "en"), self.color_name(slug, "ar")]
-        return normalize(" ".join(names)), normalize(" ".join(rest))
+        # A leading space, so that " word" finds every word starting so, the first included.
+        return " " + normalize(" ".join(names)), " " + normalize(" ".join(rest))
 
     @staticmethod
     def _words(text: str) -> list[str]:
@@ -482,12 +575,11 @@ class CatalogService:
         hits, total = 0, 0.0
         for word in words:
             w = _strip_al(word)
-            starts = re.compile(rf"(^|\s){re.escape(w)}")
-            if starts.search(name):
+            if f" {w}" in name:
                 score = 4.0
             elif w in name:
                 score = 2.0
-            elif starts.search(rest):
+            elif f" {w}" in rest:
                 score = 1.5
             elif len(w) >= 3 and w in rest:
                 score = 1.0
@@ -496,6 +588,23 @@ class CatalogService:
             hits += 1
             total += score
         return total + hits * 10 if hits >= min_hits and hits else 0.0
+
+
+def _spellings(catalog: Catalog) -> dict[str, str]:
+    """One-word spellings of brands, lines and name words, each to the word names use."""
+    found = dict(catalog.words)
+    for brand in catalog.brands:
+        found |= {a: brand.name for a in brand.aliases if " " not in a.strip()}
+        head = ""
+        for line in brand.lines:  # each line's Latin name, then its other spellings
+            if re.search("[a-z]", line.lower()):
+                head = line
+            elif head and " " not in line.strip():
+                found[line] = head
+    return found
+
+
+_STATED_SIZE = re.compile(r"\d+ ?(?:GB|TB)", re.I)
 
 
 def size_gb(value: str) -> int | None:
@@ -532,20 +641,3 @@ def _line_aliases(lines: list[str], name: str, model: str) -> tuple[str, ...]:
         if key := normalize(alias):
             unique.setdefault(key, alias.strip()[:200])
     return tuple(unique.values())
-
-
-def _one_edit(a: str, b: str) -> bool:
-    if len(a) == len(b):
-        mismatches = [i for i, (x, y) in enumerate(zip(a, b, strict=True)) if x != y]
-        return len(mismatches) == 1 or (
-            len(mismatches) == 2
-            and mismatches[1] == mismatches[0] + 1
-            and a[mismatches[0]] == b[mismatches[1]]
-            and a[mismatches[1]] == b[mismatches[0]]
-        )
-    if len(b) < len(a):
-        a, b = b, a
-    if len(b) != len(a) + 1:
-        return False
-    at = next((i for i, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), len(a))
-    return a[at:] == b[at + 1 :]

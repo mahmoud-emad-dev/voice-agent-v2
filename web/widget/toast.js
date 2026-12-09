@@ -3,11 +3,13 @@
 // ambient, compact or open. Shown only from a command's verified outcome (effects.js), never
 // from the model's words. At most three; the same note again refreshes the one shown.
 
-const LIFE_MS = { success: 3500, error: 6000 };
+const LIFE_MS = { success: 3500, info: 6000, error: 6000 };
 const MAX = 3;
 const ICON = {
   success: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor"
     stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>`,
+  info: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor"
+    stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.5"/></svg>`,
   error: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor"
     stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.5"/></svg>`,
 };

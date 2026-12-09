@@ -11,7 +11,7 @@ import { Effects, PACED, QUICK_VIEW, configureLook } from "./effects.js";
 import { HighlightCues, mentions, textPacing, textQuickCues } from "./highlight-cues.js";
 import { findHost } from "./host.js";
 import { Orb } from "./orb.js";
-import { BLOCKED, Placement, covered as regionShare, importantRegions } from "./placement.js";
+import { BLOCKED, PHONE, Placement, covered as regionShare, importantRegions } from "./placement.js";
 import { Reveal, formatMoney, textDirection } from "./render.js";
 import { Failure, Outbox, Status, fromError, fromStreamError, recover } from "./runtime.js";
 import { AgentApi } from "./stream.js";
@@ -55,6 +55,8 @@ const MUTE_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="
   stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>
   <path class="slash" d="M4 4l16 16"/></svg>`;
 const STOP_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>`;
+const TYPE_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor"
+  stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg>`;
 const SEND_ICON = `<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="currentColor">
   <path d="M3.4 20.4 21 12 3.4 3.6l-.1 6.5L15 12 3.3 13.9z"/></svg>`;
 
@@ -97,12 +99,12 @@ const TEXT = {
                expired: "This request expired: ask again", rejected: "The shop no longer allows this return",
                failed: "The shop refused the return", effect_pending: "Sending to the shop: check back shortly",
                busy: "Already being sent…", error: "Could not send it: try again" },
-    minimise: "Minimise", restore: "Open the assistant", expand: "Expand", collapse: "Smaller", backToPage: "Back to the page", dismiss: "Dismiss",
+    typeHere: "Type a message", minimise: "Minimise", restore: "Open the assistant", expand: "Expand", collapse: "Smaller", backToPage: "Back to the page", dismiss: "Dismiss",
     latest: "Latest",
     done: { shown: (n) => (n ? `Showing ${n} product${n === 1 ? "" : "s"}` : "Showing the results"), sorted: "Sorted for you",
             product: "Opened the product", cart: "Opened your bag", category: "Opened the category", checkout: "Opened checkout",
             home: "Back to the home page", page: "Opened the page", added: "Added to your bag", updated: "Your bag was updated",
-            failed: "That didn't work on the page" },
+            inChat: "The results are in the chat: open it to see them", failed: "That didn't work on the page" },
     mute: "Mute the microphone", unmute: "Turn the microphone back on", end: "End voice", move: "Drag to move (Alt + arrow keys); double-click to reset",
     resize: "Drag to resize",
     voice: { beta: "Beta", talk: "Talk to me", start: "Talk to the assistant", stop: "Stop voice", connecting: "Connecting…", listening: "Listening…", hearing: "Hearing you…",
@@ -158,12 +160,12 @@ const TEXT = {
                expired: "انتهت صلاحية الطلب: اطلب مرة أخرى", rejected: "لم يعد المتجر يسمح بهذا الإرجاع",
                failed: "رفض المتجر الإرجاع", effect_pending: "يُرسل إلى المتجر: راجع بعد قليل",
                busy: "يُرسل الآن…", error: "تعذر الإرسال: حاول مرة أخرى" },
-    minimise: "تصغير", restore: "افتح المساعد", expand: "تكبير", collapse: "تصغير الحجم", backToPage: "العودة إلى الصفحة", dismiss: "إغلاق",
+    typeHere: "اكتب رسالة", minimise: "تصغير", restore: "افتح المساعد", expand: "تكبير", collapse: "تصغير الحجم", backToPage: "العودة إلى الصفحة", dismiss: "إغلاق",
     latest: "الأحدث",
     done: { shown: (n) => (n ? `عرضت لك ${n} منتج` : "عرضت لك النتائج"), sorted: "رتّبتها لك",
             product: "فتحت صفحة المنتج", cart: "فتحت سلتك", category: "فتحت القسم", checkout: "فتحت صفحة الدفع",
             home: "رجعت للصفحة الرئيسية", page: "فتحت الصفحة", added: "انضاف إلى سلتك", updated: "تحدّثت سلتك",
-            failed: "ما قدرت أنفّذ هذا على الصفحة" },
+            inChat: "النتائج في المحادثة: افتحها تشوفها", failed: "ما قدرت أنفّذ هذا على الصفحة" },
     mute: "كتم الميكروفون", unmute: "تشغيل الميكروفون", end: "إنهاء المحادثة الصوتية", move: "اسحب للتحريك (Alt + الأسهم)؛ نقرتان لإعادته",
     resize: "اسحب لتغيير الحجم",
     voice: { beta: "تجريبي", talk: "كلّمني بصوتك", start: "تحدث مع المساعد بصوتك", stop: "أوقف الصوت", connecting: "جارٍ الاتصال…", listening: "أستمع…", hearing: "أسمعك…",
@@ -262,7 +264,9 @@ class AgentWidget extends HTMLElement {
       <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}<span class="launcher-face"></span><span class="launcher-mark" aria-hidden="true"></span><span class="launcher-x" aria-hidden="true">×</span></button>
       <p class="greeting" hidden><button class="greeting-text" type="button"></button><button class="greeting-close" type="button">×</button></p>
       <div class="pill" role="group" hidden><button class="pill-open" type="button"><span class="pill-dot"></span><span class="pill-label"></span>
-        <span class="pill-caption" dir="auto"></span></button><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div>
+        <span class="pill-caption" dir="auto"></span></button><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button><button class="pill-type" type="button">${TYPE_ICON}</button><button class="pill-close" type="button">×</button>
+        <form class="pill-form"><input type="text" maxlength="2000" enterkeyhint="send" autocomplete="off"><button class="pill-send" type="submit">${SEND_ICON}</button></form>
+        <button class="pill-reply" type="button" dir="auto" hidden></button></div>
       <div class="dock" role="group" hidden><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div>
       <div class="ws-backdrop" hidden></div>
       <section class="panel" role="dialog" hidden>
@@ -287,7 +291,8 @@ class AgentWidget extends HTMLElement {
       </section>`));
     const $ = (s) => root.querySelector(s);
     this.ui = { launcher: $(".launcher"), panel: $(".panel"), log: $(".log"), status: $(".status"),
-                notice: $(".notice"), input: $("textarea"), form: $("form"), title: $("h2"), close: $(".close"), send: $(".send"),
+                notice: $(".notice"), input: $("textarea"), form: $(".panel > form"),
+                pillForm: $(".pill-form"), pillInput: $(".pill-form input"), pillReply: $(".pill-reply"), title: $("h2"), close: $(".close"), send: $(".send"),
                 forget: $(".forget"), langs: $(".langs"), mic: $(".mic"), stage: $(".stage"), talk: $(".talk-cta"), stageLabel: $(".stage-label"),
                 stageCaption: $(".stage-caption"), face: $(".face"), header: $("header"), handle: $(".handle"),
                 minimise: $(".minimise"), pill: $(".pill"), pillLabel: $(".pill-label"), pillCaption: $(".pill-caption"),
@@ -304,16 +309,35 @@ class AgentWidget extends HTMLElement {
     // Follow the newest words only while the visitor is at the bottom; reading back up, they
     // keep their place and get a way back down.
     this.following = true;
+    this.logTop = 0;
+    this.handAt = -Infinity;
+    for (const type of ["wheel", "touchmove", "pointerdown", "keydown"]) {
+      this.ui.log.addEventListener(type, () => { this.handAt = performance.now(); }, { passive: true });
+    }
     this.ui.log.addEventListener("scroll", () => {
       const log = this.ui.log;
       if (!log.clientHeight) return; // folded or under a comparison: no place to keep
-      this.following = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+      // Only a move up by their hand is the visitor reading back. Words that arrive between our
+      // own scroll and this report leave the end out of sight too, and a bubble taken away moves
+      // the view up, with nobody having scrolled.
+      const end = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+      const up = log.scrollTop < this.logTop - 1 && performance.now() - this.handAt < 1000;
+      if (up) this.handAt = performance.now(); // a thrown scroll goes on after the finger left
+      this.following = end || this.following && !up;
+      this.logTop = log.scrollTop;
+      if (end || !this.following) this.gliding = false;
+      if (this.following && !end) return void (this.gliding || this.scrollLog());
       this.ui.jump.hidden = this.following || log.childElementCount < 2; // the welcome alone needs no way down
     }, { passive: true });
     // While a comparison shows, the log has no size (compact bar, or hidden in the workspace)
     // and the browser brings it back at its old place: the reply and the compared pair's cards
     // added meanwhile would sit below older listings. Back in sight, follow the newest.
-    new ResizeObserver(() => { if (this.following && this.ui.log.clientHeight) this.scrollLog(); }).observe(this.ui.log);
+    new ResizeObserver(() => {
+      this.placeJump();
+      if (this.following && this.ui.log.clientHeight) this.scrollLog();
+    }).observe(this.ui.log);
+    // A picture that loads makes its card taller after the words were followed.
+    this.ui.log.addEventListener("load", () => { if (this.following && this.ui.log.clientHeight) this.scrollLog(); }, true);
     this.ui.jump.addEventListener("click", () => this.scrollLog(true));
     $(".stage-orb").addEventListener("click", () => this.toggleVoice());
     this.orb = new Orb($(".stage canvas"), () => this.voice?.levels?.() ?? {}, () => this.dataset.phase,
@@ -337,7 +361,7 @@ class AgentWidget extends HTMLElement {
     this.effects.comparison = new Comparison(root, {
       embed: () => this.workspace.container(),
       // The overlay sits on the shop page and shows its values: it speaks the page's language.
-      language: () => (document.documentElement.lang || this.lang).slice(0, 2),
+      language: () => this.lang, // the assistant's: its words fill the values
       change: () => {
         this.refresh();
         if (this.voice?.active && this.page) this.voice.pageMoved({ ...this.pageState(), rev: Date.now() });
@@ -391,6 +415,7 @@ class AgentWidget extends HTMLElement {
       // With the checkout open its own soft mark on the line is the notice: no toast over it.
       if (!this.checkout.open) this.toasts.show("success", change.action !== "add" ? this.t.done.updated : seen ? this.t.done.added : this.t.offer.unchecked);
       // The offer it answered (a spoken yes) stops offering Add.
+      if (change.action === "add" && seen) await this.overlays.added(change.product_id);
       if (change.action === "add") this.offers?.get(change.product_id)?.(seen ? this.t.offer.added : this.t.offer.unchecked, seen);
       return seen ? { status: "done", detail: "notice shown, shop cart re-read" }
         : { status: "partial", detail: seen === false ? "line not seen in this browser's shop cart" : "shop cart unreadable" };
@@ -443,7 +468,29 @@ class AgentWidget extends HTMLElement {
       this.paintModes();
     });
     this.ui.minimise.addEventListener("click", () => { this.autoCompacted = false; this.minimise(true); });
-    this.ui.pillOpen.addEventListener("click", () => this.minimise(false));
+    // A phone has no standard view: the bar's disc is the microphone, the
+    // rest of it opens the full-screen assistant, and its × leaves (ambient with voice on).
+    // Folded to the disc alone, or with no words beside it, the disc opens the assistant.
+    this.ui.pillOpen.addEventListener("click", (e) => {
+      if (!PHONE.matches) return this.minimise(false);
+      if (e.target.closest(".pill-dot") && this.api.voice && this.ui.pillLabel.offsetWidth) return this.toggleVoice();
+      this.fillScreen(true);
+    });
+    // The chevron puts the typing field away first, then the bar.
+    root.querySelector(".pill-close").addEventListener("click", () => (this.typing ? this.typeInBar(false) : this.toggle(false)));
+    root.querySelector(".pill-type").addEventListener("click", () => this.typeInBar(true));
+    this.ui.pillForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (this.busy || !this.ui.pillInput.value.trim()) return; // still answering: the words wait
+      void this.submit(this.ui.pillInput.value);
+      this.ui.pillInput.value = "";
+    });
+    this.ui.pillReply.addEventListener("click", () => this.fillScreen(true));
+    new MutationObserver(() => this.paintBarReply()).observe(this.ui.log, { subtree: true, childList: true, characterData: true });
+    PHONE.addEventListener("change", () => this.refresh());
+    addEventListener("popstate", () => this.wentBack());
+    // Leaving the page from the full screen: coming back to it lands where the visitor was.
+    addEventListener("pagehide", () => { if (this.scrollMode) history.scrollRestoration = this.scrollMode; });
     this.ui.alertRetry.addEventListener("click", () => {
       if (this.connectionProblem()) return this.connect(true); // a new bounded cycle
       this.voiceProblem = null;
@@ -456,6 +503,15 @@ class AgentWidget extends HTMLElement {
     this.applyViews(views);
     // A stored workspace this site no longer allows is not restored.
     this.expanded = sessionStorage.getItem(`vagent:${SITE}:expanded`) === "1" && this.allows("expanded");
+    // A phone: the bar the visitor left open is there on the shop's next page (never the full
+    // screen over a page they just asked for).
+    if (PHONE.matches) {
+      this.expanded = false;
+      if (sessionStorage.getItem(`vagent:${SITE}:bar`) && this.allows("compact")) {
+        this.ui.panel.hidden = false;
+        this.minimised = this.phoneStandard;
+      }
+    }
     let cached = null;
     try { cached = JSON.parse(localStorage.getItem(`vagent:${SITE}:theme`)); } catch { /* none yet */ }
     this.dataset.side = this.placement.side(cached?.side);
@@ -542,6 +598,11 @@ class AgentWidget extends HTMLElement {
     this.ui.title.textContent = this.t.title;
     this.ui.launcher.setAttribute("aria-label", this.t.open);
     this.ui.close.setAttribute("aria-label", this.t.close);
+    this.shadowRoot.querySelector(".pill-close").setAttribute("aria-label", this.t.minimise);
+    this.shadowRoot.querySelector(".pill-type").setAttribute("aria-label", this.t.typeHere);
+    this.shadowRoot.querySelector(".pill-send").setAttribute("aria-label", this.t.send);
+    this.ui.pillInput.placeholder = this.t.typeHere;
+    this.ui.pillInput.setAttribute("aria-label", this.t.typeHere);
     this.paintForget(false);
     this.paintLanguages();
     this.ui.minimise.setAttribute("aria-label", this.t.minimise);
@@ -616,7 +677,13 @@ class AgentWidget extends HTMLElement {
     // The visitor closed the assistant: its checkout goes with it (its step is kept, so it
     // reopens where it was), unless the order is being placed.
     if (!open) void this.overlays?.close("checkout", "widget closed");
-    this.minimised = false;
+    // A phone opens at the compact bar again, never straight into the full-screen assistant.
+    if (!open && PHONE.matches && this.expanded) {
+      this.expanded = false;
+      sessionStorage.setItem(`vagent:${SITE}:expanded`, "");
+      this.paintExpand();
+    }
+    this.minimised = open && this.phoneStandard;
     this.ui.panel.hidden = !open;
     // The launcher stays where it is (the panel opens above it) and closes it again; a phone's
     // sheet covers it instead (widget.css).
@@ -626,8 +693,87 @@ class AgentWidget extends HTMLElement {
     if (open) this.launcherFace?.stop();
     else this.launcherFace?.start();
     this.refresh();
-    if (open) (this.ui.talk.hidden ? this.ui.input : this.ui.talk).focus();
+    if (open && this.view() === "compact") this.ui.pillOpen.focus();
+    else if (open) (this.ui.talk.hidden ? this.ui.input : this.ui.talk).focus();
     else this.ui.launcher.focus();
+  }
+
+  /** On a phone, a site without the expanded view: its standard view is what fills the screen. */
+  get phoneStandard() {
+    return PHONE.matches && this.allows("compact") && !this.allows("expanded");
+  }
+
+  /** Typing in the phone's bar, without leaving the shop's page; the reply shows over the bar. */
+  typeInBar(on) {
+    this.typing = on;
+    this.refresh();
+    (on ? this.ui.pillInput : this.ui.pillOpen).focus();
+  }
+
+  /** The latest reply over the bar while the visitor types there (a voice reply is heard). */
+  paintBarReply() {
+    const last = this.typing ? this.ui.log.lastElementChild?.closest(".msg.assistant") ??
+      [...this.ui.log.querySelectorAll(".msg.assistant")].at(-1) : null;
+    const text = last?.textContent.trim() || "";
+    this.ui.pillReply.hidden = !text;
+    if (this.ui.pillReply.textContent !== text) this.ui.pillReply.textContent = text;
+  }
+
+  /** A phone's Back closes what fills the screen instead of leaving the shop's page: one
+   * history entry, at the same address, stands while something does. Closed another way, the
+   * entry goes too, a moment later: a page opened meanwhile has its own entry and stays. */
+  holdBack(view = this.view()) {
+    const ours = PHONE.matches &&
+      (view === "expanded" || view === "standard" || !!this.checkout?.open || !!this.effects?.comparison?.open);
+    this.holdPage(ours);
+    if (!PHONE.matches) return;
+    const full = ours || !!this.page?.quick_view; // the shop's own product view covers a phone too
+    clearTimeout(this.backTimer);
+    if (full && !history.state?.vagentFull) {
+      // Going back to the entry under ours must not put the page where it was when we opened.
+      this.scrollMode ??= history.scrollRestoration;
+      history.scrollRestoration = "manual";
+      history.pushState({ ...history.state, vagentFull: true }, "");
+      this.backAt = location.href;
+    } else if (!full && history.state?.vagentFull && this.backAt === location.href) {
+      this.backTimer = setTimeout(() => { if (history.state?.vagentFull && this.backAt === location.href) history.back(); }, 400);
+    }
+  }
+
+  /** While the widget fills a phone's screen the shop's page keeps its place: a swipe on the
+   * talk's end or on the composer would scroll it unseen. The agent can still move it. */
+  holdPage(on) {
+    const root = document.documentElement.style;
+    if (on === (this.pageHeld !== undefined)) return;
+    if (on) {
+      this.pageHeld = [root.getPropertyValue("overflow"), root.getPropertyPriority("overflow")];
+      root.setProperty("overflow", "hidden", "important");
+    } else {
+      root.setProperty("overflow", ...this.pageHeld);
+      this.pageHeld = undefined;
+    }
+  }
+
+  wentBack() {
+    if (this.scrollMode && !history.state?.vagentFull) {
+      history.scrollRestoration = this.scrollMode; // the shop's own way again
+      this.scrollMode = undefined;
+    }
+    // A link inside the page also reports here: only the same address is our own entry's.
+    if (!PHONE.matches || history.state?.vagentFull || this.backAt !== location.href) return;
+    if (this.page?.quick_view) void this.overlays.close("quick_view", "back").then(() => this.refresh());
+    else if (this.effects.comparison.open) this.effects.comparison.suspend(false);
+    else if (this.checkout.open && this.checkout.stepBack()) { /* one step at a time */ }
+    else if (this.checkout.open) void this.overlays.close("checkout", "back");
+    else if (["expanded", "standard"].includes(this.view())) this.fillScreen(false);
+    else return;
+    this.refresh(); // whatever still fills the screen holds the next Back
+  }
+
+  /** A phone: from the bar to the full-screen assistant, and back. */
+  fillScreen(on) {
+    if (this.phoneStandard) this.minimise(!on);
+    else this.expand(on);
   }
 
   /** Out of the way without ending anything: the pill shows the state and reopens the panel. */
@@ -766,6 +912,8 @@ class AgentWidget extends HTMLElement {
     const reveal = new Reveal(reply, { lang: this.lang, onPaint: () => this.scrollLog() });
     const quickCue = textQuickCues(reveal);
     let chain = Promise.resolve(); // page commands run one after another, in order
+    let hurry; // the model waits for an action's outcome: nothing holds for the reply's words
+    const awaited = new Promise((resolve) => { hurry = resolve; });
     const acks = [];
     const presentations = [];
     let streamFailure = null; // the server's own error event
@@ -787,23 +935,26 @@ class AgentWidget extends HTMLElement {
           this.setStatus(this.t.thinking, "busy");
           break;
         case "ui_commands":
+          if (event.confirm) hurry();
           event.commands.forEach((command, i) => {
             const received = performance.now();
             const ticket = this.effects.ticket(command); // the page as it is now, before the wait
             this.effects.note(turn, command);
             chain = chain.then(async () => {
               // Text first: wait for the reply's first words, but never long.
-              await Promise.race([reveal.started, new Promise((r) => setTimeout(r, 1500))]);
+              if (!event.confirm) await Promise.race([reveal.started, awaited, new Promise((r) => setTimeout(r, 1500))]);
               // A highlight follows the reply's visible words (textPacing).
               const pacing = (c) => textPacing(reveal, c.products);
               const outcome = turn === this.turnId
-                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket, pacing, quickCue, comparisonCue: quickCue })
+                ? await this.effects.run(command, { turn, seq: event.seq + i, ticket, pacing, ...(!event.confirm && { quickCue, comparisonCue: quickCue }) })
                 : { status: "stale" };
               this.feedback(command, outcome);
               const { settled, ...facts } = outcome;
               const ack = { seq: event.seq + i, type: String(command.type).slice(0, 40), ...(["host", "workspace"].includes(command.surface) && { surface: command.surface }), ...facts,
                             ms: Math.round(performance.now() - received) };
-              acks.push(ack);
+              // Told at once: the reply is written from what the page really did.
+              if (event.confirm) void this.api.ack(turn, sessionStorage.getItem(this.sessionKey), [cleanAck(ack)]);
+              else acks.push(ack);
               if (settled && acks.length <= 20) {
                 presentations.push(settled.catch(() => ({ status: "failed", detail: "presentation failed" })).then((result) => {
                   const update = { ...ack, ...result, ms: Math.round(performance.now() - received) };
@@ -1210,8 +1361,13 @@ class AgentWidget extends HTMLElement {
     };
     // A change the page did not make (failed, stale, rejected) is told to the live call
     // too: quick view runs after the reply is heard, so the reply already said it was shown.
+    // Not a highlight: the page's own touch, dropped whenever a newer one or the visitor's
+    // move takes over. The model never spoke of it, and broke off to say its sentence again.
+    // Nor the listing of products a search found: their cards are in the chat, and nobody asked
+    // for the page. A section the visitor asked to see has no cards: that one is told.
+    const quiet = (a) => PACED.has(a.type) || a.type === "show_products" && (a.status === "stale" || a.cards_visible != null);
     const refused = (acks) => {
-      const failed = acks.filter((a) => ["failed", "stale", "rejected"].includes(a.status)).map(cleanAck);
+      const failed = acks.filter((a) => !quiet(a) && ["failed", "stale", "rejected"].includes(a.status)).map(cleanAck);
       if (failed.length) this.voice?.send({ type: "ui_failed", acks: failed });
     };
     const timedUI = (msg) => {
@@ -1530,11 +1686,19 @@ class AgentWidget extends HTMLElement {
     const failed = phase === "error" || phase === "text-fallback";
     this.status.set({ voice: this.voiceState(phase) });
     this.ui.stageLabel.textContent = failed ? "" : label; // the row above says it, with its retry
-    this.ui.pillLabel.textContent = label;
+    this.ui.pillLabel.textContent = PHONE.matches && phase === "idle" && !this.ui.mic.hidden ? v.talk : label;
     this.ui.talk.hidden = !this.api.voice || voice !== "off";
     this.ui.talk.querySelector(".talk-cta-text").textContent = v.talk;
     const view = this.view();
     const previous = this.dataset.view;
+    if (PHONE.matches && (view === "expanded" || view === "standard")) this.dataset.sheet = "full"; // the phone's assistant fills the screen
+    // Over the shop's own preview a phone's bar folds to its disc, clear of the preview's buttons.
+    this.toggleAttribute("data-over-preview", PHONE.matches && view === "compact" && !!this.page?.quick_view);
+    if (previous && PHONE.matches) sessionStorage.setItem(`vagent:${SITE}:bar`, view === "closed" ? "" : "1");
+    if (view !== "compact") this.typing = false;
+    this.toggleAttribute("data-typing", !!this.typing);
+    this.paintBarReply();
+    this.holdBack(view);
     if (view !== previous) {
       this.toggleAttribute("data-minimised", view === "compact");
       this.ui.pill.hidden = view !== "compact";
@@ -1624,7 +1788,7 @@ class AgentWidget extends HTMLElement {
 
   preferredView() {
     if (this.minimised) return "compact";
-    if (!this.ui.panel.hidden) return this.expanded ? "expanded" : "standard";
+    if (!this.ui.panel.hidden) return this.expanded ? "expanded" : PHONE.matches && this.allows("expanded") ? "compact" : "standard";
     return this.voice?.active ? "ambient" : "closed";
   }
 
@@ -1674,6 +1838,7 @@ class AgentWidget extends HTMLElement {
       isOpen: () => !!this.page?.quick_view,
       element: () => this.host?.quickViewContext?.().element ?? null,
       ids: () => (this.page?.quick_view?.product_id ? [this.page.quick_view.product_id] : []),
+      revision: () => this.host?.quickViewContext?.().revision ?? 0,
       close: async () => {
         const id = this.page?.quick_view?.product_id;
         if (id) await this.host?.quickView?.({ type: "close_quick_view", product_id: id }, { valid: () => true, look: {} });
@@ -1725,6 +1890,7 @@ class AgentWidget extends HTMLElement {
   autoCompact() {
     if (this.view() !== "standard" || !this.allows("compact")) return;
     this.minimise(true);
+    if (PHONE.matches) return; // it would cover the whole page again: the visitor opens it
     this.autoCompacted = true;
     this.autoCompactCount = (this.autoCompactCount || 0) + 1;
     clearInterval(this.autoCompactTimer);
@@ -1782,6 +1948,9 @@ class AgentWidget extends HTMLElement {
    * are seen where they happen. */
   feedback(command, outcome) {
     const d = this.t.done;
+    if (PACED.has(command.type)) return;
+    // Products were found, only the shop's page cannot list them: their cards are in the chat.
+    if (outcome?.status === "failed" && command.type === "show_products" && command.cards?.length) return this.toasts.show("info", d.inChat);
     if (outcome?.status === "failed") return this.toasts.show("error", d.failed);
     if (outcome?.status !== "done" || outcome.deferred) return; // confirmed outcomes only
     let text = null;
@@ -2455,9 +2624,21 @@ class AgentWidget extends HTMLElement {
     this.dataset.state = state;
   }
 
+  /** "Latest" sits just over what follows the conversation: the composer, the talk button or
+   * the voice dock, which reaches up over the conversation's end. */
+  placeJump() {
+    const { log, panel, stage, talk, jump } = this.ui;
+    if (!log.clientHeight) return;
+    const below = [stage, talk].filter((e) => e.offsetHeight && e.offsetTop > log.offsetTop).map((e) => e.offsetTop);
+    const edge = Math.min(log.offsetTop + log.offsetHeight, ...below);
+    jump.style.insetBlockEnd = `${Math.round(panel.clientHeight - edge + 10)}px`;
+  }
+
   scrollLog(force = false) {
     if (!force && !this.following) return void (this.ui.jump.hidden = false); // new words below
     this.ui.log.scrollTo({ top: this.ui.log.scrollHeight, behavior: force ? "smooth" : "auto" });
+    this.gliding = force; // on its way down
+    this.logTop = this.ui.log.scrollTop;
     this.following = true;
     this.ui.jump.hidden = true;
   }

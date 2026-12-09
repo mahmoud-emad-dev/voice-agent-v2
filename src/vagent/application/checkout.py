@@ -36,6 +36,9 @@ from vagent.domain.spoken_confirmation import ReadOut, check_answer
 
 logger = structlog.stdlib.get_logger("vagent.checkout")
 
+# How long the details a visitor gave are kept for their cart (in memory only, never stored or
+# logged), and dropped at once when the order is placed.
+ADDRESS_KEPT = timedelta(hours=1)
 MAX_REMEMBERED = 500  # in-memory claims kept for repeats (oldest dropped first)
 SETTLE = timedelta(seconds=90)  # above the shop's longest request (see application/cart.py)
 
@@ -110,6 +113,7 @@ class CheckoutService:
         # the widget, not the shop), and the summary the agent last read out loud.
         self._payments: OrderedDict[str, str] = OrderedDict()
         self._readouts: OrderedDict[str, ReadOut] = OrderedDict()
+        self._addresses: OrderedDict[str, tuple[Address, datetime]] = OrderedDict()
 
     def note_payment(self, handle: str, payment_method: str) -> None:
         if payment_method:
@@ -117,6 +121,25 @@ class CheckoutService:
 
     def payment(self, handle: str) -> str | None:
         return self._payments.get(_digest(handle))
+
+    async def set_address(self, shop: CheckoutShop, handle: str, address: Address) -> CheckoutView:
+        """The visitor's details, on the shop's cart and remembered for it. A signed-in
+        customer's cart does not keep them: the shop ties an address to the login, which only
+        the visitor's browser holds, and the next read of the cart comes back without one."""
+        view = await shop.set_customer(handle, address)
+        _bounded(self._addresses, _digest(handle), (address, datetime.now(UTC)))
+        return view
+
+    def with_address(self, handle: str, view: CheckoutView) -> CheckoutView:
+        """The view with the details the visitor gave, where the shop's cart has none."""
+        cart = _digest(handle)
+        address, at = self._addresses.get(cart, (None, None))
+        if address is None or at is None or view.address.complete:
+            return view
+        if datetime.now(UTC) - at > ADDRESS_KEPT:
+            del self._addresses[cart]
+            return view
+        return view.model_copy(update={"address": address})
 
     def readout(self, handle: str) -> ReadOut | None:
         return self._readouts.get(_digest(handle))
@@ -199,7 +222,7 @@ class CheckoutService:
         )
 
     async def view(self, shop: CheckoutShop, handle: str) -> CheckoutView:
-        return await shop.checkout_view(handle)
+        return self.with_address(handle, await shop.checkout_view(handle))
 
     async def change(
         self, shop: CheckoutShop, handle: str, op: CartOp, value: str, quantity: int = 0
@@ -208,7 +231,7 @@ class CheckoutService:
             raise CommerceError("rejected", "quantity")
         view = await shop.change_cart(handle, op, value, quantity)
         logger.info("checkout.cart_changed", op=op, lines=len(view.lines))
-        return view
+        return self.with_address(handle, view)
 
     async def place(
         self,
@@ -232,8 +255,8 @@ class CheckoutService:
             if await self._claims.busy(scope, cart, datetime.now(UTC) - SETTLE):
                 return PlaceResult(status="in_progress")
             if address is not None and address.email:
-                await shop.set_customer(handle, address)
-            view = await shop.checkout_view(handle)
+                await self.set_address(shop, handle, address)
+            view = await self.view(shop, handle)
             address = address or view.address
             now = view.revision(payment_method)
             if now != revision:
@@ -274,6 +297,7 @@ class CheckoutService:
             }
         )
         await self._claims.put(scope, cart, order)
+        self._addresses.pop(cart, None)
         logger.info(
             "checkout.order_placed",
             order_id=order.order_id,

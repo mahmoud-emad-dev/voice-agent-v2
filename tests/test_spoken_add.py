@@ -67,6 +67,8 @@ class Shop:
 
 # "إيه، أضافه": a live transcript's spelling of a spoken "أضفه".
 ANSWERS = ["yes", "add it", "yes please add it to my cart", "ضيفه للسلة", "إيه، أضافه", "ضيفيه"]
+# How a live transcript spelled a rising "ايه، ضيفها".
+ANSWERS += ["ايه؟ ضيفها.", "yes? add it"]
 
 
 @pytest.mark.parametrize("answer", ANSWERS)
@@ -91,6 +93,15 @@ async def test_a_clear_yes_in_the_next_turn_adds_the_offer_once(answer: str) -> 
         ("yes, but is there a black one?", "unclear"),
         ("no", "unclear"),
         ("yes and also the watch", "unclear"),
+        # Real questions, though they begin with a yes or hold an add word.
+        ("ايه؟", "unclear"),
+        ("ايه ضيفها؟", "unclear"),
+        ("ايه؟ ضيفها؟", "unclear"),
+        ("ايه؟ وش قلت؟", "unclear"),
+        ("ايه؟ لا تضيفها", "unclear"),
+        ("ايه؟ للسلة", "unclear"),
+        ("تمام؟ ضيفها", "unclear"),
+        ("ضيفها؟ ايه", "unclear"),
     ],
 )
 async def test_anything_but_a_clear_yes_adds_nothing(answer: str, reason: str) -> None:

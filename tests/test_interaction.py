@@ -11,8 +11,9 @@ from vagent.application.services.catalog import CatalogService
 from vagent.application.tools.shop import SearchProductsArgs, SearchProductsResult, search_products
 from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import load_catalogs, load_sites
-from vagent.domain.catalog import Catalog
+from vagent.domain.catalog import Catalog, Localized, Product
 from vagent.domain.events import (
+    CartLineProposed,
     CartViewed,
     PageRequested,
     PolicyViewed,
@@ -27,6 +28,7 @@ from vagent.domain.ui_commands import (
     HighlightProducts,
     Navigate,
     OpenCart,
+    ShowCartProposal,
     ShowProductPreview,
     ShowProducts,
 )
@@ -446,3 +448,93 @@ def test_products_named_from_a_category_browse_are_pointed_at() -> None:
     quiet = dispatcher()
     quiet.on_events([browse])
     assert quiet.on_reply("Here are our phones.", final=True) == []
+
+
+def named_search(query: str = "Galaxy S23 Ultra", **filters: object) -> ProductsFound:
+    ids = ["NB-PH-001", "NB-PH-002"]
+    return ProductsFound(
+        search=SearchFilters(query=query, **filters),
+        product_ids=ids,
+        total=2,
+        products=[CATALOG.product_cue(CATALOG.get(i)) for i in ids],
+        by_query=True,
+    )
+
+
+def test_a_model_looked_up_to_be_offered_leaves_the_shops_page_where_it_is() -> None:
+    d = dispatcher()
+    offer = CartLineProposed(
+        proposal_id="p1",
+        product_id="NB-PH-001",
+        sku="NB-PH-001",
+        options={},
+        quantity=1,
+        unit_price=4999,
+    )
+    assert d.on_events([named_search()]) == []  # what the turn does with it comes first
+    (card,) = d.on_events([offer])
+    assert isinstance(card, ShowCartProposal)
+    assert not any(isinstance(c, ShowProducts) for c in d.on_reply("Confirm it?", final=True))
+
+
+def test_a_model_the_reply_talks_about_is_still_shown() -> None:
+    d = dispatcher()
+    d.on_events([named_search()])
+    shown = d.on_reply("The Galaxy")  # the reply begins: its listing goes out, once
+    assert [c.type for c in shown] == ["show_products"]
+    assert not any(isinstance(c, ShowProducts) for c in d.on_reply("The Galaxy S23", final=True))
+
+
+def test_a_search_over_a_range_is_shown_at_once() -> None:
+    for search in (named_search(max_price=5000), named_search("camera phone")):
+        assert [c.type for c in dispatcher().on_events([search])] == ["show_products"]
+
+
+def test_products_of_an_earlier_search_are_pointed_at_after_a_later_browse() -> None:
+    # Two searches in one turn, the last a bare category; the reply named the first's.
+    d = dispatcher()
+    for pid in ("NB-PH-001", "NB-PH-003"):
+        found = ProductsFound(search=SEARCH, product_ids=[pid], total=1, browse=True)
+        d.on_events([found])
+    (lit,) = d.on_reply(f"I suggest the {CATALOG.get('NB-PH-001').name.en}.", final=True)
+    assert isinstance(lit, HighlightProducts) and lit.product_ids == ["NB-PH-001"]
+    assert [c.product_id for c in lit.cards or []] == ["NB-PH-001"]  # not on that page: its card
+
+
+def test_a_reply_names_products_without_their_size_or_whom_they_are_for() -> None:
+    # "زيفار رجالى 100 مل" was not found in "زيفار رجالي", so of two recommended
+    # products one was remembered and "compare the two" had no pair.
+    def perfume(pid: str, en: str, ar: str) -> Product:
+        phone = CATALOG.get("NB-PH-001")
+        return phone.model_copy(update={"id": pid, "name": Localized(en=en, ar=ar)})
+
+    zifar = perfume("P-1", "Zifar men's 100 ml", "زيفار  رجالى 100 مل")
+    nordal = perfume("P-2", "Nordal for men", "نوردال رجالى")
+    rimal = perfume("P-3", "Al Rimal 100 ml", "عطر الرمال 100 مل")
+    lumo_his = perfume("P-4", "Lumo for men 100 ml", "لومو رجالي 100 مل")
+    lumo_hers = perfume("P-5", "Lumo for women 100 ml", "لومو نسائي 100 مل")
+    shelf = [zifar, nordal, rimal, lumo_his, lumo_hers]
+
+    def named(reply: str) -> list[str]:
+        return mentioned(reply, shelf, CATALOG)
+
+    assert named('الأول "زيفار رجالي" بسعر 120 ريال، والثاني "نوردال رجالي".') == ["P-1", "P-2"]
+    assert named("عطر الرمال بسعر 210 ريال، وعندك زيفار الرجالي") == ["P-3", "P-1"]
+    assert named("لومو نسائي أنعم") == ["P-5"]
+    assert named("خط لومو فيه أكثر من عطر") == []  # two are called that: neither is meant
+
+
+def test_in_voice_a_looked_up_model_waits_only_when_the_first_sound_is_reported() -> None:
+    def voice(reported: bool) -> InteractionDispatcher:
+        return InteractionDispatcher(
+            catalog=CATALOG, currency="SAR", page=PHONES, live_cues=True, speech_reported=reported
+        )
+
+    at_once = voice(False)
+    assert at_once.on_events([named_search()])[0].type == "show_products"
+    assert at_once.on_speech() == []
+
+    waits = voice(True)
+    assert waits.on_events([named_search()]) == []
+    assert [c.type for c in waits.on_speech()] == ["show_products", "highlight_products"]
+    assert waits.on_speech() == []  # once

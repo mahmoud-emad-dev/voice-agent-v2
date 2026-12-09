@@ -1,0 +1,61 @@
+"""What the visitor's page did with the actions a typed turn asked for, before the reply is written.
+
+A tool only requests a page action; the browser carries it out or refuses (the shop's own dialog
+is open, the page moved). The widget runs these at once and acks them at once, and the tool's
+reply to the model carries the outcome, so the model never writes "I've opened it" about
+something that did not open. A page that does not answer in time is reported as unconfirmed.
+"""
+
+import asyncio
+from collections.abc import Collection, Iterable
+from dataclasses import dataclass, field
+
+from vagent.domain.turns import UIAck
+from vagent.domain.ui_commands import COMPARISON_COMMAND_TYPES, QUICK_VIEW_COMMAND_TYPES
+
+# Actions a reply claims ("I've opened it"). The two focus commands follow the reply's words
+# instead, a listing answers through its own ack, and a page load can end the connection.
+CONFIRMED = (QUICK_VIEW_COMMAND_TYPES | COMPARISON_COMMAND_TYPES | {"open_cart"}) - {
+    "focus_spec",
+    "focus_criterion",
+}
+ANSWER_WAIT_S = 2.5
+
+_HAPPENED = frozenset({"done", "partial"})
+
+
+@dataclass
+class PageAnswers:
+    """One turn's awaited acks, by command number."""
+
+    session_id: str
+    _acks: dict[int, UIAck] = field(default_factory=dict)
+    _news: asyncio.Event = field(default_factory=asyncio.Event)
+    _silent: bool = False  # this client did not answer once: the turn does not wait again
+
+    def receive(self, session_id: str, acks: Iterable[UIAck]) -> None:
+        if session_id == self.session_id:
+            self._acks.update({a.seq: a for a in acks})
+            self._news.set()
+
+    async def outcome(self, asked: Collection[int], wait_s: float = ANSWER_WAIT_S) -> str:
+        """What to tell the model about the commands numbered `asked`."""
+        try:
+            async with asyncio.timeout(0 if self._silent else wait_s):
+                while not self._acks.keys() >= set(asked):
+                    self._news.clear()
+                    await self._news.wait()
+        except TimeoutError:
+            self._silent = True
+        got = [self._acks[seq] for seq in asked if seq in self._acks]
+        refused = [a for a in got if a.status not in _HAPPENED]
+        if refused:
+            why = "; ".join(f"{a.type}: {a.detail or a.status}" for a in refused)
+            return (
+                f"NOT done ({why}). It is not on their screen: never say it opened or was done. "
+                "Say in one short sentence that it could not be done; if the shop's own window "
+                "was in the way, ask them to close it, then offer to try again."
+            )
+        if len(got) < len(set(asked)):
+            return "not confirmed yet: say you are bringing it up, never that it is open or done"
+        return "done: it is on their screen now"

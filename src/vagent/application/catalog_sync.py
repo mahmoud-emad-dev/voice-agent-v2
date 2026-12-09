@@ -26,7 +26,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, Protocol
 
 import structlog
 
@@ -54,6 +54,7 @@ from vagent.domain.catalog import (
     Vocabulary,
 )
 from vagent.domain.commerce import CommerceError, SyncedCategory, SyncedProduct
+from vagent.domain.facts import FactBook
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site
 
@@ -170,6 +171,7 @@ class CatalogSync:
         return _ok("poll", len(products), change.changed, change.removed, change.version)
 
     async def _reconcile(self) -> SyncRun:
+        categories = await self._source.categories()
         listing = await self._source.listing()
         known = await self._store.known(self._scope)
         stale = [pid for pid, modified in listing.items() if known.get(pid, "") < modified]
@@ -181,7 +183,14 @@ class CatalogSync:
                 gone.add(pid)
             if product is not None:
                 fetched.append(product)
-        change = await self._store.apply(self._scope, fetched, removed=gone, mark="reconcile")
+        change = await self._store.apply(
+            self._scope,
+            fetched,
+            # An empty answer is a shop glitch, not a shop without categories: keep the tree.
+            categories=categories or None,
+            removed=gone,
+            mark="reconcile",
+        )
         return _ok("reconcile", len(fetched), change.changed, change.removed, change.version)
 
     async def _run(self, kind: SyncKind, work: Callable[[], Awaitable[SyncRun]]) -> SyncRun:
@@ -283,6 +292,7 @@ def build_catalog(
                 Brand(slug=b, name=b.replace("-", " ").title(), **_words(words.brands.get(b)))
                 for b in brands
             ],
+            "words": words.words,
             "other_brands": words.other_brands,
             "other_categories": words.other_categories,
             "colors": list(colors.values()),
@@ -349,6 +359,7 @@ def _product(p: SyncedProduct, category: str) -> Product:
         name=name,
         brand=p.brands[0] if p.brands else "",
         category=category,
+        categories=list(p.categories),
         price=price,
         price_max=price_max,
         regular_price=max(regular, price),
@@ -388,6 +399,15 @@ def _product(p: SyncedProduct, category: str) -> Product:
 
 # ---- serving the current version ------------------------------------------------------------
 
+
+class FactSource(Protocol):
+    """Where the sites' fact books come from; `stamp` moves when a site's book does."""
+
+    def stamp(self, site_id: str) -> int | None: ...
+
+    def read(self, site_id: str) -> FactBook | None: ...
+
+
 BuildRetrieval = Callable[[str, CatalogService], Awaitable[SiteRetrieval | None]]
 
 
@@ -408,6 +428,7 @@ class SiteCatalogs:
         retrieval: MutableMapping[str, SiteRetrieval],
         build: BuildRetrieval,
         vocabularies: Mapping[str, Vocabulary] | None = None,
+        facts: FactSource | None = None,
     ) -> None:
         self._store = store
         self._words = vocabularies or {}
@@ -415,7 +436,9 @@ class SiteCatalogs:
         self._catalogs = catalogs
         self._retrieval = retrieval
         self._build = build
+        self._facts = facts
         self.versions: dict[str, int] = {}
+        self._stamps: dict[str, int | None] = {}  # each loaded fact book's file stamp
         self.wake = asyncio.Event()  # set by the webhook processor after it changed something
 
     @property
@@ -427,11 +450,20 @@ class SiteCatalogs:
         site = self._sites[site_id]
         scope = Scope(tenant_id=site.tenant_id, site_id=site_id)
         status = await self._store.status(scope)
-        if site_id in self._catalogs and status.version == self.versions.get(site_id):
+        stamp = self._facts.stamp(site_id) if self._facts else None
+        same = (status.version, stamp) == (self.versions.get(site_id), self._stamps.get(site_id))
+        if site_id in self._catalogs and same:
             return False
         started = time.perf_counter()
         snapshot = await self._store.snapshot(scope)
-        catalog = CatalogService(build_catalog(snapshot, site, self._words.get(site_id)))
+        words, facts = self._words.get(site_id), self._facts
+
+        def build() -> CatalogService:
+            book = facts.read(site_id) if facts else None
+            return CatalogService(build_catalog(snapshot, site, words), book)
+
+        # In a thread: indexing a large catalog takes seconds, and conversations go on.
+        catalog = await asyncio.to_thread(build)
         retrieval = await self._build(site_id, catalog)
         self._catalogs[site_id] = catalog
         if retrieval is None:
@@ -439,10 +471,12 @@ class SiteCatalogs:
         else:
             self._retrieval[site_id] = retrieval
         self.versions[site_id] = snapshot.version
+        self._stamps[site_id] = stamp
         logger.info(
             "catalog.loaded",
             site_id=site_id,
             version=snapshot.version,
+            facts=catalog.facts.revision,
             products=len(snapshot.products),
             ms=round((time.perf_counter() - started) * 1000),
         )

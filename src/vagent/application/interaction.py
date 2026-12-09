@@ -17,6 +17,10 @@ commands, the same way for every model. One dispatcher serves one turn, in two m
   framed inside it), else, as a last resort, as exactly its products in its order
   ("exact_ids"): search words, or a filter or order the host's listing
   cannot apply;
+- a turn's search that only names one model ("add the Nano II 65W") waits for what the
+  turn does with it: an offer, a quick view or a comparison shows the product itself, and the
+  shop's page stays where the visitor left it. Anything else, the reply's first words
+  included, shows the listing as usual: the visitor sees what is talked about;
 - the turn's recommendation set (`recommended`) is the products the reply named, in reply
   order, else the search's results in their order: "the second one" means that order;
 - Gemini Live receives recommendation candidates with the search. Only the widget can
@@ -35,6 +39,7 @@ Nothing here knows selectors, scrolling or timing; the widget owns presentation.
 """
 
 import re
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
@@ -44,6 +49,7 @@ from pydantic import TypeAdapter
 from vagent.application.services.catalog import CatalogService, normalize
 from vagent.domain.catalog import Product
 from vagent.domain.events import (
+    MAX_CUE_ALIASES,
     MAX_CUE_PRODUCTS,
     CartEdited,
     CartLineProposed,
@@ -97,6 +103,10 @@ DEFAULT_FILTERS = frozenset({"category", "brand", "min_price", "max_price", "in_
 DEFAULT_SORTS = frozenset({"featured", "price_asc", "price_desc", "newest"})
 
 _BRACKETS = re.compile(r"\s*\([^)]*\)\s*$")
+# What a spoken or written reply leaves off a shop's name, from its end: "زيفار رجالى 100 مل" is
+# said "زيفار رجالي" or just "زيفار" (matched on normalized text).
+_SIZE = re.compile(r"[\s,-]*\b\d+(?:\.\d+)?\s*(?:ml|g|gm|gram|مل|جم|جرام|غرام)$")
+_FOR_WHOM = re.compile(r"\s+(?:for (?:men|women)|(?:ال|لل)?(?:رجالي|نسائي|رجال|نساء))$")
 _ID = re.compile(r"\b[A-Z]{2}-[A-Z]{2}-\d{3}\b")
 _QUICK_VIEW: TypeAdapter[QuickViewCommand] = TypeAdapter(QuickViewCommand)
 # Pages the expanded workspace shows itself; any other page asked for is the host's.
@@ -109,6 +119,9 @@ class InteractionDispatcher:
     currency: str
     page: PageState | None
     live_cues: bool = False
+    # Voice: the caller reports the reply's first sound (`on_speech`), so a named model's
+    # listing can wait as in a typed turn. False: it is sent at once, as nothing would release it.
+    speech_reported: bool = False
     commands: list[UICommand] = field(default_factory=list)
     # Why each command was sent, aligned with `commands`: "event" (a verified DomainEvent)
     # or "reply_names" (the reply named verified or visible products).
@@ -119,15 +132,18 @@ class InteractionDispatcher:
     _results: list[str] = field(default_factory=list)  # this turn's last non-browse search
     _cues: dict[str, ProductCue] = field(default_factory=dict)
     _browse: bool = False
-    # A category browse's own results: on a browse, only these may be pointed at when the
-    # reply names them (a navigation to a category has none).
+    # On a browse, only these may be pointed at when the reply names them: what this turn's
+    # searches returned, an earlier one's too (a navigation to a category has none).
     _browse_ids: list[str] = field(default_factory=list)
+    _searched: list[str] = field(default_factory=list)  # every search result of this turn
     _recommended: list[str] = field(default_factory=list)
     _offpage: list[str] = field(default_factory=list)  # looked up, shown as an exact listing
     _listing: ShowProducts | None = None
     _quick_view: bool = False
     _comparison: bool = False
     _cards: list[str] = field(default_factory=list)  # workspace cards sent this turn
+    _held: list[UICommand] = field(default_factory=list)  # a named model's listing, not sent yet
+    _before: list[str] = field(default_factory=list)  # what the page lists while one is held
 
     def __post_init__(self) -> None:
         # The host listing behind the workspace is not seen: nothing on it can be pointed at.
@@ -145,15 +161,64 @@ class InteractionDispatcher:
         """Commands for one tool call's events; also kept in `commands`."""
         out: list[UICommand] = []
         for event in events:
-            out += self._for_event(event)
+            if self._held:
+                shows_it = isinstance(
+                    event, CartLineProposed | QuickViewRequested | ComparisonShown
+                )
+                if shows_it or isinstance(event, ProductsFound):
+                    self._drop_held()
+                else:
+                    out += self._release_held()
+            before = self._shown
+            commands = self._for_event(event)
+            if isinstance(event, ProductsFound) and self._names_one_model(event):
+                self._held, self._before = commands, before
+            else:
+                out += commands
         self.commands += out
         self.sources += ["event"] * len(out)
         return out
+
+    def on_speech(self) -> list[UICommand]:
+        """Voice: the reply's first sound, or its end without any: what waited is shown now."""
+        held = self._release_held()
+        self.commands += held
+        self.sources += ["event"] * len(held)
+        return held
 
     def on_reply(self, reply: str, final: bool = False) -> list[UICommand]:
         """Highlight the verified or visible products the reply names; when it names none,
         the products this turn's search listed, in result order. Only the `final` reply
         falls back: a streamed prefix may name them later."""
+        return self.on_speech() + self._for_reply(reply, final)
+
+    def _names_one_model(self, event: ProductsFound) -> bool:
+        """The search's words are the first result's own name, with a model number in them, and
+        nothing narrows it but its category or brand: a lookup, not a question about a range."""
+        query = event.search.query
+        waits = self.speech_reported or not self.live_cues
+        if not query or not waits or self.workspace or event.browse or not event.products:
+            return False
+        narrowed = event.search.model_dump(
+            exclude={"query", "sort", "category", "brand"}, exclude_defaults=True
+        )
+        first = event.products[0]
+        name = set(normalize(f"{first.brand} {first.name} {first.name_ar or ''}").split())
+        words = set(normalize(query).split())
+        return not narrowed and words <= name and any(c.isdigit() for c in query)
+
+    def _release_held(self) -> list[UICommand]:
+        held, self._held = self._held, []
+        return held
+
+    def _drop_held(self) -> None:
+        """The held listing is not needed: the page keeps what it lists, and the products it
+        would have listed are not on it to be pointed at."""
+        listed, self._held, self._listing = self._shown, [], None
+        self._shown, self._results = self._before, []
+        self._found = [pid for pid in self._found if pid not in listed or pid in self._shown]
+
+    def _for_reply(self, reply: str, final: bool) -> list[UICommand]:
         if (
             self.catalog is None
             or self.live_cues
@@ -237,7 +302,8 @@ class InteractionDispatcher:
             case ProductsFound():
                 self._browse = event.browse
                 self._results = [] if event.browse else list(event.product_ids)
-                self._browse_ids = list(event.product_ids) if event.browse else []
+                self._searched = list(dict.fromkeys([*self._searched, *event.product_ids]))
+                self._browse_ids = list(self._searched) if event.browse else []
                 if event.total == 0:
                     self._listing = None
                     return []  # an empty result leaves the page as it is
@@ -488,10 +554,13 @@ class InteractionDispatcher:
         return self.catalog.brand_name(slug) if slug else None
 
     def _cue(self, product_id: str) -> ProductCue:
-        if product_id in self._cues:
-            return self._cues[product_id]
         assert self.catalog is not None
-        return self.catalog.product_cue(self.catalog.get(product_id))
+        cue = self._cues.get(product_id) or self.catalog.product_cue(self.catalog.get(product_id))
+        product = self.catalog.find(product_id)
+        # What a voice says for it, so the widget lights it on its words too (one name shared by
+        # two products of a set lights neither there).
+        said = [n for n in _short_names(product) if n not in cue.aliases] if product else []
+        return cue.model_copy(update={"aliases": (*cue.aliases, *said)[:MAX_CUE_ALIASES]})
 
     def _card(self, product_id: str) -> ProductCard:
         """A product's card facts, named in the language the visitor chose on the page."""
@@ -509,18 +578,31 @@ class InteractionDispatcher:
         )
 
 
+def _short_names(product: Product) -> list[str]:
+    """A product's names without their size, then also without whom it is for."""
+    out: list[str] = []
+    for name in (product.name.en, product.name.ar):
+        full = normalize(_BRACKETS.sub("", name))
+        sizeless = _SIZE.sub("", full).strip()
+        out += [n for n in (sizeless, _FOR_WHOM.sub("", sizeless).strip()) if n != full]
+    return list(dict.fromkeys(out))
+
+
 def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogService) -> list[str]:
     """Ids of the products a reply names, in reply order, at most MAX_HIGHLIGHT.
 
     A product counts when its id, its full English or Arabic name, or its name without the
     brand appears (also without a trailing bracketed note);
     when one matched name contains another ("Galaxy S23 Ultra" vs "Galaxy S23"), only the
-    longer one counts.
+    longer one counts. Its name without the size, or without "for men / women", counts too
+    when no other of `products` is called the same.
     """
     # normalize keeps dots for model numbers ("2.5"); a dot that ends a sentence goes.
     text = " " + re.sub(r"\.(?=\s|$)", " ", normalize(reply)) + " "
     ids = set(_ID.findall(reply.upper()))
     hits: list[tuple[int, str, str]] = []  # (position, id, matched name)
+    short_names = {p.id: _short_names(p) for p in products if p is not None}
+    called = Counter(name for names in short_names.values() for name in names)
     for product in products:
         if product is None:
             continue
@@ -533,6 +615,7 @@ def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogSe
         base_short = base[len(brand) :].strip() if base.startswith(brand) else ""
         arabic = normalize(_BRACKETS.sub("", product.name.ar))  # e.g. "جوال Samsung ..."
         variants = [name, short, base, base_short, arabic]
+        variants += [n for n in short_names[pid] if called[n] == 1]
         for variant in (v for v in dict.fromkeys(variants) if len(v) >= 4):
             if variant and (at := text.find(f" {variant} ")) >= 0:
                 hits.append((at, pid, variant))

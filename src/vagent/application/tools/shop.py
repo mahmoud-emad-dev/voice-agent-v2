@@ -28,10 +28,10 @@ S Pen under 3500" must not list watches and earbuds as matches.
 import asyncio
 import contextlib
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -40,10 +40,7 @@ from vagent.application.cart import MAX_QUANTITY, mirror_cart, options_in, resol
 from vagent.application.checkout import CheckoutShop
 from vagent.application.retrieval.documents import policy_doc_id
 from vagent.application.retrieval.query import (
-    ProductFilters,
-    extract_filters,
     missing_brand,
-    missing_product_terms,
 )
 from vagent.application.retrieval.service import RetrievalResult, evidence
 from vagent.application.services.catalog import (
@@ -52,6 +49,8 @@ from vagent.application.services.catalog import (
     ProductQuery,
     normalize,
 )
+from vagent.application.services.discovery import discover, read_request
+from vagent.application.services.needs import Fit, NeedRanking
 from vagent.application.services.product_notes import ProductNotes, product_notes
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.cart import CartLine, CartProposal
@@ -151,7 +150,8 @@ class SearchProductsArgs(_Args):
     )
     sort: Sort | None = Field(
         default=None,
-        description="Only when the visitor asks for an order (cheapest first, best rated...).",
+        description="Only when the visitor asks for an order (cheapest first, newest...).",
+        json_schema_extra={"vocab": "sort"},
     )
     limit: int = Field(default=5, ge=1, le=10, description="Products to return.")
 
@@ -169,11 +169,17 @@ class ProductBrief(BaseModel):
     stock: Literal["out_of_stock", "backorder"] | None = None  # only when not in stock
     # With a storage size asked: the variant the price and stock are for.
     variant: dict[str, str] | None = None
+    # With a need asked (camera, travel...): the published facts that speak for this product,
+    # and those nobody states for it.
+    why: list[str] | None = None
+    unknown: list[str] | None = None
 
 
 class SearchProductsResult(BaseModel):
     applied: dict[str, str | float | bool]  # the filters and order actually used
-    total: int
+    total: int  # with query words: the products whose text has all of them
+    listing_total: int | None = None  # with query words: every product the filters allow
+    returned: int = 0  # how many are listed here
     products: list[ProductBrief]  # the first `limit`, in this order
     not_found: list[str] | None = None  # returned products are alternatives to these terms
     note: str | None = None
@@ -187,20 +193,6 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         return ToolOutput(
             SearchProductsResult(applied={}, total=0, products=[], not_found=[args.brand])
         )
-    if args.query and (category := catalog.category_query(args.query, args.category)):
-        args = args.model_copy(update={"category": args.category or category, "query": None})
-    # In a category, "Samsung" as the words (with or without brand=samsung) is the brand
-    # filter; ranked as free text it kept the few best text matches and hid the top models.
-    # Without a category the ranking stays: a brand's featured mix of every kind hid its phones.
-    if (
-        args.query
-        and args.category
-        and (named := catalog.brand_slug(args.query))
-        and (not args.brand or catalog.brand_slug(args.brand) == named)
-    ):
-        args = args.model_copy(update={"brand": named, "query": None})
-    args = _with_stated_constraints(args, ctx.message, catalog)
-    args = _with_turn_budget(args, ctx)
     # Two kinds asked together are one listing over both (the storefront's own filters).
     kinds = list(dict.fromkeys(c for c in (args.category, args.category_2) if c))
     request = ProductQuery(
@@ -217,148 +209,69 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         sort=args.sort,
         limit=args.limit,
     )
-    # Retrieval ranks free text by relevance. A listing by filters alone, or in an order the
-    # visitor asked for (cheapest first...), is the storefront's own filter and sort.
-    if ctx.retrieval and args.query and args.sort is None:
-        return await _retrieve_products(request, ctx)
-    outcome = catalog.search(request)
-    q = outcome.query
-    products, total, verified = await _live(ctx, outcome.products, outcome.total, q)
-    applied = {
-        k: v
-        for k, v in {
-            "query": q.query,
-            "category": q.category,
-            "brand": q.brand,
-            "color": q.color,
-            "min_price": q.min_price,
-            "max_price": q.max_price,
-            "storage_gb": q.storage_gb,
-            "use": q.tag,
-            "in_stock": q.in_stock,
-            "on_sale": q.on_sale,
-            "sort": q.sort,
-        }.items()
-        if v is not None
-    }
-    note = None
-    if outcome.relaxed:
-        note = "no product matched every word of the query; these match all but one"
-    elif not total:
-        note = "nothing matches: say so; do not suggest products that were not returned"
-    # Category browse (no highlights) is one section; two kinds asked together is shopping.
-    browse = bool(
-        q.category
-        and "," not in q.category
-        and not q.query
-        and not any(
-            v is not None
-            for v in (
-                q.brand,
-                q.color,
-                q.min_price,
-                q.max_price,
-                q.storage_gb,
-                q.tag,
-                q.in_stock,
-                q.on_sale,
-                args.sort,
-            )
-        )
+    request = _with_turn_budget(read_request(request, ctx.message, catalog), ctx)
+    found = await discover(
+        request,
+        catalog,
+        ctx.retrieval.products if ctx.retrieval else None,
+        message=ctx.message,
     )
-    found = _search_event(ctx, applied, products, total, browse=browse, by_query=bool(q.query))
+    q = found.query
+    products, total, verified = await _live(ctx, found.products, found.total, q)
+    filters = {
+        "category": q.category,
+        "brand": q.brand,
+        "color": q.color,
+        "min_price": q.min_price,
+        "max_price": q.max_price,
+        "storage_gb": q.storage_gb,
+        "use": q.tag,
+        "in_stock": q.in_stock,
+        "on_sale": q.on_sale,
+    }
+    applied = {
+        k: v for k, v in {"query": q.query, **filters, "sort": q.sort}.items() if v is not None
+    }
+    # Category browse (no highlights) is one section; two kinds asked together is shopping.
+    alone = {k for k, v in filters.items() if v is not None} == {"category"}
+    browse = bool(alone and "," not in str(q.category) and not q.query and not args.sort)
+    event = _search_event(
+        ctx,
+        applied,
+        products,
+        len(products) if found.ranked or found.needs else total,
+        browse=browse,
+        by_query=bool(q.query),
+    )
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
             total=total,
-            products=[_brief(p, catalog, q, ctx.lang) for p in products],
-            not_found=missing_product_terms(q.query or "", catalog) or None,
-            note=_with_unverified(note, verified),
+            listing_total=found.listing_total,
+            returned=len(products),
+            products=[_brief(p, catalog, q, ctx.lang, found.fit(p.id)) for p in products],
+            not_found=list(found.unsold) or None,
+            note=_with_unverified(found.note, verified),
             terms_verified=verified,
         ),
-        (found,),
+        (event,),
+        trace=retrieval_trace(found.ranked) if found.ranked else needs_trace(found.needs),
     )
 
 
-# Fewer query matches than this in a category: the listing the filters allow fills the rest.
-_FILL_BELOW = 3
-
-
-async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOutput:
-    assert ctx.retrieval is not None and request.query
-    catalog = _catalog(ctx)
-    # Stage A, by the authority on live data: what is allowed (raises on unknown values).
-    valid = catalog.search(replace(request, query=None, sort=None, limit=_ALL))
-    q = valid.query
-    filters = ProductFilters(
-        brands=(q.brand,) if q.brand else (),
-        categories=tuple(q.category.split(",")) if q.category else (),
-        color=q.color,
-        min_price=q.min_price,
-        max_price=q.max_price,
-        storage=None if q.storage_gb is None else str(q.storage_gb),
-        in_stock=q.in_stock,
-        source="tool_args",
-    )
-    result = await ctx.retrieval.products.retrieve(
-        request.query, filters, within=[p.id for p in valid.products], limit=request.limit
-    )
-    products = [catalog.get(h.id) for h in result.hits]  # the catalog's price and stock
-    # A product named in full comes first even when a guessed category or brand left it out
-    # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
-    named = catalog.search_named(request.query, {p.id for p in valid.products})
-    products = list({p.id: p for p in [*named, *products]}.values())[: request.limit]
-    # A word the product texts never use ("bluetooth" on headphones under 1000 SAR, none of
-    # which says it) matched 0-1 products, and the model told the visitor none existed. In a
-    # category, when the query names no product the shop lacks, the rest of the listing the
-    # filters allow follows in the shop's own order, and the note says these were not matched
-    # by the words, so nothing is claimed about them unchecked.
-    filled = 0
-    unsold = missing_product_terms(request.query, catalog)
-    if q.category and not unsold and len(products) < min(_FILL_BELOW, len(valid.products)):
-        have = {p.id for p in products}
-        extra = [p for p in valid.products if p.id not in have][: request.limit - len(products)]
-        products, filled = [*products, *extra], len(extra)
-    products, _, verified = await _live(ctx, products, len(products), q, request.query)
-    applied: dict[str, str | float | bool] = {"query": request.query}
-    for key, value in (
-        ("category", q.category),
-        ("brand", q.brand),
-        ("color", q.color),
-        ("min_price", q.min_price),
-        ("max_price", q.max_price),
-        ("storage_gb", q.storage_gb),
-        ("use", q.tag),
-        ("in_stock", q.in_stock),
-        ("on_sale", q.on_sale),
-    ):
-        if value is not None:
-            applied[key] = value
-    applied["sort"] = "relevance"
-    note = None
-    if filled:
-        note = (
-            f"only {len(products) - filled} product text(s) mention «{request.query}»; the last "
-            f"{filled} are the rest of this listing in the shop's order, not matched by those "
-            "words: never say the shop has none, and check a property with get_product before "
-            "stating it"
-        )
-    elif result.trace.abstained and not named:
-        reason = result.trace.abstain_reason
-        note = f"{reason}: say so; do not suggest products that were not returned"
-    found = _search_event(ctx, applied, products, len(products), by_query=True)
-    return ToolOutput(
-        SearchProductsResult(
-            applied=applied,
-            total=len(products),
-            products=[_brief(p, catalog, q, ctx.lang) for p in products],
-            not_found=unsold or None,
-            note=_with_unverified(note, verified),
-            terms_verified=verified,
-        ),
-        (found,),
-        trace=retrieval_trace(result),
-    )
+def needs_trace(ranking: NeedRanking | None) -> dict[str, Any] | None:
+    """Why products were ordered as they were, for the turn record: never sent to the model."""
+    if ranking is None:
+        return None
+    return {
+        "needs": list(ranking.needs),
+        "considered": ranking.considered,
+        "without_evidence": ranking.considered - len(ranking.fits),
+        "ranked": [
+            {"id": f.product.id, "score": f.score, "why": list(f.reasons)}
+            for f in ranking.fits[:20]
+        ],
+    }
 
 
 def _search_event(
@@ -394,22 +307,23 @@ def _search_event(
     )
 
 
-_ALL = 10_000  # "every allowed product" for the filter stage
-
-
 async def _live(
-    ctx: ToolContext, products: list[Product], total: int, q: ProductQuery, words: str | None = None
+    ctx: ToolContext, products: list[Product], total: int, q: ProductQuery
 ) -> tuple[list[Product], int, bool | None]:
     """The products on the shop's live terms, still meeting the query's hard constraints;
     the total less those that no longer do. Unchanged on a site without a shop backend."""
     if ctx.commerce is None:
-        return _in_stock_first(products, words or q.query, q, ctx), total, None
+        return _in_stock_first(products, q.query, q, ctx), total, None
     checked = await live.check(ctx.commerce, products)
     if not checked.verified:
-        return _in_stock_first(products, words or q.query, q, ctx), total, False
-    kept = [p for p in checked.products if _catalog(ctx).matches(p, q)]
+        return _in_stock_first(products, q.query, q, ctx), total, False
+    catalog = _catalog(ctx)
+    # One listed although it misses a filter is the product the visitor named (the note says
+    # what it misses): taking it out here told them the shop does not sell it.
+    named = {p.id for p in products if not catalog.matches(p, q)}
+    kept = [p for p in checked.products if p.id in named or catalog.matches(p, q)]
     return (
-        _in_stock_first(kept, words or q.query, q, ctx),
+        _in_stock_first(kept, q.query, q, ctx),
         max(total - (len(products) - len(kept)), len(kept)),
         True,
     )
@@ -422,7 +336,7 @@ def _in_stock_first(
     the first few become the chat cards and the recommendation. An order the visitor asked
     for (cheapest first...), or a product they named, is kept as it is."""
     catalog = _catalog(ctx)
-    named = words and (catalog.named_in(words) or catalog.name_part(words))
+    named = words and (catalog.named_in(words) or catalog.name_part(words) or catalog.spoken(words))
     if named or q.sort not in (None, "relevance", "featured"):
         return products
     return sorted(products, key=lambda p: p.stock_status != "instock")
@@ -467,7 +381,11 @@ def _has_arabic(text: str) -> bool:
 
 
 def _brief(
-    p: Product, catalog: CatalogService, query: ProductQuery, lang: str = "en"
+    p: Product,
+    catalog: CatalogService,
+    query: ProductQuery,
+    lang: str = "en",
+    fit: Fit | None = None,
 ) -> ProductBrief:
     # An Arabic reply names a product by its Arabic name when the shop gives one: read from
     # the English name, Arabic replies spelled names in Latin.
@@ -483,6 +401,8 @@ def _brief(
         colors=[catalog.color_name(c) for c in p.colors[:4]] or None,
         key=", ".join(p.key_specs[:2]) or None,
         stock=_stock(p.stock_status),
+        why=list(fit.reasons) or None if fit else None,
+        unknown=list(fit.unknown) or None if fit else None,
     )
     # The product's own price is its cheapest variant's: for "512 GB" quote the 512 GB one.
     offers = catalog.storage_offers(p, query)
@@ -499,62 +419,20 @@ def _brief(
     )
 
 
-def _with_stated_constraints(
-    args: SearchProductsArgs, message: str, catalog: CatalogService
-) -> SearchProductsArgs:
-    """Fill hard constraints the arguments leave out from what the words state unambiguously:
-    first the model's own query words, then the visitor's message when it is about this
-    search's kind of product (it names no category, or this one). A price comes from the
-    query words only: models send the visitor's budget themselves (every case in the tool
-    evals), while a budget read from the message may belong to another product in it ("a
-    phone over 2000 and a cheap charger"). Only a single category or brand counts, and the
-    rule parser already drops a device's category and brand when the request is for an
-    accessory for it."""
-    readings = [extract_filters(args.query, catalog)] if args.query else []
-
-    def one(values: tuple[str, ...]) -> str | None:
-        return values[0] if len(values) == 1 else None
-
-    def first(get: Callable[[ProductFilters], object]) -> object:
-        return next((v for r in readings if (v := get(r)) is not None), None)
-
-    if message:
-        said = extract_filters(message, catalog)
-        category = args.category or first(lambda r: one(r.categories))
-        if said.categories in ((), (category,)) or (category is None and one(said.categories)):
-            if category is None and args.query and (inferred := one(said.categories)):
-                # "Compare [named phones] on camera" names a feature, not a camera listing.
-                named = catalog.named_in(args.query) or catalog.name_part(args.query)
-                if named and not any(catalog.in_category(p, inferred) for p in named):
-                    said = replace(said, categories=())
-            readings.append(said)
-    fill: dict[str, object] = {}
-    if args.category is None:
-        fill["category"] = first(lambda r: one(r.categories))
-    if args.brand is None:
-        fill["brand"] = first(lambda r: one(r.brands))
-    if args.storage_gb is None:
-        fill["storage_gb"] = first(lambda r: int(r.storage) if r.storage else None)
-    if args.min_price is None and args.max_price is None and args.query:
-        own = readings[0]  # the query words' own reading
-        fill["min_price"], fill["max_price"] = own.min_price, own.max_price
-    fill = {k: v for k, v in fill.items() if v is not None}
-    return args.model_copy(update=fill) if fill else args
-
-
-def _with_turn_budget(args: SearchProductsArgs, ctx: ToolContext) -> SearchProductsArgs:
+def _with_turn_budget(request: ProductQuery, ctx: ToolContext) -> ProductQuery:
     """Keep a budget across the searches of one turn: a model that searched "phones up to
     4000" and then "phones, best camera" still means up to 4000 (measured: the second
     search's unfiltered list was what the visitor saw). A new price replaces it; another
     category does not inherit it; the next turn starts without it."""
-    key = args.category or ""
-    if args.min_price is not None or args.max_price is not None:
-        ctx.budgets[key] = (args.min_price, args.max_price)
-        return args
-    if key in ctx.budgets:
-        low, high = ctx.budgets[key]
-        return args.model_copy(update={"min_price": low, "max_price": high})
-    return args
+    kinds = (request.category or "").split(",")
+    if request.min_price is not None or request.max_price is not None:
+        # Kinds asked together ("phones and tablets up to 4000") each keep the budget.
+        ctx.budgets.update(dict.fromkeys(kinds, (request.min_price, request.max_price)))
+        return request
+    kept = {ctx.budgets.get(kind) for kind in kinds}
+    if len(kept) == 1 and (budget := kept.pop()):
+        return replace(request, min_price=budget[0], max_price=budget[1])
+    return request
 
 
 Unavailable = Literal["out_of_stock", "backorder"]
@@ -1439,7 +1317,7 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
     When it is complete, the read-out is recorded: the visitor's next turn may confirm it."""
     shop, token = _shop(ctx)
     try:
-        view = await shop.checkout_view(token)
+        view = await (ctx.checkout.view(shop, token) if ctx.checkout else shop.checkout_view(token))
     except CommerceError as error:
         raise CatalogError("shop_unavailable", "the shop cart could not be read") from error
     lines = [
@@ -1843,7 +1721,10 @@ SHOP_TOOLS = ToolRegistry(
             description=(
                 "Change a line already in the visitor's cart: set its quantity ('make it "
                 "three'), remove it, or switch it to another option of the same product "
-                "(swap_variant). Name the line by its number or product name. apply_coupon "
+                "(swap_variant). Name the line by its number or product name. A quantity for "
+                "something not named ('make it three', 'I want 3 of those'), when this "
+                "conversation holds nothing it could mean, is about their cart: call get_cart "
+                "before you answer; one line, set it; several, ask which. apply_coupon "
                 "sends a discount code the visitor gave; the shop decides if it applies. "
                 "It changes their "
                 "cart now (routine, reversible) and shows them the checkout cart; it never "
@@ -1869,6 +1750,7 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=review_order,
             requires=frozenset({"shop", "orders"}),
+            shop_timeout_s=CART_SHOP_S,
         ),
         ToolSpec(
             name="confirm_order",
@@ -1982,6 +1864,9 @@ def site_vocab(
     if catalog:
         vocab["category"] = catalog.category_slugs()
         vocab["use"] = sorted({t for p in catalog.catalog.products for t in p.fixture_tags})
+        # An order by ratings nobody gave was told to visitors as "top-rated".
+        rated = any(p.rating_count for p in catalog.catalog.products)
+        vocab["sort"] = [s for s in get_args(Sort) if rated or s != "rating"]
     if policies:
         vocab["policy"] = [p.id for p in policies.policies]
     return vocab

@@ -297,3 +297,43 @@ async def test_the_checkout_view_says_whether_the_store_needs_a_postcode() -> No
     assert first.needs_postcode is False and again.needs_postcode is False and pages == [1]
     address = ADDRESS.model_copy(update={"postcode": ""})
     assert first.takes(address) and not checkout_view(store_cart()).takes(address)
+
+
+def test_a_line_carries_the_shops_own_code_so_its_picture_can_be_found() -> None:
+    cart = {
+        "items": [
+            {"key": "a", "id": 1895, "sku": "KT-220", "quantity": 1},
+            {"key": "b", "id": 7, "sku": "", "quantity": 1},
+        ]
+    }
+    assert [line.sku for line in checkout_view(cart).lines] == ["KT-220", None]
+
+
+class SignedInShop(FakeShop):
+    """A signed-in customer's cart: it takes an address and has none at the next read."""
+
+    async def checkout_view(self, handle: str) -> CheckoutView:
+        return (await super().checkout_view(handle)).model_copy(update={"address": Address()})
+
+
+async def test_a_signed_in_customers_details_are_kept_until_the_order_is_placed() -> None:
+    service, shop = CheckoutService(), SignedInShop()
+    assert not (await service.view(shop, "cart-token")).address.complete
+    await service.set_address(shop, "cart-token", ADDRESS)
+
+    view = await service.view(shop, "cart-token")
+    assert view.address == ADDRESS
+    assert (await service.view(shop, "another-cart")).address == Address()
+    service.note_payment("cart-token", "cod")
+    assert service.read_out("cart-token", view, "review it") is not None  # spoken orders too
+
+    placed = await place(service, shop, view.revision("cod"))
+    assert placed.status == "placed" and shop.orders == 1
+    assert (await service.view(shop, "cart-token")).address == Address()
+
+
+async def test_kept_details_run_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    service, shop = CheckoutService(), SignedInShop()
+    await service.set_address(shop, "cart-token", ADDRESS)
+    monkeypatch.setattr("vagent.application.checkout.ADDRESS_KEPT", timedelta(0))
+    assert (await service.view(shop, "cart-token")).address == Address()

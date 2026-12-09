@@ -142,6 +142,20 @@ async def test_what_the_shop_no_longer_sells_is_not_offered() -> None:
     assert "NB-PH-007" not in [p.id for p in before.products]  # type: ignore[attr-defined]
 
 
+async def test_a_named_phone_stays_when_the_size_asked_for_is_not_an_option() -> None:
+    ctx, _ = await context(FixtureCommerce(SHOP), message="Samsung Galaxy S22 Ultra 1024 GB")
+    assert ctx.catalog is not None
+    profile = RetrievalProfile(name="products-lexical", version="v1", unit="product")
+    ctx = replace(ctx, retrieval=SiteRetrieval(product_retriever(ctx.catalog, profile)))
+    args = SearchProductsArgs(query="Samsung Galaxy S22 Ultra", storage_gb=1024)
+
+    result = (await search_products(args, ctx)).result
+
+    assert isinstance(result, SearchProductsResult)
+    assert result.terms_verified is True and result.products[0].id == "NB-PH-002"
+    assert "1024 GB is not among" in (result.note or "")
+
+
 async def test_a_price_limit_holds_on_the_live_price() -> None:
     copy = CatalogService(synced(SHOP))
     phone = copy.get("NB-PH-007")

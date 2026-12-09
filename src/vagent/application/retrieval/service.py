@@ -76,6 +76,7 @@ class RetrievalTrace:
     filter_source: str
     allowed: int | None  # units left after filters (None: unfiltered)
     exact: list[str] = field(default_factory=list)
+    matched: int = 0  # units holding every query word, however many are returned
     lexical: list[tuple[str, float]] = field(default_factory=list)
     dense: list[tuple[str, float]] = field(default_factory=list)
     dense_model: str | None = None
@@ -217,7 +218,8 @@ class Retriever:
 
         lexical: list[Scored] = []
         if p.lexical.enabled:
-            lexical = self._bm25.search(query.lexical, p.lexical.depth, allowed)
+            lexical = self._bm25.search(query.lexical, max(p.lexical.depth, limit or 0), allowed)
+            trace.matched = self._bm25.count_all(query.lexical, allowed)
             trace.lexical = [(h.id, round(h.score, 4)) for h in lexical]
         clock.lap("lexical")
 

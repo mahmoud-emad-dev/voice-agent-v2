@@ -21,7 +21,7 @@ Statuses, kept apart so evaluation can count them separately:
 import asyncio
 import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -31,7 +31,9 @@ from pydantic import ValidationError
 from vagent.application.context import estimate_tokens
 from vagent.application.ports import ToolCall, ToolDeclaration, ToolReply
 from vagent.application.services.catalog import CatalogError
-from vagent.application.tools.spec import SiteData, ToolContext, ToolRegistry
+from vagent.application.tools.context import ContextKind
+from vagent.application.tools.spec import SiteData, ToolContext, ToolRegistry, ToolSpec
+from vagent.application.tools.surface import CompactSurface
 from vagent.domain.events import DomainEvent
 
 logger = structlog.stdlib.get_logger("vagent.tools")
@@ -51,6 +53,8 @@ ToolStatus = Literal[
 _SITE_DATA: tuple[SiteData, ...] = get_args(SiteData)
 _MAX_ERRORS = 4  # validation errors shown to the model per call
 
+
+_NOT_OFFERED = {"error": "unknown_tool", "hint": "use only the tools offered"}
 
 _Executed = tuple[
     ToolStatus,
@@ -91,7 +95,10 @@ class TurnTools:
     registry: ToolRegistry
     context: ToolContext
     max_rounds: int
-    declarations: Sequence[ToolDeclaration]
+    declarations: Sequence[ToolDeclaration]  # what the model sees
+    # The registry's tools behind them (the same names, unless a compact surface is used).
+    served: frozenset[str] = frozenset()
+    surface: CompactSurface | None = None
     # A call may take this long even where its tool allows less: delegated work, whose visitor
     # is not kept in silence, can wait for a slow shop.
     patience_s: float = 0.0
@@ -104,11 +111,19 @@ class TurnTools:
     # the page and the visitor's screen can follow the turn while it is still running.
     on_started: list[Callable[[ToolCall], object]] = field(default_factory=list)
     on_finished: list[Callable[[ToolExecution], object]] = field(default_factory=list)
+    # Asked after the observers: what the visitor's page did with this call's action (None:
+    # it asked for none that is awaited). The model reads it in the call's result.
+    page_outcome: Callable[[ToolExecution], Awaitable[str | None]] | None = None
     _done: dict[str, dict[str, Any]] = field(default_factory=dict)  # call key -> reply
 
     @property
     def exhausted(self) -> bool:
         return self.rounds >= self.max_rounds
+
+    @property
+    def specs(self) -> list[ToolSpec]:
+        """The tools this turn can run, whatever surface the model sees them through."""
+        return [spec for spec in self.registry.specs if spec.name in self.served]
 
     async def __call__(self, calls: Sequence[ToolCall]) -> Sequence[ToolReply]:
         self.rounds += 1
@@ -120,10 +135,15 @@ class TurnTools:
         return replies
 
     async def _one(self, call: ToolCall) -> dict[str, Any]:
+        refused = None
+        if self.surface is not None:
+            call, refused = self._behind(call, self.surface)
         for listener in self.on_started:
             listener(call)
         started = time.perf_counter()
-        status, args, content, events, trace = await self._execute(call)
+        status, args, content, events, trace = refused or await self._execute(call)
+        if self.surface is not None:
+            content = self.surface.content(content)
         error = None if status == "ok" else str(content.get("hint") or content.get("error"))
         tokens = estimate_tokens(json.dumps(content, ensure_ascii=False))
         execution = ToolExecution(
@@ -143,6 +163,11 @@ class TurnTools:
         self.executions.append(execution)
         for observer in self.on_finished:
             observer(execution)
+        if self.page_outcome and (outcome := await self.page_outcome(execution)):
+            # In place: a repeated call is answered with the same result, outcome included.
+            content["page_outcome"] = outcome
+            if str(content.get("note", "")).startswith("Requested only"):
+                del content["note"]
         if status not in ("ok", "duplicate"):
             logger.info("tool call failed", tool=call.name, status=status, error=error)
         return content
@@ -151,19 +176,30 @@ class TurnTools:
     def events(self) -> list[DomainEvent]:
         return [event for e in self.executions for event in e.events]
 
+    def _behind(self, call: ToolCall, surface: CompactSurface) -> tuple[ToolCall, _Executed | None]:
+        """The internal call a compact tool stands for, or why it stands for none. The internal
+        tool validates its own arguments again: a facade can narrow what it takes, not widen."""
+        if call.name not in {d.name for d in self.declarations}:
+            # An internal name too: the model was never shown it.
+            return call, ("unknown_tool", None, _NOT_OFFERED, (), None)
+        facade = surface.get(call.name)
+        if facade is None:
+            return call, None  # offered as it is
+        try:
+            args = facade.args.model_validate(_arguments(call.arguments))
+        except (ValueError, ValidationError) as invalid:
+            error = _error("invalid_arguments", _describe(invalid))
+            return call, ("invalid_args", None, error, (), None)
+        name, given = facade.resolve(args, self.context)
+        return ToolCall(call.id, name, given), None
+
     async def _execute(self, call: ToolCall) -> _Executed:
         if self.rounds > self.max_rounds:
             hint = "tool limit for this message reached: answer now with what you have"
             return "loop_limit", None, _error("tool_limit", hint), (), None
         spec = self.registry.get(call.name)
-        if spec is None or call.name not in {d.name for d in self.declarations}:
-            return (
-                "unknown_tool",
-                None,
-                _error("unknown_tool", "use only the tools offered"),
-                (),
-                None,
-            )
+        if spec is None or call.name not in self.served:
+            return "unknown_tool", None, _NOT_OFFERED, (), None
         missing = [d for d in spec.requires if not self.context.has(d)]
         if missing:
             return (
@@ -217,9 +253,21 @@ class TurnTools:
 class ToolRunner:
     """Built once per process; `for_turn` gives the per-turn handler."""
 
-    def __init__(self, registry: ToolRegistry, *, max_rounds: int) -> None:
+    def __init__(
+        self, registry: ToolRegistry, *, max_rounds: int, surface: CompactSurface | None = None
+    ) -> None:
         self.registry = registry
         self.max_rounds = max_rounds
+        self.surface = surface  # None: the model sees the registry's tools as they are
+
+    def phrase(self, text: str) -> str:
+        """Prompt text with the tools named as the model sees them."""
+        return self.surface.phrase(text) if self.surface else text
+
+    def version(self, vocab: Mapping[str, Sequence[str]]) -> str:
+        """Of the declarations the model sees: tool descriptions are prompt."""
+        registry = self.registry.version(vocab)
+        return f"{registry}+{self.surface.version}" if self.surface else registry
 
     def for_turn(
         self,
@@ -235,11 +283,17 @@ class ToolRunner:
         declarations = self.registry.declarations(available, vocab)
         if allowed is not None:
             declarations = [d for d in declarations if d.name in allowed]
+        served = frozenset(d.name for d in declarations)
+        if self.surface is not None:
+            kinds = [k for k in get_args(ContextKind) if k != "skill" or context.skills]
+            declarations = self.surface.declarations(declarations, {**vocab, "context_kind": kinds})
         return TurnTools(
             registry=self.registry,
             context=context,
             max_rounds=max_rounds or self.max_rounds,
             declarations=declarations,
+            served=served,
+            surface=self.surface,
             patience_s=patience_s,
         )
 

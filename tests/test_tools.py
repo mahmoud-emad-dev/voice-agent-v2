@@ -11,6 +11,7 @@ from vagent.adapters.outbound.session.memory import InMemorySessionStore
 from vagent.application.cart import CartService
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.ports import ToolCall
+from vagent.application.services.catalog import CatalogService
 from vagent.application.tools.quick_view import QUICK_VIEW_TOOLS
 from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import SHOP_TOOLS, SearchProductsArgs, site_vocab
@@ -472,7 +473,16 @@ def test_placing_an_order_outlasts_the_shops_own_checkout_limit() -> None:
 def test_a_cart_tool_waits_longer_only_on_a_live_shop() -> None:
     # The 2 s limit cut a cart add the shop then made, and the visitor was told
     # it failed. Without a shop the tool stays quick (the execution policy reads timeout_s).
-    for name in ("propose_add_to_cart", "confirm_add_to_cart", "edit_cart"):
+    for name in ("propose_add_to_cart", "confirm_add_to_cart", "edit_cart", "review_order"):
         spec = SHOP_TOOLS.get(name)
         assert spec is not None
         assert spec.limit_s(live_shop=True) >= 6.0 and spec.limit_s(live_shop=False) == 2.0
+
+
+@pytest.mark.parametrize("count", [0, 12])
+def test_sorting_by_rating_is_offered_only_where_products_are_rated(count: int) -> None:
+    rows = [p.model_copy(update={"rating_count": count}) for p in CATALOG.catalog.products]
+    shop = CatalogService(CATALOG.catalog.model_copy(update={"products": rows}))
+    offered = site_vocab(shop, POLICIES)["sort"]
+    assert ("rating" in offered) is (count > 0)
+    assert "price_asc" in offered

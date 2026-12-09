@@ -1087,6 +1087,7 @@ class VoiceSession:
                     self.stats["audio_out_bytes"] += len(pcm)
                     if turn.interrupted:
                         continue  # cut off by the visitor: the rest is never played
+                    self._show_held(turn)  # every chunk: a filler may come before the search
                     if turn.first_audio is None:
                         turn.first_audio = now
                         if self._gate is not None:
@@ -1396,6 +1397,11 @@ class VoiceSession:
         tools.on_started.append(started)
         tools.on_finished.append(finished)
 
+    def _show_held(self, turn: _Turn) -> None:
+        """Send the listing that waited for the reply's sound, if one did."""
+        if turn.dispatcher is not None:
+            self._send_ui(turn, turn.dispatcher.on_speech())
+
     def _send_ui(self, turn: _Turn, commands: list[UICommand]) -> None:
         if not commands:
             return
@@ -1420,6 +1426,8 @@ class VoiceSession:
         self.stats["turns"] += 1
         if turn.user_text:
             self._said.append(turn.user_text)
+        if not turn.interrupted:  # talked over: their page must not move for the old answer
+            self._show_held(turn)  # nothing was said after the search: shown all the same
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
         self._queue(turn)
         for text in self._typed_echo:  # typed over this reply: shown after its end, in order

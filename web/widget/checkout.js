@@ -14,6 +14,7 @@ const COPY = {
     steps: ["Items", "Delivery", "Payment", "Confirm"],
     stepSub: [(n) => (n === 1 ? "1 item" : `${n} items`), "Who and where", "How you pay", "Place it"],
     nextTo: ["", "Continue to delivery", "Continue to payment", "Continue to confirm"],
+    stepOf: (n, all) => `Step ${n} of ${all}`, total: "Total",
     back: "Back", edit: "Edit", remove: "Remove", less: "Less", more: "More",
     coupon: "Promo code", apply: "Apply", removeCoupon: "Remove code", empty: "Your cart is empty.",
     itemsTitle: "Your items", itemsNote: "Check quantities and options before we go on", each: (p) => `${p} each`,
@@ -30,8 +31,9 @@ const COPY = {
     payNote: { cod: "Pay when your order arrives.", cheque: "Pay by cheque after ordering.", bacs: "Transfer the total after ordering." },
     place: "Place order", placing: "Placing your order…", loading: "Loading…",
     stale: "Something changed in your order. Please check it again, then place it.",
+    incomplete: "Something is still missing here. Complete it, then place your order.",
     busy: "Your order is already being placed.", unknown: "We could not confirm your order. Check your email before trying again.",
-    failed: "That did not work. Please try again.", couponBad: "This code cannot be used on your cart.",
+    failed: "That did not work. Please try again.", retry: "Try again", couponBad: "This code cannot be used on your cart.",
     done: "Thank you! Your order is placed.", orderNo: (n) => `Order #${n}`, nextSteps: "A confirmation is on its way to your email.",
     payWith: "Payment", keepShopping: "Continue shopping",
     choosePayment: "Choose a payment method to continue.",
@@ -43,10 +45,11 @@ const COPY = {
     steps: ["المنتجات", "الشحن", "الدفع", "التأكيد"],
     stepSub: [(n) => (n === 1 ? "قطعة واحدة" : n === 2 ? "قطعتين" : n <= 10 ? `${n} قطع` : `${n} قطعة`), "لمين وفين", "طريقة الدفع", "اطلب"],
     nextTo: ["", "متابعة للشحن", "متابعة للدفع", "متابعة للتأكيد"],
+    stepOf: (n, all) => `خطوة ${n} من ${all}`, total: "الإجمالي",
     back: "رجوع", edit: "تعديل", remove: "إزالة", less: "أقل", more: "أكثر",
     coupon: "كود الخصم", apply: "تطبيق", removeCoupon: "إزالة الكود", empty: "سلتك فارغة.",
     itemsTitle: "منتجاتك", itemsNote: "راجع الكميات والألوان قبل ما نكمل", each: (p) => `${p} للقطعة`,
-    whoWhere: "لمين وفين؟", delivery: "التوصيل", payHow: "هتدفع إزاي؟",
+    whoWhere: "لمين وفين؟", delivery: "التوصيل", payHow: "كيف تبي تدفع؟",
     reviewTitle: "راجع طلبك", reviewNote: "كل حاجة تقدر تعدلها", shipTo: "الشحن إلى",
     summary: "ملخص الطلب", items: "المنتجات", discount: "الخصم", shipping: "التوصيل", tax: "الضريبة", total: "الإجمالي", free: "مجاني",
     ask: "عندك سؤال؟ اسأل المساعد بصوتك أو بالكتابة", askExamples: "«أي توصيل أسرع؟» · «فيه كود خصم؟»",
@@ -59,8 +62,9 @@ const COPY = {
     payNote: { cod: "ادفع عند وصول طلبك.", cheque: "ادفع بشيك بعد الطلب.", bacs: "حوّل المبلغ بعد الطلب." },
     place: "تأكيد الطلب", placing: "جارٍ تأكيد طلبك…", loading: "جارٍ التحميل…",
     stale: "تغيّر شيء في طلبك. راجعه مرة أخرى ثم أكّده.",
+    incomplete: "باقي شيء ناقص هنا. أكمله ثم أكّد طلبك.",
     busy: "طلبك قيد التأكيد الآن.", unknown: "تعذر التأكد من طلبك. راجع بريدك قبل المحاولة مرة أخرى.",
-    failed: "لم ينجح ذلك. حاول مرة أخرى.", couponBad: "لا يمكن استخدام هذا الكود على سلتك.",
+    failed: "لم ينجح ذلك. حاول مرة أخرى.", retry: "حاول مرة أخرى", couponBad: "لا يمكن استخدام هذا الكود على سلتك.",
     done: "شكرًا لك! تم تأكيد طلبك.", orderNo: (n) => `طلب رقم ${n}`, nextSteps: "ستصلك رسالة التأكيد على بريدك.",
     payWith: "الدفع", keepShopping: "متابعة التسوق",
     choosePayment: "اختر طريقة الدفع للمتابعة.",
@@ -149,7 +153,8 @@ export class GuidedCheckout {
   get t() { return COPY[this.language() === "ar" ? "ar" : "en"]; }
 
   /** step: "cart" after the agent edited the cart, "review" when it asked to place the order:
-   * the Place order button is then focused and marked, never pressed (only the visitor does). */
+   * the Place order button is then focused and marked, never pressed (only the visitor does).
+   * Resolves to the command's ack: open on the screen is not enough, the order must be read. */
   async show(step, orderId) {
     const siteHead = document.querySelector("header, .site-header, #masthead")?.getBoundingClientRect();
     this.dialog.style.setProperty("--va-site-top", `${siteHead && siteHead.bottom > 0 ? Math.round(siteHead.bottom) : 0}px`);
@@ -160,21 +165,25 @@ export class GuidedCheckout {
       sessionStorage.removeItem(KEY);
       shopCartChanged();
       this.changed?.();
-      return this.render();
+      this.render();
+      return { status: "done" };
     }
     this.events.started ||= performance.now();
     this.order = null;
+    this.armed = false;
+    this.asked = step; // for a retry
     this.busy = this.t.loading;
     this.render();
     const before = this.view;
     // A reload resumes past the steps already valid; read before load() saves this visit's state.
     const resuming = !this.resumed && this.step === 0 && !!sessionStorage.getItem(KEY);
-    await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }));
+    if (!await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }))) {
+      return { status: "failed", detail: "checkout view unreadable" };
+    }
     if (wasOpen) this.touch(changedKeys(before, this.view)); // the assistant changed it while open
     // Resume: skip steps already valid (details complete, a delivery option chosen).
     if (resuming) this.step = this.firstOpenStep();
     this.resumed = true;
-    this.armed = false;
     if (step === "cart") {
       this.step = 0;
       shopCartChanged(); // the shop's own cart drawer
@@ -188,11 +197,15 @@ export class GuidedCheckout {
       this.armed = step === "review" && this.step === LAST;
       // The agent asked to place it but no payment is chosen (its review says missing:
       // payment): the same hint as Continue gives, on the choices.
-      if (step === "review" && this.step === 2) return this.askPayment();
+      if (step === "review" && this.step === 2) {
+        this.askPayment();
+        return { status: "done" };
+      }
     }
     this.render();
     this.changed?.();
     if (this.armed) this.dialog.querySelector(".va-place")?.focus();
+    return { status: "done" };
   }
 
   /** The cart changed outside this view (the shop's own page, the assistant): read it again and
@@ -261,6 +274,14 @@ export class GuidedCheckout {
     this.dialog.show();
   }
 
+  /** The phone's Back: the step before, if there is one (never away from an order being placed). */
+  stepBack() {
+    if (this.busy === this.t.placing) return true;
+    if (this.order || !this.step) return false;
+    this.go(this.step - 1);
+    return true;
+  }
+
   close() {
     this.dialog.close();
     this.changed?.();
@@ -284,10 +305,10 @@ export class GuidedCheckout {
     if (r.ok) {
       this.adopt(r.data);
       this.message = "";
+      this.save(); // not after a failure: a retry would take it for a reload, and skip steps
     } else {
       this.message = failText || this.t.failed;
     }
-    this.save();
     this.render();
     if (this.syncAgain) queueMicrotask(() => this.sync()); // a change from outside arrived meanwhile
     return r.ok;
@@ -382,6 +403,7 @@ export class GuidedCheckout {
     const caret = focused && { name: focused.name, start: focused.selectionStart, end: focused.selectionEnd };
     d.dir = this.language() === "ar" ? "rtl" : "ltr";
     d.replaceChildren();
+    d.dataset.step = this.order ? "done" : String(this.step);
     d.append(this.renderHead());
     if (this.order) return this.renderDone(d);
     const body = el("div", "va-checkout-body");
@@ -390,6 +412,13 @@ export class GuidedCheckout {
     d.append(body);
     if (!this.view) {
       main.append(el("p", "va-checkout-note", this.busy || this.message || t.loading));
+      // The first read failed: a way on from here, never a dead end.
+      if (!this.busy && this.message) {
+        const ways = el("div", "va-checkout-btns");
+        ways.append(button("va-primary va-retry", t.retry, () => this.show(this.asked)),
+                    button("va-link va-native", t.native, () => { this.close(); this.openNative?.(); }));
+        main.append(ways);
+      }
       return;
     }
     [this.renderCart, this.renderShipping, this.renderPayment, this.renderReview][this.step].call(this, main);
@@ -432,6 +461,14 @@ export class GuidedCheckout {
       steps.append(li);
     });
     head.append(steps);
+    // A phone shows one step at a time: back, "Step n of 4" over the step's
+    // name and a thin progress line, in place of the strip of tabs (widget.css hides one or the other).
+    const phone = el("div", "va-co-phone");
+    if (this.step > 0) phone.append(button("va-co-up", "", () => this.go(this.step - 1), t.back));
+    const where = el("div", "va-co-where");
+    where.append(el("small", null, t.stepOf(this.step + 1, LAST + 1)), el("strong", null, t.steps[this.step]));
+    phone.append(where, el("span", "va-co-bar"));
+    head.append(phone);
     return head;
   }
 
@@ -449,6 +486,12 @@ export class GuidedCheckout {
       place.disabled = !!this.busy || !this.payment || !this.view.lines.length;
       place.classList.toggle("va-armed", !!this.armed);
       buttons.append(place);
+    }
+    // The phone's foot carries the total (its summary shows only on the last step).
+    if (this.view.lines.length) {
+      const total = el("p", "va-co-total");
+      total.append(el("span", null, t.total), el("strong", null, this.money(this.view.totals.total)));
+      foot.append(total);
     }
     foot.append(el("span", "va-checkout-spacer"), buttons, button("va-link va-native", t.native, () => { this.close(); this.openNative?.(); }));
     return foot;
@@ -531,7 +574,12 @@ export class GuidedCheckout {
       input.autocomplete = AUTOCOMPLETE[f];
       if (f === "email") input.type = "email";
       if (f === "phone") input.type = "tel";
-      input.addEventListener("input", () => { this.draft[f] = input.value; });
+      input.addEventListener("input", () => {
+        this.draft[f] = input.value;
+        if (!input.value.trim()) return; // it has a value now: what was said about it is over
+        input.setAttribute("aria-invalid", "false");
+        input.nextElementSibling.textContent = "";
+      });
       label.append(input, el("small", "va-invalid"));
       form.append(label);
     }
@@ -728,7 +776,10 @@ export class GuidedCheckout {
     let r = await this.api.checkout("/place", body);
     if (r.status === 0) r = await this.api.checkout("/place", body); // the same key: at most one order
     this.busy = "";
-    const status = r.ok ? r.data.status : "error";
+    // No answer, or the shop's answer was lost: the order may exist. The key stays, so another
+    // press asks about the same order and never makes a second one.
+    const lost = r.status === 0 || r.data?.detail?.code === "unknown";
+    const status = r.ok ? r.data.status : lost ? "unknown" : "error";
     if (status === "placed") {
       this.order = { ...r.data.order, lines: this.view.lines };
       this.placeKey = null;
@@ -740,7 +791,8 @@ export class GuidedCheckout {
       this.placeKey = null; // a new review needs a new confirmation
       this.view = r.data.view;
       this.revision = r.data.revision;
-      this.message = t.stale;
+      this.message = t[status];
+      if (status === "incomplete") this.step = this.firstOpenStep(); // where it is missing
     } else {
       if (status === "refused" || status === "error") this.placeKey = null;
       this.message = status === "in_progress" ? t.busy : status === "unknown" ? t.unknown : t.failed;

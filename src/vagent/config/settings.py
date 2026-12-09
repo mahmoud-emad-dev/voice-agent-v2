@@ -180,6 +180,9 @@ class ToolSettings(_Group):
     max_rounds: int = Field(default=3, ge=1, le=6)
     # Offer only these tools (names); None: every tool the site's data supports.
     only: list[str] | None = None
+    # full: the model sees every tool as it is. compact: about a dozen tools that stand for
+    # them (application/tools/surface.py); the same handlers, checks and authority run.
+    surface: Literal["full", "compact"] = "full"
 
 
 class RouterSettings(_Group):

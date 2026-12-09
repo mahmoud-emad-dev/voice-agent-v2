@@ -37,6 +37,13 @@ def test_only_a_turn_that_is_nothing_but_a_confirmation_counts(words: str, verdi
     assert classify(words) == verdict
 
 
+def test_a_question_mark_after_the_yes_is_forgiven_for_the_cart_only() -> None:
+    assert classify("ايه؟ ضيفها.", offer="cart") == "explicit"
+    assert classify("ايه؟ ضيفها.", asr_confidence=0.4, offer="cart") == "unclear"
+    for words in ("ايه؟ أكد الطلب", "نعم؟ اطلب", "yes? confirm the order", "ايه؟ ضيفها."):
+        assert classify(words) == "unclear", words  # an order: never
+
+
 def test_low_speech_recognition_confidence_is_never_a_confirmation() -> None:
     assert classify("confirm the order", asr_confidence=0.4) == "unclear"
     assert classify("confirm the order", asr_confidence=0.95) == "explicit"

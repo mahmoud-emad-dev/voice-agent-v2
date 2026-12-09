@@ -17,9 +17,9 @@ export class Overlays {
 
   /** busy(): true while closing would break something (an order being placed); element():
    * the overlay's own element, so a click inside it is not an outside click; ids(): the
-   * products it shows now. */
-  register(name, { isOpen, close, busy = () => false, element = () => null, ids = () => [] }) {
-    this.items.set(name, { isOpen, close, busy, element, ids });
+   * products it shows now; revision(): changes when the visitor uses it. */
+  register(name, { isOpen, close, busy = () => false, element = () => null, ids = () => [], revision = () => 0 }) {
+    this.items.set(name, { isOpen, close, busy, element, ids, revision });
   }
 
   /** A pointer down outside the widget: closes every overlay the click is not inside. */
@@ -37,7 +37,7 @@ export class Overlays {
   async opening(name, reason = `opening ${name}`, turn = null, ids = []) {
     await this.closeAll(reason, name);
     if (turn != null) this.turns.set(name, turn); // turn ids are unique: an older entry never matches
-    if (turn != null && ids.length) this.about.set(name, { ids, at: performance.now() });
+    if (turn != null && ids.length) this.about.set(name, { ids, at: performance.now(), revision: this.items.get(name)?.revision() });
     else this.about.delete(name);
   }
 
@@ -55,6 +55,16 @@ export class Overlays {
       if (now.some((id) => !about.ids.includes(id)) || talked(about.ids)) continue;
       await o.close("the conversation moved on");
       this.about.delete(name);
+    }
+  }
+
+  /** Product `id` is in the visitor's cart: the view of it an agent turn opened has done its
+   * work and closes. One the visitor opened, moved to another product or is using stays. */
+  async added(id) {
+    for (const name of ["quick_view", "product_sheet"]) {
+      const o = this.items.get(name), about = this.about.get(name);
+      if (!about?.ids.includes(id) || !o?.isOpen() || !o.ids().includes(id) || o.revision() !== about.revision) continue;
+      await this.close(name, "added to the cart");
     }
   }
 

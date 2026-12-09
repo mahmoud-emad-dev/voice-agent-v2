@@ -268,8 +268,9 @@ export class Comparison {
   }
 
   visibleRows() {
-    const rows = this.command.rows;
-    return this.filtered ? rows.filter(differs) : rows;
+    // A row no product has a value for says nothing (unless that is all there is).
+    const rows = this.command.rows, said = rows.filter((r) => r.values.some(normalize));
+    return this.filtered ? rows.filter(differs) : said.length ? said : rows;
   }
 
   /** The row `delta` away among the shown rows, counted from the focused row, or else from the

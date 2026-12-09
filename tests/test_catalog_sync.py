@@ -19,10 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from tests.conftest import LIVE_WOO, Postgres, needs_postgres, register_tenants
 from vagent.adapters.outbound.commerce.woocommerce import WooCatalog, WooClient, WooConnection
+from vagent.adapters.outbound.fact_files import FactFiles
 from vagent.adapters.outbound.postgres.catalog_store import PostgresCatalogStore
 from vagent.adapters.outbound.postgres.database import create_engine as create_app_engine
 from vagent.application.catalog_sync import CatalogSync, SiteCatalogs, bilingual, build_catalog
 from vagent.application.services.catalog import CatalogService, ProductQuery
+from vagent.application.services.facts import build_book
 from vagent.config import DatabaseSettings
 from vagent.domain.commerce import CommerceError, SyncedCategory, SyncedProduct, SyncedVariant
 from vagent.domain.sessions import Scope
@@ -78,6 +80,7 @@ class Source:
         self.catalog = {p.external_id: p for p in products}
         self.requests = 0
         self.fail: CommerceError | None = None
+        self.tree = CATEGORIES
 
     def _call(self) -> None:
         self.requests += 1
@@ -86,7 +89,7 @@ class Source:
 
     async def categories(self) -> list[SyncedCategory]:
         self._call()
-        return CATEGORIES
+        return self.tree
 
     async def products(self, modified_after: str | None = None) -> list[SyncedProduct]:
         self._call()
@@ -489,3 +492,39 @@ async def test_a_failed_refresh_keeps_the_loaded_catalog_and_the_next_round_retr
 
     assert kept == 1 and len(catalogs["woo-a"].catalog.products) == 2
     assert serving.versions["woo-a"] == 2
+
+
+async def test_a_new_fact_book_is_served_without_a_new_catalog_version(
+    postgres: Postgres, tmp_path: Path
+) -> None:
+    path = tmp_path / "facts.json"
+    async with catalog_store(postgres) as (store, _):
+        await CatalogSync(store, Source([product("10")]), A).full()
+        catalogs: dict[str, CatalogService] = {}
+
+        async def no_retrieval(site_id: str, catalog: CatalogService) -> None:
+            return None
+
+        serving = SiteCatalogs(
+            store, {A.site_id: SITE}, catalogs, {}, no_retrieval, facts=FactFiles({A.site_id: path})
+        )
+        await serving.refresh(A.site_id)
+        assert catalogs[A.site_id].facts.get("SKU-10", "ram") == []
+        page = {"sku": "SKU-10", "specs": [["RAM", "", "8GB", ""]]}
+        path.write_text(build_book(A.site_id, [page], {"SKU-10"}).model_dump_json())
+        assert await serving.refresh(A.site_id)
+        assert catalogs[A.site_id].facts.get("SKU-10", "ram")[0].number == 8
+        assert not await serving.refresh(A.site_id)
+
+
+async def test_an_empty_category_answer_at_reconcile_keeps_the_tree(postgres: Postgres) -> None:
+    source = Source([product("10")])
+    async with catalog_store(postgres) as (store, _):
+        sync = CatalogSync(store, source, A)
+        await sync.full()
+        before = await store.snapshot(A)
+        source.tree = []
+        assert (await sync.reconcile()).status == "ok"
+        after = await store.snapshot(A)
+    assert after.categories == before.categories and before.categories
+    assert after.version == before.version

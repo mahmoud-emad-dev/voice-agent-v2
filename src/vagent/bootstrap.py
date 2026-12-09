@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from vagent.adapters.outbound.commerce.woocommerce import WooClient, WooCommerce, WooConnection
 from vagent.adapters.outbound.docs.html_site import read_docs_site
 from vagent.adapters.outbound.embeddings import make_embedder
+from vagent.adapters.outbound.fact_files import FactFiles
 from vagent.adapters.outbound.llm.fake import FakeTextModel
 from vagent.adapters.outbound.llm.gemini_live import GeminiLiveTextModel
 from vagent.adapters.outbound.llm.openai_chat import OpenAIChatModel
@@ -53,15 +54,19 @@ from vagent.application.returns import ReturnsDesk
 from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
+from vagent.application.services.knowledge import KnowledgeService
 from vagent.application.sessions import Summarizer, SummaryPolicy
 from vagent.application.store_profile import MAX_INDEX_TOKENS, StoreGuide
 from vagent.application.tools.comparison import COMPARISON_TOOLS
+from vagent.application.tools.context import CONTEXT_TOOLS
 from vagent.application.tools.docs import DOCS_TOOLS
+from vagent.application.tools.knowledge import KNOWLEDGE_TOOLS
 from vagent.application.tools.memory import MEMORY_TOOLS
 from vagent.application.tools.quick_view import QUICK_VIEW_TOOLS
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolRegistry
+from vagent.application.tools.surface import CompactSurface
 from vagent.application.turn_service import ContextPolicy, TurnService
 from vagent.config import (
     CommerceSettings,
@@ -71,6 +76,7 @@ from vagent.config import (
     Settings,
 )
 from vagent.domain.catalog import Catalog, PolicyBook, Vocabulary
+from vagent.domain.knowledge import KnowledgeBook
 from vagent.domain.reviews import ReviewBook
 from vagent.domain.sites import Site
 from vagent.domain.turns import MAX_MESSAGE_CHARS, ModelInfo
@@ -215,6 +221,20 @@ def check_permanent_context(
             )
 
 
+def load_knowledge(sites: Mapping[str, Site]) -> dict[str, KnowledgeService]:
+    """The knowledge book in each site's data folder (knowledge.json, if any; without one the
+    model is not offered the tool). A book built for another site stops startup."""
+    services = {}
+    for site_id, site in sites.items():
+        path = FIXTURE_DIR / str(site.data) / "knowledge.json"
+        if site.data and path.exists():
+            book = KnowledgeBook.model_validate_json(path.read_text(encoding="utf-8"))
+            if book.tenant_id != site_id:
+                raise ValueError(f"site {site_id}: its knowledge.json is for {book.tenant_id}")
+            services[site_id] = KnowledgeService(book)
+    return services
+
+
 def load_vocabularies(sites: dict[str, Site]) -> dict[str, Vocabulary]:
     """The vocabulary in each commerce site's data folder (vocabulary.json, if any). A site
     naming a data folder that is not there stops startup."""
@@ -228,6 +248,11 @@ def load_vocabularies(sites: dict[str, Site]) -> dict[str, Vocabulary]:
         if (path := folder / "vocabulary.json").exists():
             words[site_id] = Vocabulary.model_validate_json(path.read_text(encoding="utf-8"))
     return words
+
+
+def fact_files(sites: Mapping[str, Site]) -> FactFiles:
+    """The normalized product facts in each site's data folder (facts.json, if any)."""
+    return FactFiles({i: FIXTURE_DIR / s.data / "facts.json" for i, s in sites.items() if s.data})
 
 
 def load_docs(sites: Mapping[str, Site], settings: Settings) -> dict[str, DocsService]:
@@ -330,9 +355,11 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
 
 
 def _tools(settings: Settings) -> ToolRegistry:
-    tools = SHOP_TOOLS + DOCS_TOOLS + QUICK_VIEW_TOOLS + COMPARISON_TOOLS
+    tools = SHOP_TOOLS + DOCS_TOOLS + QUICK_VIEW_TOOLS + COMPARISON_TOOLS + KNOWLEDGE_TOOLS
     if settings.memory.enabled:
         tools += MEMORY_TOOLS
+    if settings.tools.surface == "compact":
+        tools += CONTEXT_TOOLS
     return tools.only(settings.tools.only) if settings.tools.only else tools
 
 
@@ -542,9 +569,14 @@ def build_turn_service(
         catalogs=catalogs,
         policies=policies if policies is not None else load_policies(sites),
         reviews=load_reviews(sites),
+        knowledge=load_knowledge(sites),
         retrieval=retrieval.sites if retrieval else None,
         page_policy=PagePolicy(format=settings.page.format, max_items=settings.page.max_items),
-        tools=ToolRunner(_tools(settings), max_rounds=settings.tools.max_rounds),
+        tools=ToolRunner(
+            _tools(settings),
+            max_rounds=settings.tools.max_rounds,
+            surface=CompactSurface() if settings.tools.surface == "compact" else None,
+        ),
         memory=_memory(settings, preferences),
         record_effects=partial(append_record, settings.observability.turn_ledger_path),
         commerce=commerce,

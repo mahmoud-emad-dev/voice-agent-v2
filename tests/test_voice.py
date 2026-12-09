@@ -368,6 +368,41 @@ async def test_a_dropped_provider_connection_resumes_with_its_handle() -> None:
     assert (session.provider_connections, session.resumed, session.rebuilt) == (2, 1, 0)
 
 
+@pytest.mark.parametrize("filler", [False, True])
+@pytest.mark.parametrize("answers", [True, False])
+async def test_a_looked_up_models_listing_waits_for_the_sound_after_the_search(
+    filler: bool, answers: bool
+) -> None:
+    w = World()
+    _, conn = await w.start()
+    conn.emit(InputText("كم سعر بكسل 8"))
+    if filler:  # "one moment" before the search is not the answer
+        conn.emit(AudioOut(b"\x01\x00" * 240), OutputText("لحظة."))
+    conn.emit(ToolCalls((ToolCall("c1", "search_products", {"query": "Google Pixel 8"}),)))
+    await asyncio.wait_for(conn.replied.wait(), 5)
+    assert w.browser.of("ui") == []
+
+    # Without a sound after it, the end of the turn shows it.
+    conn.emit(*(spoken([], ["سعره 2499."]) if answers else [GenerationDone(), TurnDone()]))
+    await w.browser.wait("turn_done")
+    await w.stop()
+    shown = [c["type"] for m in w.browser.of("ui") for c in m["commands"]]
+    assert shown == ["show_products", "highlight_products"]
+
+
+async def test_a_listing_that_waited_is_dropped_when_the_visitor_talks_over_the_answer() -> None:
+    w = World()
+    _, conn = await w.start()
+    conn.emit(InputText("كم سعر بكسل 8"), AudioOut(b"\x01\x00" * 240), OutputText("لحظة."))
+    conn.emit(ToolCalls((ToolCall("c1", "search_products", {"query": "Google Pixel 8"}),)))
+    await asyncio.wait_for(conn.replied.wait(), 5)
+    conn.emit(Interrupted(), InputText("لا خلاص"), TurnDone())
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert w.browser.of("turn_done")[0]["interrupted"] is True
+    assert w.browser.of("ui") == []
+
+
 async def test_without_a_usable_handle_the_provider_session_is_rebuilt_from_the_store() -> None:
     w = World()
     _, first = await w.start()

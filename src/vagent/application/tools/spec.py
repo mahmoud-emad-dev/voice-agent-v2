@@ -38,6 +38,7 @@ from vagent.application.ports import (
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
+from vagent.application.services.knowledge import KnowledgeService
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.events import DomainEvent
 from vagent.domain.reviews import ReviewBook
@@ -50,11 +51,31 @@ Group = Literal["catalog", "policy", "cart", "navigation", "memory", "docs"]
 # visitor_memory: a known visitor and a memory store (not for evaluations without one).
 # docs: the site's own help pages (a documentation site).
 SiteData = Literal[
-    "catalog", "policies", "cart", "visitor_memory", "shop", "returns", "docs", "orders"
+    "catalog",
+    "policies",
+    "cart",
+    "visitor_memory",
+    "shop",
+    "returns",
+    "docs",
+    "orders",
+    "knowledge",
 ]
+# knowledge: the site has a reviewed knowledge book (its data folder's knowledge.json).
 # returns: the site takes return requests (a shop that records them, a workflow engine).
 # orders: the agent may take the order (the site's guided checkout); a site whose own cart
 # and checkout pages take it (`checkout = "host"`) never offers the model the order tools.
+
+
+@dataclass(frozen=True)
+class Skill:
+    """Guidance for one kind of conversation, read on demand (get_context). Site data: it says
+    how to answer, never a fact, a permission or a tool the site does not have."""
+
+    skill_id: str
+    summary: str  # one line: when to read it
+    text: str
+    version: str
 
 
 @dataclass(frozen=True)
@@ -83,6 +104,8 @@ class ToolContext:
     orders: bool = True  # the site's checkout is the guided one (Site.checkout), see SiteData
     asr_confidence: float | None = None  # speech recognition's confidence in `message`, if known
     reviews: ReviewBook | None = None  # the shop's attributed review research on product pairs
+    skills: Mapping[str, Skill] = field(default_factory=dict, repr=False)  # by id
+    knowledge: KnowledgeService | None = None  # researched advice, comparisons and findings
     # A budget a search in this turn already applied, per category ("" for none): a later
     # search for the same kind in the same turn keeps it when the model leaves it out.
     budgets: dict[str, tuple[float | None, float | None]] = field(
@@ -104,6 +127,7 @@ class ToolContext:
             "visitor_memory": self.memory,
             "shop": self.commerce,  # a real shop backend: orders, the shop's own cart
             "docs": self.docs,
+            "knowledge": self.knowledge,
             "returns": self.returns,
             "orders": True if self.orders else None,
         }

@@ -729,6 +729,7 @@ def checkout_view(data: Mapping[str, Any]) -> CheckoutView:
                     ),
                     None,
                 ),
+                sku=str(item.get("sku") or "") or None,
             )
             for item in data.get("items", [])
         )

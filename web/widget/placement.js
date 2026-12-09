@@ -6,7 +6,7 @@
 // the compact bar, independently of horizontal placement; dragging the bar up restores it.
 
 const STEP = 24; // px per Alt + arrow
-const PHONE = matchMedia("(max-width: 640px)");
+export const PHONE = matchMedia("(max-width: 640px)");
 
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
 
@@ -158,7 +158,9 @@ export class Placement {
       finish: (axis, dy, cancelled, part) => {
         this.panel.style.height = "";
         if (cancelled) return;
-        if (axis === "y") this.snap(height - dy);
+        // A phone has no half sheet: a short swipe down goes back to the compact bar.
+        if (axis === "y" && PHONE.matches) { if (dy > 80) this.w.fillScreen(false); }
+        else if (axis === "y") this.snap(height - dy);
         else if (!axis && part === this.w.ui.handle)
           this.w.dataset.sheet = this.w.dataset.sheet === "full" ? "half" : "full";
       },
@@ -178,6 +180,7 @@ export class Placement {
       vertical: PHONE.matches,
       finish: (axis, dy, cancelled) => {
         if (cancelled || axis !== "y" || dy >= -40) return;
+        if (PHONE.matches) return this.w.fillScreen(true); // the bar swiped up: the full-screen assistant
         this.w.dataset.sheet = -dy > innerHeight * 0.6 ? "full" : "half";
         this.w.minimise(false);
       },
@@ -203,7 +206,7 @@ export class Placement {
     if (this.tracking) return;
     const part = e.currentTarget;
     this.suppressClick = null;
-    if (part !== this.w.ui.launcher && e.target.closest("button:not(.pill-open)")) return;
+    if (part !== this.w.ui.launcher && e.target.closest("button:not(.pill-open), input")) return;
     // A wider, edge-clamped panel must not re-anchor the launcher on the first move.
     // The launcher itself starts at its visible center so it always follows the grab.
     const anchor = box === this.w.ui.launcher || !this.moved ? this.center(box) : this.inViewport(this.x);

@@ -215,7 +215,10 @@ def extract_filters(raw: str, catalog: CatalogService) -> ProductFilters:
         brands = [
             b
             for b in brands
-            if any(p.brand == b and p.category in kinds for p in catalog.catalog.products)
+            if any(
+                p.brand == b and not kinds.isdisjoint((p.category, *p.categories))
+                for p in catalog.catalog.products
+            )
         ]
     found = replace(found, brands=tuple(brands), categories=tuple(categories))
     if not brands:
@@ -308,7 +311,7 @@ def missing_product_terms(raw: str, catalog: CatalogService) -> list[str]:
     models = _MODEL_PAIR.findall(text)
     explicit = _NAMED_MODEL.findall(text)
     if not (brands or models or explicit):
-        return []
+        return catalog.unsold_codes(raw)  # a model as spoken: "اس ثلاثة وعشرين"
     names = _product_names(catalog)
     category_names = [
         name
@@ -332,7 +335,7 @@ def missing_product_terms(raw: str, catalog: CatalogService) -> list[str]:
         digits = _MODEL_DIGITS.findall(code)
         if peers and not any(_MODEL_DIGITS.findall(c) == digits for c in peers):
             missing.append(code)
-    return list(dict.fromkeys(missing))
+    return list(dict.fromkeys(missing)) or catalog.unsold_codes(raw)
 
 
 def allowed(product: Product, filters: ProductFilters, catalog: CatalogService) -> bool:
@@ -346,6 +349,9 @@ def allowed(product: Product, filters: ProductFilters, catalog: CatalogService) 
         return False
     if filters.in_stock and not product.in_stock:
         return False
+    wanted = size_gb(filters.storage) if filters.storage else None
+    if wanted and catalog.one_price_storage(product, wanted):
+        wanted = None  # a published size of a product sold at one price
     offers = [(v.price, v.options, v.stock_status) for v in product.variants] or [
         (product.price, {}, product.stock_status)
     ]
@@ -355,7 +361,7 @@ def allowed(product: Product, filters: ProductFilters, catalog: CatalogService) 
         if filters.max_price is not None and price > filters.max_price:
             continue
         # By size, however the catalog spells it ("512" in a fixture, "512-gb" from a shop).
-        if filters.storage and size_gb(options.get("storage", "")) != size_gb(filters.storage):
+        if wanted and size_gb(options.get("storage", "")) != wanted:
             continue
         if filters.in_stock and stock == "outofstock":
             continue

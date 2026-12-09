@@ -11,6 +11,7 @@ from vagent.application.ports import CommercePort, StorefrontDataPort
 from vagent.application.services.catalog import CatalogError, CatalogService
 from vagent.domain.comparison import MAX_CRITERIA, Comparison, ComparisonProduct, ComparisonRow
 from vagent.domain.comparison import Presentation as Presentation
+from vagent.domain.facts import ProductFact
 from vagent.domain.reviews import ReviewPair
 
 _ALIASES = {
@@ -73,6 +74,14 @@ def _specs(raw: Any, catalog_specs: dict[str, str], lang: str = "en") -> dict[st
             ):
                 result.setdefault(key, Spec(row[0], row[1], value))
     return result
+
+
+def _stated(facts: list[ProductFact], lang: str) -> Spec:
+    if len({f.field for f in facts}) == 1:
+        fact = facts[0]
+        return Spec(fact.label.en, fact.label.ar, _value(fact.text.get(lang)))
+    parts = [f"{f.label.get(lang)}: {f.text.get(lang)}" for f in facts]
+    return Spec("Notes", "النوتات", _value("; ".join(parts)))
 
 
 def _localized(row: list[Any], lang: str) -> str:
@@ -166,6 +175,14 @@ async def resolve_comparison(
         if criterion in ordered and all(s.get(criterion) is None for s in specs):
             for spec, entry in zip(specs, found, strict=True):
                 spec[criterion] = entry
+    # What the product details already state answers the criterion under any of its names:
+    # "main_camera" is the Camera row, and a perfume's "notes" are its three note rows.
+    for criterion in ordered:
+        for spec, product in zip(specs, products, strict=True):
+            if criterion in spec or criterion in ("price", "availability"):
+                continue
+            if stated := catalog.facts.get(product.id, criterion):
+                spec[criterion] = _stated(stated, lang)
     if not ordered:
         ordered = ["price", "availability"]
     ordered = ordered[:MAX_CRITERIA]

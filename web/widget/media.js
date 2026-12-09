@@ -37,7 +37,10 @@ function mediaMap() {
 
 /** The shop's picture for this SKU, in the chosen colour when it has one. */
 async function shopPicture(sku, colours) {
-  const p = (await mediaMap()).get(sku);
+  const all = await mediaMap();
+  // A cart line may name the variant ("KT-033-00"): its product's entry has the pictures.
+  let p = all.get(sku);
+  for (let at = sku?.lastIndexOf("-") ?? -1; !p && at > 0; at = sku.lastIndexOf("-", at - 1)) p = all.get(sku.slice(0, at));
   if (!p) return null;
   const wanted = colours.map((c) => String(c).trim().toLowerCase());
   const colour = (p.colours || []).find((c) => wanted.includes(c.en?.toLowerCase()) || wanted.includes(c.ar));

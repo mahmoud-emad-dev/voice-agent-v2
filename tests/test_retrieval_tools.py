@@ -20,6 +20,7 @@ from vagent.application.retrieval.service import (
 )
 from vagent.application.retrieval.text import tokens
 from vagent.application.services.catalog import CatalogError, CatalogService
+from vagent.application.services.facts import build_book
 from vagent.application.tools.comparison import CompareProductsArgs, compare_products
 from vagent.application.tools.shop import (
     GetPolicyArgs,
@@ -385,7 +386,7 @@ def test_a_comparison_name_that_is_not_exact_returns_the_closest_products_to_pic
     catalog = fresh_catalog()
     ctx = context(catalog, lexical(catalog))
     args = CompareProductsArgs(
-        product_ids="Sony WH-1000XM3, Sony headphones XM3 new", criteria="price"
+        product_ids="Sony WH-1000XM3, Sony headphones new one", criteria="price"
     )
     with pytest.raises(CatalogError) as refused:
         asyncio.run(compare_products(args, ctx))
@@ -436,3 +437,82 @@ def test_a_word_no_product_text_uses_does_not_empty_a_category_listing() -> None
     # A product the shop does not sell is still reported, not padded with others.
     unsold, _ = run_search(ctx, query="Samsung Galaxy S93 Ultra", category="smartphones")
     assert unsold["not_found"] and "not matched" not in unsold.get("note", "")
+
+
+def test_a_need_that_is_also_a_category_name_stays_in_the_search() -> None:
+    """ "camera" in phones is what the phone must be good at, not a phone listing without it."""
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    result, trace = run_search(ctx, query="cameras", category="smartphones", limit=3)
+    assert trace is not None and result["applied"]["query"] == "cameras"
+    # The category itself, or one inside or above it, adds no words: a listing.
+    listing, trace = run_search(ctx, query="phones", category="smartphones")
+    assert trace is None and "query" not in listing["applied"]
+
+
+def test_a_ranked_search_says_how_many_matched_not_how_many_it_returned() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    result, _ = run_search(ctx, query="noise", category="headphones", limit=2)
+    listed = [p for p in catalog.catalog.products if p.category == "headphones"]
+    assert result["returned"] == len(result["products"]) == 2
+    assert result["listing_total"] == len(listed)
+    assert result["returned"] < result["total"] <= len(listed)
+
+
+def test_a_budget_for_two_kinds_holds_for_each_of_them_alone() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    run_search(ctx, category="headphones", category_2="earbuds", max_price=300)
+    for kind in ("headphones", "earbuds"):
+        again, _ = run_search(ctx, category=kind)
+        assert again["applied"]["max_price"] == 300
+    other, _ = run_search(ctx, category="phones")
+    assert "max_price" not in other["applied"]
+
+
+def test_a_brand_and_a_kind_alone_are_the_shops_listing_not_a_text_ranking() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    said, _ = run_search(ctx, query="Sony headphones", category="headphones")
+    listed, _ = run_search(ctx, category="headphones", brand="Sony")
+    assert said["products"] and said["products"] == listed["products"]
+
+
+@pytest.mark.parametrize("said", ["a speaker for camping", "ابغى سبيكر للبر"])
+def test_the_narrower_kind_the_visitor_names_is_searched(said: str) -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog), message=said)
+    found, _ = run_search(ctx, query="outdoor", category="audio")
+    assert found["applied"]["category"] == "speakers"
+
+
+def test_a_named_product_is_never_missing_for_its_storage_size() -> None:
+    pages = [{"sku": "NB-PH-007", "specs": [["Storage", "", "256GB / 512GB", ""]]}]
+    products = fresh_catalog().catalog
+    catalog = CatalogService(products, build_book("demo", pages, {"NB-PH-007"}))
+    ctx = context(catalog, lexical(catalog))
+    found, _ = run_search(ctx, query="Fairphone 5", storage_gb=512)
+    assert found["products"][0]["id"] == "NB-PH-007" and "one price" in found["note"]
+    other, _ = run_search(ctx, query="Fairphone 5", storage_gb=1024)
+    assert other["products"][0]["id"] == "NB-PH-007" and "1024 GB is not" in other["note"]
+
+
+def test_the_brand_of_the_device_named_is_not_the_brand_of_its_charger() -> None:
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog), message="a charger for my iPhone 15 Pro")
+    found, _ = run_search(ctx, query="Apple iPhone 15 Pro", category="chargers")
+    assert "brand" not in found["applied"] and found["products"]
+
+
+def test_a_needs_ranking_is_traced_with_its_evidence() -> None:
+    catalog = fresh_catalog()
+    pages = [{"sku": "NB-PH-007", "specs": [["Camera", "", "50MP main", ""]]}]
+    catalog = CatalogService(catalog.catalog, build_book("demo", pages, {"NB-PH-007"}))
+    ctx = context(catalog, lexical(catalog))
+    args = SearchProductsArgs(query="camera", category="smartphones")
+    out = asyncio.run(search_products(args, ctx))
+    assert out.trace is not None
+    assert out.trace["ranked"][0]["id"] == "NB-PH-007"
+    assert out.trace["ranked"][0]["why"] == ["Camera: 50MP main"]
+    assert out.trace["considered"] == 10 and out.trace["without_evidence"] == 9

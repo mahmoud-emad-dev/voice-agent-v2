@@ -104,7 +104,7 @@ async def _resolve(ctx: ToolContext, item: str) -> str:
     if named:  # "... Headphones (2nd Gen)" also contains "... Headphones": the longest name
         longest = max(len(p.name.en) for p in named)
         named = [p for p in named if len(p.name.en) == longest]
-    matches = {p.id for p in named or ctx.catalog.name_part(item)}
+    matches = {p.id for p in named or ctx.catalog.name_part(item) or ctx.catalog.spoken(item)}
     if len(matches) == 1:
         return matches.pop()
     if matches:

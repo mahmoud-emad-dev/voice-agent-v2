@@ -135,10 +135,12 @@ class ToolFinished(_TurnEvent):
 
 
 class UICommands(_TurnEvent):
-    """Page commands; `seq` numbers the first one (the next ones follow) for acks."""
+    """Page commands; `seq` numbers the first one (the next ones follow) for acks. `confirm`:
+    the model waits for their outcome, so they run and are acked at once, before the reply."""
 
     type: Literal["ui_commands"] = "ui_commands"
     seq: int
+    confirm: bool = False
     commands: list[UICommand]
 
 

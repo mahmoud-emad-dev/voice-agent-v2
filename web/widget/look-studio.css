@@ -745,3 +745,31 @@
   :host([data-look="studio"]) .va-checkout :is(.va-next, .va-place) { flex: 1; justify-content: center; padding: 15px 20px; }
   :host([data-look="studio"]) .va-checkout .va-native { justify-self: center; }
 }
+@media (max-width: 600px) {
+  :host([data-look="studio"]) .va-co-bar { background: linear-gradient(90deg, var(--va-orange) calc(var(--va-step-done, .25) * 100%), var(--co-line) 0); }
+  :host([data-look="studio"]) .va-checkout[dir="rtl"] .va-co-bar { background: linear-gradient(270deg, var(--va-orange) calc(var(--va-step-done, .25) * 100%), var(--co-line) 0); }
+  :host([data-look="studio"]) .va-co-where small { color: var(--co-mute); opacity: 1; font-weight: 600; }
+  :host([data-look="studio"]) .va-co-where strong { font-weight: 800; color: var(--co-ink); }
+  :host([data-look="studio"]) .va-checkout .va-co-up { border: 1px solid var(--co-line); background: #fff; }
+  :host([data-look="studio"]) .va-checkout-head { padding: max(12px, env(safe-area-inset-top)) 16px 12px; }
+  :host([data-look="studio"]) .va-co-total strong { color: var(--co-ink); }
+  :host([data-look="studio"]) .va-co-total span { color: var(--co-mute); font-weight: 600; }
+}
+/* A phone's full-screen assistant: every control a finger-sized target (44 px). */
+@media (max-width: 640px) {
+  :host(:is([data-view="expanded"], [data-view="standard"])) header :is(.forget, .expand, .minimise, .close) { flex: none; width: 44px !important; height: 44px !important; }
+  :host([data-look][data-view="standard"]) form :is(.mic, .send) { flex: none; width: 44px; height: 44px; }
+  :host(:is([data-view="expanded"], [data-view="standard"])) .langs button { flex: none; min-width: 44px; height: 44px; line-height: 44px; }
+  :host(:is([data-view="expanded"], [data-view="standard"])) .card-actions :is(.ws-details, .ws-card-add, button) { min-height: 44px; }
+  :host(:is([data-view="expanded"], [data-view="standard"])) header { gap: 2px; padding-inline: 8px; }
+  /* One language button, the other language: the name beside it then has room. */
+  :host(:is([data-view="expanded"], [data-view="standard"])) .langs { padding: 0; }
+  :host(:is([data-view="expanded"], [data-view="standard"])) .langs button[aria-pressed="true"] { display: none; }
+  :host([data-look="studio"]) { --va-launcher-size: 50px; }
+  :host([data-look="studio"][data-view="expanded"]) .panel > form .send { top: calc(var(--va-ws-form-top) + 4px); width: 44px; height: 44px; }
+  :host([data-look="studio"]) .va-checkout :is(.va-checkout-x, .va-step) { width: 44px; height: 44px; }
+  :host([data-look="studio"]) .pill-type { color: #fff; }
+  :host([data-look="studio"][data-view="expanded"]) .mic { display: none; } /* the dock is the one voice control there */
+  :host([data-look="studio"]) .stage :is(.vc-mute, .vc-end) { width: 44px; height: 44px; }
+  :host([data-look="studio"]) .pill .pill-form { border-radius: 0; }
+}

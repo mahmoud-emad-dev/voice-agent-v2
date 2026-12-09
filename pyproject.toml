@@ -25,6 +25,7 @@ dependencies = [
 vagent-prune = "vagent.prune:main"
 vagent-catalog = "vagent.catalog:main"
 vagent-usage = "vagent.usage:main"
+vagent-knowledge = "vagent.knowledge:main"
 
 [dependency-groups]
 dev = [

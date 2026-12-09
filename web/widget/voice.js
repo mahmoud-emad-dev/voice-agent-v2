@@ -395,6 +395,7 @@ export class VoiceLink {
     this.ctx?.close();
     this.ctx = this.stream = this.source = this.mic = this.player = this.outMeter = null;
     this.micRms = 0;
+    this.speaking = false;
     this.state = "off";
     const waits = this.heardWaits;
     this.heardWaits = [];
@@ -475,6 +476,7 @@ export class VoiceLink {
   }
 
   micFrame({ pcm, rms }) {
+    if (!this.active) return; // frames still queued when voice ended: nobody is listening
     const now = performance.now();
     const speech = rms > SPEECH_RMS;
     const live = !this.muted && this.state !== "connecting" && this.state !== "reconnecting";

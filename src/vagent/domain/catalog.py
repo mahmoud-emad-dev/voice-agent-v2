@@ -86,7 +86,9 @@ class Product(BaseModel):
     slug: str
     name: Localized
     brand: str
-    category: str
+    category: str  # the most specific one
+    # Every category the shop files it under; empty in a fixture catalog (then `category`).
+    categories: list[str] = []
     price: float  # lowest current price over the variants (SAR, VAT included)
     price_max: float
     regular_price: float
@@ -141,6 +143,7 @@ class Catalog(BaseModel):
     categories: list[Category]
     brands: list[Brand]
     colors: list[Color]
+    words: dict[str, str] = {}  # other spellings of words in product names
     other_brands: list[str] = []  # known brands the shop does not sell (any spelling)
     other_categories: list[str] = []  # kinds of product the shop does not sell (any spelling)
     products: list[Product]
@@ -169,6 +172,8 @@ class Vocabulary(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     brands: dict[str, BrandWords] = {}
+    # Other spellings of words in product names: {"qc": "quietcomfort"}.
+    words: dict[str, str] = {}
     categories: dict[str, CategoryWords] = {}
     other_brands: list[str] = []
     other_categories: list[str] = []

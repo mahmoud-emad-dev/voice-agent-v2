@@ -53,6 +53,7 @@ from vagent.bootstrap import (
     build_retrieval,
     build_returns,
     build_turn_service,
+    fact_files,
     load_catalogs,
     load_policies,
     load_sites,
@@ -177,6 +178,7 @@ def create_app(settings: Settings | None = None, model: TextModelPort | None = N
                 retrieval.sites,
                 lambda site_id, catalog: retrieval.build_site(catalog, policies.get(site_id)),
                 load_vocabularies(sites),
+                fact_files(sites),
             )
             await site_catalogs.refresh_all()
             syncs: dict[str, CatalogSync] = {}

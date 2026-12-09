@@ -118,12 +118,14 @@ async def details(body: Details, scope: VisitorScope, request: Request) -> Check
     cart = body.shop_cart
     try:
         view = (
-            await shop.set_customer(cart, body.address)
+            await service.set_address(shop, cart, body.address)
             if body.address
             else await service.view(shop, cart)
         )
         if body.package_id is not None and body.rate_id:
-            view = await shop.select_rate(cart, body.package_id, body.rate_id)
+            view = service.with_address(
+                cart, await shop.select_rate(cart, body.package_id, body.rate_id)
+            )
     except (CommerceError, EffectOutcomeUnknown) as error:
         raise _failed(error) from error
     service.note_payment(cart, body.payment_method)

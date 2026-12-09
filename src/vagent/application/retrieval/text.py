@@ -8,12 +8,14 @@ their parts are added next to them so "512 GB" and "512GB" still meet.
 
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
 # Harakat, dagger alef and tatweel; the range stops before the Arabic digits at U+0660.
 _DIACRITICS = re.compile("[\u064b-\u065f\u0670\u0640]")
+_ACCENTS = re.compile("[\u0300-\u036f]")  # on Latin letters, once taken apart
 _ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 # A token: letters/digits, possibly joined by "-", "." or "+" ("usb-c", "2.5", "wi-fi", "s23+").
 _TOKEN = re.compile(r"\w+(?:[-.+]\w+)*\+?")
@@ -70,8 +72,15 @@ MODEL_WORDS = {
 
 def normalize(text: str, profile: NormalizationProfile | None = None) -> str:
     """Lower-case text with the profile's letter, diacritic and digit folding applied."""
-    profile = profile or NormalizationProfile()
+    profile = profile or _DEFAULT
+    # Every search compares the same few hundred names and aliases again.
+    return _short(text, profile) if len(text) <= _SHORT else _normalized(text, profile)
+
+
+def _normalized(text: str, profile: NormalizationProfile) -> str:
     text = unicodedata.normalize("NFKC", text).lower()
+    if not text.isascii():  # "Véla" is the shop's "Vela"; Arabic marks are folded below
+        text = unicodedata.normalize("NFC", _ACCENTS.sub("", unicodedata.normalize("NFD", text)))
     if profile.strip_diacritics:
         text = _DIACRITICS.sub("", text)
     if profile.fold_letters:
@@ -80,6 +89,11 @@ def normalize(text: str, profile: NormalizationProfile | None = None) -> str:
     if profile.latin_digits:
         text = text.translate(_ARABIC_DIGITS)
     return text
+
+
+_DEFAULT = NormalizationProfile()
+_SHORT = 80
+_short = lru_cache(maxsize=16_384)(_normalized)
 
 
 def is_identifier(token: str) -> bool:

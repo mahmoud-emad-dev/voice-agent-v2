@@ -33,6 +33,7 @@ class CheckoutLine(_Frozen):
     unit_price: float
     line_total: float
     image: str | None = None
+    sku: str | None = None  # the shop's own code for the line's product or variant
 
 
 class Coupon(_Frozen):

@@ -45,12 +45,17 @@ class BM25Index:
             df.update(tf.keys())
         n = len(docs)
         self._idf = {t: math.log(1 + (n - f + 0.5) / (f + 0.5)) for t, f in df.items()}
+        self._unseen = math.log(1 + (n + 0.5) / 0.5)
 
     def __len__(self) -> int:
         return len(self._ids)
 
     def known(self, term: str) -> bool:
         return term in self._idf
+
+    def weight(self, term: str) -> float:
+        """How telling a word is here (its idf); one no unit holds counts the most."""
+        return self._idf.get(term, self._unseen)
 
     def search(
         self, query: str, depth: int, allowed: Collection[str] | None = None
@@ -70,3 +75,12 @@ class BM25Index:
                 hits.append((score, -i))
         hits.sort(reverse=True)
         return [Scored(self._ids[-neg], score) for score, neg in hits[:depth]]
+
+    def count_all(self, query: str, allowed: Collection[str] | None = None) -> int:
+        """How many units hold every word of the query (`search` ranks those with any)."""
+        terms = set(tokens(query, self.normalization))
+        return sum(
+            terms <= tf.keys()
+            for unit, tf in zip(self._ids, self._tf, strict=True)
+            if allowed is None or unit in allowed
+        )

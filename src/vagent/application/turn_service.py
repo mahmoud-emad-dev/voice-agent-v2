@@ -41,6 +41,7 @@ from vagent.application.execution import DIRECT, Decision, ExecutionPolicy, Surf
 from vagent.application.interaction import InteractionDispatcher
 from vagent.application.memory import MemoryPolicy, VisitorMemory, render, select
 from vagent.application.model_profiles import ModelProfile
+from vagent.application.page_answers import CONFIRMED, PageAnswers
 from vagent.application.page_context import (
     DEFAULT_PAGE_POLICY,
     SALIENT_TURNS,
@@ -68,6 +69,7 @@ from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
+from vagent.application.services.knowledge import KnowledgeService
 from vagent.application.sessions import Summarizer
 from vagent.application.shopping import after_turn, checkout_line, named_in, render_shopping
 from vagent.application.store_profile import Guide, StoreGuide, department_index
@@ -266,6 +268,7 @@ class TurnService:
         catalogs: Mapping[str, CatalogService] | None = None,
         policies: Mapping[str, PolicyBook] | None = None,
         reviews: Mapping[str, ReviewBook] | None = None,
+        knowledge: Mapping[str, KnowledgeService] | None = None,
         page_policy: PagePolicy = DEFAULT_PAGE_POLICY,
         tools: ToolRunner | None = None,
         record_effects: Callable[[UIAckRecord | CartEffectRecord], None] | None = None,
@@ -315,7 +318,9 @@ class TurnService:
         # The same mappings the caller holds: a synchronized catalog is swapped into them.
         self._catalogs = catalogs if catalogs is not None else {}
         self._policies = policies or {}
+        self._page_answers: dict[str, PageAnswers] = {}  # by turn id, while its model works
         self._reviews = reviews or {}  # attributed review research, for comparisons
+        self._knowledge = knowledge or {}
         self._retrieval = retrieval if retrieval is not None else {}
         self._page_policy = page_policy
         # Commerce sites' backends: live terms for tools, the cart effect on confirm.
@@ -542,7 +547,7 @@ class TurnService:
         remembered = await self._remembered(session)
         tools = self._turn_tools(site, session, request)
         surface = self.execution.surface(
-            [s for d in tools.declarations if (s := tools.registry.get(d.name))] if tools else [],
+            tools.specs if tools else [],
             site.specialists,
             mode,
         )
@@ -575,14 +580,14 @@ class TurnService:
         if surface.delegated:
             rules.append(self._prompts.delegate)
         voice_rules = self._voice_rules(site, "\n\n".join(rule.text for rule in rules))
-        system = f"{context.system}\n\n{voice_rules}"
+        if surface.direct_tools is not None:  # the rest is delegated
+            tools = self._turn_tools(site, session, request, surface.direct_tools)
+        system = self._named(f"{context.system}\n\n{voice_rules}")
         prompt_version = "+".join(
             [self._prompts.version(core, tools=tools is not None), *(r.version for r in rules)]
         )
         self._log_context(f"voice:{session.session_id}", session, prompt_version, system, context)
         offered = list(tools.declarations) if tools else []
-        if surface.direct_tools is not None:
-            offered = [d for d in offered if d.name in surface.direct_tools]
         return VoiceStart(
             site=site,
             session=session,
@@ -618,6 +623,10 @@ class TurnService:
             shown += "\n" + checkout_line(page.checkout)
         return shown
 
+    def _named(self, system: str) -> str:
+        """The system text with each tool named as the model sees it (settings tools.surface)."""
+        return self._tools.phrase(system) if self._tools else system
+
     def _voice_rules(self, site: Site, rules: str) -> str:
         if site.voice and site.voice.style:
             rules += f"\n- Speaking style for this site: {site.voice.style}"
@@ -639,7 +648,10 @@ class TurnService:
             shop_cart=shop_cart,
         )
         tools = self._turn_tools(start.site, session, request, start.surface.direct_tools)
-        return tools, self._dispatcher(start.site, session.page, tools, live_cues=True)
+        dispatcher = self._dispatcher(start.site, session.page, tools, live_cues=True)
+        if dispatcher is not None:  # the voice session calls on_speech
+            dispatcher.speech_reported = True
+        return tools, dispatcher
 
     async def card_outcome(
         self, start: VoiceStart, kind: Literal["return", "cart"], card_id: str
@@ -785,6 +797,8 @@ class TurnService:
     async def record_ui_acks(self, turn_id: str, request: UIAckRequest) -> None:
         """Record the widget's acks for a turn's page commands. Raises UnknownSession."""
         session = await self._scoped(request.site_id, request.visitor_id, request.session_id)
+        if waiting := self._page_answers.get(turn_id):
+            waiting.receive(session.session_id, request.acks)
         self._record_effects(
             UIAckRecord(
                 at=datetime.now(UTC),
@@ -910,7 +924,7 @@ class TurnService:
             evidence=work.evidence if work else (),
         )
         context = assemble(sections, engine.context.budget)
-        system = context.system
+        system = self._named(context.system)
         prompt_version = self._prompts.version(core, tools=tools is not None)
         if spoken:
             system = f"{system}\n\n{self._voice_rules(site, self._prompts.cascade.text)}"
@@ -970,8 +984,12 @@ class TurnService:
                 _send_ui(emit, dispatcher, dispatcher.on_reply("".join(streamed)))
 
         self._log_context(turn_id, session, prompt_version, system, context)
+        # A typed turn with a browser listening: the model hears what the page did.
+        page_answers = None
+        if tools and emit is not _ignore and not spoken and work is None:
+            page_answers = self._page_answers[turn_id] = PageAnswers(session.session_id)
         if tools:
-            _observe(tools, dispatcher, emit)
+            _observe(tools, dispatcher, emit, page_answers)
         model_started = time.perf_counter()
         try:
             response = await engine.model.generate(
@@ -1001,6 +1019,9 @@ class TurnService:
             if isinstance(error, ToolLoopLimit) and work is None:
                 raise ModelError("malformed", "the model did not stop calling tools") from error
             raise
+        finally:
+            if self._page_answers.get(turn_id) is page_answers:
+                self._page_answers.pop(turn_id, None)
 
         now = datetime.now(UTC)
         stored = [SessionMessage(role="user", content=request.message, channel="voice", at=now)]
@@ -1104,6 +1125,7 @@ class TurnService:
             checkout=self._checkout,
             orders=site.checkout == "guided",
             reviews=self._reviews.get(site.site_id),
+            knowledge=self._knowledge.get(site.site_id),
         )
         tools = self._tools.for_turn(
             context, site_vocab(catalog, policies), allowed, max_rounds, patience_s
@@ -1145,7 +1167,7 @@ class TurnService:
         vocab = site_vocab(self._catalogs.get(site.site_id), self._policies.get(site.site_id))
         schema = json.dumps([asdict(d) for d in tools.declarations], ensure_ascii=False)
         return {
-            "tools_version": self._tools.registry.version(vocab),
+            "tools_version": self._tools.version(vocab),
             "tool_schema_tokens": estimate_tokens(schema),
         }
 
@@ -1410,26 +1432,41 @@ def _observe(
     tools: TurnTools,
     dispatcher: InteractionDispatcher | None,
     emit: Callable[[TurnEvent], object],
+    answers: PageAnswers | None = None,
 ) -> None:
-    """Stream tool activity, and the page commands each verified result gives."""
+    """Stream tool activity, and the page commands each verified result gives; with `answers`,
+    the model is told what the page did with the actions it asked for."""
+    asked: list[int] = []  # the last call's awaited commands
     tools.on_started.append(lambda call: emit(ToolStarted(name=call.name, call_id=call.id)))
 
     def finished(execution: ToolExecution) -> None:
         emit(ToolFinished(name=execution.name, call_id=execution.call_id, status=execution.status))
+        asked.clear()
         if dispatcher:
-            _send_ui(emit, dispatcher, dispatcher.on_events(execution.events))
+            commands = dispatcher.on_events(execution.events)
+            first = len(dispatcher.commands) - len(commands)
+            if answers:
+                asked.extend(first + i for i, c in enumerate(commands) if c.type in CONFIRMED)
+            _send_ui(emit, dispatcher, commands, confirm=bool(asked))
+
+    async def page_outcome(_: ToolExecution) -> str | None:
+        return await answers.outcome(tuple(asked)) if answers and asked else None
 
     tools.on_finished.append(finished)
+    if answers:
+        tools.page_outcome = page_outcome
 
 
 def _send_ui(
     emit: Callable[[TurnEvent], object],
     dispatcher: InteractionDispatcher,
     commands: list[UICommand],
+    *,
+    confirm: bool = False,
 ) -> None:
     if commands:
         seq = len(dispatcher.commands) - len(commands)
-        emit(UICommands(seq=seq, commands=commands))
+        emit(UICommands(seq=seq, commands=commands, confirm=confirm))
 
 
 def _recent_set(session: Session | None) -> RecentSet | None:

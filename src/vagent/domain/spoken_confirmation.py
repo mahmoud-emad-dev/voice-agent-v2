@@ -5,7 +5,8 @@ Only the visitor's next turn can answer it, and only when that turn is a confirm
 nothing else: an explicit one ("confirm the order", "أكد الطلب", "اطلب") or a bare yes. A
 question, a change, a negation, any other word, low speech-recognition confidence or a late
 answer is not a confirmation: no order, the question is asked again. The model's own text
-never counts; it only relays the visitor's turn to this check.
+never counts; it only relays the visitor's turn to this check. A cart offer, which is easily
+undone, allows one thing more: a question mark speech recognition put after the yes.
 """
 
 import re
@@ -53,6 +54,17 @@ _ADD = {
     *("ضيفي", "ضيفيه", "ضيفيها", "حطي", "حطيه", "حطيها", "اضافه", "اضافها"),
 }
 _ADD_VERBS = {"add", *(w for w in _ADD if w.startswith(("ض", "اض", "حط")))}
+# A plain yes, without the words that also open a question ("ok?", "تمام؟").
+_LEADING_YES = {"yes", "yeah", "yep", "yup", "نعم", "ايوه", "ايوا", "اي", "ايه"}
+
+
+def _without_misheard_mark(text: str) -> str:
+    """Speech recognition writes a rising "ايه، ضيفها" as "ايه؟ ضيفها.": one mark right after a
+    leading yes that an add verb follows at once is dropped. Any other mark still stands."""
+    before, mark, after = re.sub("؟", "?", text).partition("?")
+    yes, rest = _words(before), _words(after)
+    misheard = mark and len(yes) == 1 and yes[0] in _LEADING_YES and rest[:1]
+    return f"{before} {after}" if misheard and rest[0] in _ADD_VERBS else text
 
 
 def classify(
@@ -62,6 +74,8 @@ def classify(
     to "shall I add it to your cart?")."""
     if asr_confidence is not None and asr_confidence < MIN_ASR_CONFIDENCE:
         return "unclear"
+    if offer == "cart":  # reversible; an order keeps the strict rule
+        text = _without_misheard_mark(text)
     if "?" in text or "؟" in text:
         return "unclear"
     words = _words(text)

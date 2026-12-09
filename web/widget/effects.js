@@ -132,6 +132,10 @@ export class Effects {
     }
     const ids = this.pointed.get(turn) ?? new Set();
     for (const id of aboutIds(command)) ids.add(id);
+    // A step, a criterion or a filter is about the compared products, though it names none.
+    if (COMPARISON.has(command.type) && command.type !== "close_comparison") {
+      for (const id of this.comparison?.context?.product_ids ?? []) ids.add(id);
+    }
     this.pointed.set(turn, ids);
     if (this.pointed.size > 20) this.pointed.delete(this.pointed.keys().next().value);
   }
@@ -429,22 +433,30 @@ export class Effects {
     // What the host could not list cannot be highlighted afterwards either (see highlight).
     this.unlisted = new Set(missing);
     const facts = { policy: result?.policy || policy, missing: missing.slice(0, 20), cards_visible: cardsVisible };
-    if (!result?.ok) return { status: "failed", detail: (result?.error || "host refused") + note, shown: [], ...facts };
+    // None of them is on the shop's page (it lists nothing for these words, say), but the
+    // visitor sees their cards in the open chat: shown there, and the ack says where.
+    const inChat = cardsVisible ? command.cards.map((c) => c.product_id).filter((id) => wanted.includes(id)) : [];
+    const chatOnly = (why) => ({ status: "partial", detail: `${inChat.length}/${wanted.length} shown in the chat; ${why}`.slice(0, 120), ...facts,
+                                 shown: inChat.slice(0, 20), missing: wanted.filter((id) => !inChat.includes(id)).slice(0, 20) });
+    if (!result?.ok) {
+      const why = (result?.error || "host refused") + note;
+      return inChat.length ? chatOnly(why) : { status: "failed", detail: why, shown: [], ...facts };
+    }
     // Shown: a card for it is on the page now; listed further down (a later page of the
     // listing) is not shown yet.
     if (this.workspace?.active) {
       // The listing changed behind the workspace; what the visitor sees are its cards.
-      const inChat = new Set(cardsVisible ? command.cards.map((c) => c.product_id) : []);
-      const seen = wanted.filter((id) => inChat.has(id));
+      const seen = wanted.filter((id) => inChat.includes(id));
       return { status: seen.length === wanted.length ? "done" : seen.length ? "partial" : "failed",
                detail: `${seen.length}/${wanted.length} shown in the workspace`, ...facts, shown: seen.slice(0, 20),
-               missing: wanted.filter((id) => !inChat.has(id)).slice(0, 20) };
+               missing: wanted.filter((id) => !inChat.includes(id)).slice(0, 20) };
     }
     const page = await this.host.getPage?.().catch(() => null);
     const onPage = new Set((page?.visible || []).map((item) => item.id));
     const shown = wanted.filter((id) => onPage.has(id) && !this.unlisted.has(id));
     const later = wanted.length - missing.length - shown.length;
     const status = command.browse || shown.length === wanted.length ? "done" : missing.length < wanted.length ? "partial" : "failed";
+    if (status === "failed" && inChat.length) return chatOnly("none on the shop's page");
     const detail = `${shown.length}/${wanted.length} shown${later > 0 ? `, ${later} further down the listing` : ""}${note}`;
     return { status, detail: detail.slice(0, 120), shown: shown.slice(0, 20), ...facts };
   }
@@ -466,7 +478,7 @@ export class Effects {
     this.clear();
     this.unlisted = new Set(); // another page: the last listing no longer applies
     if (command.page === "cart" || this.hostCheckout && command.page === "guided_checkout") return await this.openHostCart();
-    if (command.page === "guided_checkout") return this.onCheckout ? (this.onCheckout(command.step, command.order_id), { status: "done" }) : { status: "rejected", detail: "no guided checkout" };
+    if (command.page === "guided_checkout") return this.onCheckout ? await this.onCheckout(command.step, command.order_id) : { status: "rejected", detail: "no guided checkout" };
     let result;
     if (this.host?.navigate) result = await this.host.navigate(command);
     else if (command.page === "product") result = await this.host.openProduct(command.product_id);
