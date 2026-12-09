@@ -95,6 +95,10 @@ class VoiceProfile(BaseModel):
     # Speech needed before the visitor counts as speaking (the provider's prefix padding).
     # Measured in P8: 500 ms did not stop short backchannels ("mm", "okay") interrupting.
     start_padding_ms: int | None = Field(default=None, ge=0, le=2000)
+    # Words visitors of this site say, for the provider's transcription of weak or broken
+    # sound in the site's own language. Never a yes, a no, or "add it": a cut-off "لا لحظة"
+    # was written as the listed "تمام".
+    heard_words: tuple[str, ...] = Field(default=(), max_length=100)
     # Who decides that speech over the agent is an interruption. "provider": its turn
     # detection, as in P8 (the frozen reference lane). "app": the application holds the
     # microphone back while the agent plays and lets through only speech that lasts

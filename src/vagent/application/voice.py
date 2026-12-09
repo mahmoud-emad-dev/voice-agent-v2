@@ -295,6 +295,7 @@ class _Turn:
     wrote_call: bool = False  # one of the tags was a tool call written as text
     held: str = ""
     in_note: bool = False  # inside the model's own English note (see without_notes)
+    name_open: str = ""  # a product name its next words may complete (see WrittenNames)
     first_audio: float | None = None
     tool_called: float | None = None  # the turn's first tool call
     audio_after_tool: float | None = None
@@ -1104,7 +1105,7 @@ class VoiceSession:
             )
         code = profile.language_code
         if self._lang == "en" and code and not code.startswith("en"):
-            return profile.model_copy(update={"language_code": "en-US"})
+            return profile.model_copy(update={"language_code": "en-US", "heard_words": ()})
         return profile
 
     async def _close_connection(self) -> None:
@@ -1160,15 +1161,11 @@ class VoiceSession:
                 case OutputText(text=text):
                     turn = self._current()
                     text = without_notes(turn, without_markup(turn, text), self._lang)
-                    if not text:
-                        continue
-                    turn.said.append(text)
-                    if not turn.interrupted:
-                        self._show_held(turn)
-                    # With its turn: the browser shows the words once that turn is heard.
-                    await self._client.message("said", text=text, turn_id=turn.turn_id)
+                    if text:
+                        await self._show_words(turn, text)
                 case ToolCalls(calls=calls):
                     turn = self._current()
+                    await self._show_words(turn, done=True)
                     turn.tool_called = turn.tool_called or time.monotonic()
                     if self._delegations is not None:
                         for call in (c for c in calls if c.name == TOOL_NAME):
@@ -1189,16 +1186,20 @@ class VoiceSession:
                     turn = self._current()
                     if turn.interrupted:
                         continue  # the application already stopped this reply
+                    await self._show_words(turn, done=True)
                     turn.interrupted = True
                     self.stats["interruptions"] += 1
                     await self._client.message("interrupted", turn_id=turn.turn_id)
                 case GenerationDone():
                     turn = self._current()
+                    await self._show_words(turn, done=True)
                     turn.generation_done = time.monotonic()
                     if not turn.interrupted:  # still playing, but every product is named
                         self._show_held(turn, done=True)
                 case TurnDone():
                     done = self._turn
+                    if done is not None:
+                        await self._show_words(done, done=True)
                     await self._finish_turn()
                     if done is not None and done.markup:
                         self.stats["markup_replies"] += 1
@@ -1216,6 +1217,23 @@ class VoiceSession:
                     self.stats["go_away"] += 1
 
     # --- turns ------------------------------------------------------------------------
+
+    async def _show_words(self, turn: _Turn, text: str = "", *, done: bool = False) -> None:
+        """The next words of the reply, shown and kept with product names as the shop writes
+        them. A name still being said waits for its next words; `done`: none will come."""
+        assert self._start is not None
+        text, turn.name_open = turn.name_open + text, ""
+        if not text:
+            return
+        if (names := self._service.written_names(self._start.site.site_id)) is not None:
+            text, turn.name_open = names.write_open(text, done=done)
+        if not text:
+            return
+        turn.said.append(text)
+        if not turn.interrupted:
+            self._show_held(turn)
+        # With its turn: the browser shows the words once that turn is heard.
+        await self._client.message("said", text=text, turn_id=turn.turn_id)
 
     def _current(self) -> _Turn:
         if self._turn is None:

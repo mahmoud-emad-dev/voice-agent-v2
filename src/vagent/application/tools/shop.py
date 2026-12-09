@@ -1018,6 +1018,10 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     # it once more and the checkout never opened. No second card; it is told to act instead.
     if (same := _pending_offer(args, ctx)) is not None:
         line = same.line
+        why = _not_a_yes(same, ctx)
+        # Only a yes is asked again; "check out" is done, not answered with the offer.
+        agrees = classify(ctx.message, ctx.asr_confidence, offer="cart", fixed=True) != "unclear"
+        ask = await _ask_again(same, why, ctx) if why and agrees else None
         return ToolOutput(
             ProposalResult(
                 proposal_id=same.proposal_id,
@@ -1025,7 +1029,10 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
                 options=line.options or None,
                 quantity=line.quantity,
                 unit_price=line.unit_price,
-                note="Already offered and still waiting; do not offer it again. Do what their "
+                ask=ask,
+                note="Still only offered, not added. Say only `ask`; their next yes adds it."
+                if ask
+                else "Already offered and still waiting; do not offer it again. Do what their "
                 "message asks now (to check out: review_order); the Add button stays on its card.",
             )
         )
@@ -1053,12 +1060,7 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     ctx.cart_changed.add(line.product_id)
     # The whole question, ready to say: told only to ask, the voice said "I added it, confirm?"
     # over an empty cart.
-    many = f"{line.quantity} x " if line.quantity > 1 else ""
-    ask = (
-        f"أضيف لك {many}{line.name} للسلة؟"
-        if ctx.lang == "ar"
-        else f"Shall I add {many}{line.name} to your cart?"
-    )
+    ask = _offer_question(line, ctx)
     replaced = any(
         o.line.product_id == line.product_id and not o.confirmed_with and o is not proposal
         for o in ctx.session.proposals
@@ -1102,6 +1104,7 @@ class ConfirmAddResult(BaseModel):
     cart_count: int | None = None
     reason: str | None = None
     goes_with: list[str] | None = None  # what the store's specialists pair with it
+    ask: str | None = None
     note: str
 
 
@@ -1178,26 +1181,79 @@ def _not_a_yes(offer: CartProposal, ctx: ToolContext) -> str | None:
     name = f"{product.name.en} {product.name.ar}" if product else offer.line.name
     fixed = product is not None and not product.variants
     since = [m for m in ctx.session.messages if m.at > offer.created_at]
-    later = [m.content for m in since if m.role == "user" and m.content != offer.asked_in]
+    asked_at, asked_in = offer.created_at, offer.asked_in
+    before = [m.content for m in since if m.role == "user"]
+    if asked_in in before:
+        # The turn that asked is over: the same words now ("ضيفه", "ضيفه") are an answer.
+        before.remove(asked_in)
+        asked_in = ""
+    if before and (again := _offered_again_at(offer, since, ctx)) is not None:
+        asked_at, asked_in, before = again, "", []
+    # A word that made no sense ("Addison") is no turn of its own.
+    later = [said for said in before if not misheard(said)]
     if (
-        len(later) == 1
+        before
+        and len(later) <= 1
         and not offer.confirmed_with
         and classify(ctx.message, ctx.asr_confidence, offer="cart", name=name, fixed=fixed)
         == "explicit"
         and not _another_product(offer, since, ctx)
     ):
-        later = []
+        before = []
     return check_reply(
-        offer.created_at,
-        offer.asked_in,
+        asked_at,
+        asked_in,
         ctx.message,
         ctx.asr_confidence,
         datetime.now(UTC),
-        later,
+        before,
         offer="cart",
         name=name,
         fixed=fixed,
     )
+
+
+_ADDS = re.compile(r"\b(?:add|ا?ضيف\w*|اضاف\w*|نضيف\w*)\b")  # noqa: RUF001
+
+
+def _offered_again_at(
+    offer: CartProposal, since: list[SessionMessage], ctx: ToolContext
+) -> datetime | None:
+    """When the agent's last reply asked once more to add exactly the offered product: the
+    visitor's words now answer that question, whatever was misheard before it."""
+    last = since[-1] if since else None
+    product = _catalog(ctx).find(offer.line.product_id)
+    if last is None or last.role != "assistant" or product is None:
+        return None
+    asks = re.search("[?؟]", last.content) and _ADDS.search(normalize(last.content))
+    if not asks or not recommended_in(last.content, [product], _catalog(ctx), ""):
+        return None
+    return None if _another_product(offer, since, ctx) else last.at
+
+
+async def _ask_again(offer: CartProposal, why: str, ctx: ToolContext) -> str | None:
+    """The offer's question, asked in this turn once more, so that the next yes counts. None
+    where asking the same again is wrong: a refusal, a question of theirs, another product."""
+    product = _catalog(ctx).find(offer.line.product_id)
+    since = [m for m in ctx.session.messages if m.at > offer.created_at]
+    agrees = classify(ctx.message, ctx.asr_confidence, offer="cart", fixed=True) != "unclear"
+    if (
+        why not in {"unclear", "late", "not_next_turn"}
+        or product is None
+        or not (agrees or misheard(ctx.message))
+        or _another_product(offer, since, ctx)
+    ):
+        return None
+    assert ctx.cart is not None  # the runner checks `requires`
+    await ctx.cart.ask_again(ctx.session.key, offer.proposal_id, ctx.message)
+    return _offer_question(offer.line, ctx)
+
+
+def _offer_question(line: CartLine, ctx: ToolContext) -> str:
+    many = f"{line.quantity} x " if line.quantity > 1 else ""
+    if ctx.lang == "ar":
+        return f"أضيف لك {many}{line.name} للسلة؟"
+    return f"Shall I add {many}{line.name} to your cart?"
 
 
 def _which_offer(offer: CartProposal, ctx: ToolContext) -> bool:
@@ -1369,6 +1425,16 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
     else:
         why = _not_a_yes(offer, ctx)
     if why is not None:
+        ask = await _ask_again(offer, why, ctx) if offer is not None else None
+        if ask is not None:
+            return ToolOutput(
+                ConfirmAddResult(
+                    added_to_cart=False,
+                    reason=why,
+                    ask=ask,
+                    note="NOT added yet. Say only `ask`; their next yes adds it.",
+                )
+            )
         return ToolOutput(
             ConfirmAddResult(
                 added_to_cart=False,

@@ -57,6 +57,8 @@ def _words(text: str) -> list[str]:
 # cannot carry. Telling us to add ("ضيفها") is not asking whether we will ("أضيفها؟").
 _CART_YES = _YES | {"اه", "اوك", "زين", "ماشي", "موافق", "absolutely", "alright"}  # noqa: RUF001
 _CART_YES |= {"تم", "يس", "اوكيه", "ايواه", "يب"}
+# A spoken "اي", "ايوه" or "تمام" that the transcript wrote in Latin letters ("Aí,").
+_CART_YES |= {"aí", "ai", "ay", "aywa", "aiwa", "aywah", "tamam"}
 # Beside a word that says to add these agree too; alone they may end the talk ("خلاص").
 _AGREES = _CART_YES | {"خلاص", "go", "ليت", "ياليت", "ياريت", "ابيك"}
 # Telling us to add, by the form of the verb and not by a list of spellings: "ضيفها", "ضفها",

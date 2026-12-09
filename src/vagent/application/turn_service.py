@@ -76,6 +76,7 @@ from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.services.knowledge import KnowledgeService
+from vagent.application.services.written_names import WrittenNames
 from vagent.application.sessions import Summarizer
 from vagent.application.shopping import after_turn, checkout_line, named_in, render_shopping
 from vagent.application.store_profile import GuideChoice, StoreGuide, department_index
@@ -531,6 +532,11 @@ class TurnService:
             for policy in found
             if policy is not None
         ]
+
+    def written_names(self, site_id: str) -> WrittenNames | None:
+        """Writes the product names of a spoken reply as the site's catalog has them."""
+        catalog = self._catalogs.get(site_id)
+        return catalog.written_names if catalog is not None else None
 
     async def voice_start(
         self,

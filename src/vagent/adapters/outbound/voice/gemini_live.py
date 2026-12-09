@@ -150,6 +150,8 @@ class GeminiLiveVoice:
         }
         if detection:
             body["realtimeInputConfig"] = {"automaticActivityDetection": detection}
+        if profile.heard_words:
+            body["inputAudioTranscription"]["customVocabulary"] = list(profile.heard_words)
         if setup.tools:
             declarations = [
                 function_declaration(d, self._behavior if d.blocking else "NON_BLOCKING")

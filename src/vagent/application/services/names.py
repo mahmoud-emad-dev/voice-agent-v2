@@ -57,7 +57,7 @@ class ProductNames:
     ) -> None:
         """`spellings`: the site's other words for a word of its product names (normalized);
         `kinds`: words for kinds of product ("headphones"), which never identify one."""
-        self._spellings = {normalize(k): normalize(v) for k, v in spellings.items()}
+        self.spellings = {normalize(k): normalize(v) for k, v in spellings.items()}
         self._names = []
         for p in products:
             en, ar = self._tokens(p.name.en), self._tokens(p.name.ar)
@@ -144,13 +144,16 @@ class ProductNames:
         """A short Latin piece no name has as a word: half of a model code."""
         return bool(re.fullmatch("[a-z]{2,3}", token)) and token not in self._vocabulary
 
+    def tokens(self, text: str) -> list[str]:
+        return self._said(text)
+
     def _tokens(self, text: str) -> list[str]:
         """The text's tokens in the spelling product names use."""
         raw = _TOKEN.findall(normalize(text))
         out: list[str] = []
         letters = ""
         for i, token in enumerate(raw):
-            token = self._spellings.get(token, token)
+            token = self.spellings.get(token, token)
             after = raw[i + 1].removeprefix("و") if i + 1 < len(raw) else ""
             if token in _NUMBERS and after in _TENS:  # "ستة وعشرين"
                 raw[i + 1] = str(_NUMBERS[token] + _TENS[after])
@@ -171,10 +174,10 @@ class ProductNames:
                     out.append(letters + token)
                     letters = ""
                     continue
-                out += self._spellings.get(letters, letters).split()
+                out += self.spellings.get(letters, letters).split()
                 letters = ""
             out += [UNITS.get(w) or _WORDS.get(w, w) for w in token.split()]
-        out += self._spellings.get(letters, letters).split() if letters else []
+        out += self.spellings.get(letters, letters).split() if letters else []
         for i, token in enumerate(out[1:], 1):  # "Gen 2" and "2nd Gen" are one generation
             if out[i - 1] == "gen" and token.isdigit() and len(token) < 3:
                 out[i] = token + {"1": "st", "2": "nd", "3": "rd"}.get(token, "th")

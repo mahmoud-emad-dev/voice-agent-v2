@@ -105,6 +105,25 @@ class CartService:
         await self._sessions.update(key, add)
         return proposal
 
+    async def ask_again(self, key: SessionKey, proposal_id: str, asked_in: str) -> None:
+        """The offer's question is put to the visitor once more, in the turn `asked_in`: their
+        next turn answers it. Without this an offer asked again could never be accepted."""
+
+        def renew(session: Session) -> Session:
+            now = {"created_at": self._clock(), "asked_in": asked_in}
+            return session.model_copy(
+                update={
+                    "proposals": tuple(
+                        p.model_copy(update=now)
+                        if p.proposal_id == proposal_id and not p.confirmed_with
+                        else p
+                        for p in session.proposals
+                    )
+                }
+            )
+
+        await self._sessions.update(key, renew)
+
     async def confirm(
         self,
         catalog: CatalogService,

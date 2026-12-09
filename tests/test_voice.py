@@ -651,7 +651,11 @@ def test_provider_messages_become_application_events() -> None:
 def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> None:
     port = GeminiLiveVoice(url="wss://x", api_key="k")
     profile = VoiceProfile(
-        language_code="ar-EG", end_silence_ms=600, start_sensitivity="low", start_padding_ms=400
+        language_code="ar-EG",
+        end_silence_ms=600,
+        start_sensitivity="low",
+        start_padding_ms=400,
+        heard_words=("وريني",),
     )
     tool = ToolDeclaration("get_cart", "the cart", {"type": "object", "properties": {}})
     setup = VoiceSetup(
@@ -660,7 +664,8 @@ def test_the_setup_carries_the_profile_tools_and_no_history_when_resuming() -> N
     body = port._setup(setup)
     assert body["generationConfig"]["speechConfig"]["languageCode"] == "ar-EG"
     # Heard as Arabic or English only: auto detection turned short Gulf phrases into German.
-    assert body["inputAudioTranscription"] == {"languageCodes": ["ar", "en"]}
+    heard = {"languageCodes": ["ar", "en"], "customVocabulary": ["وريني"]}
+    assert body["inputAudioTranscription"] == heard
     assert body["generationConfig"]["thinkingConfig"] == {"thinkingLevel": "MINIMAL"}
     assert body["realtimeInputConfig"]["automaticActivityDetection"] == {
         "silenceDurationMs": 600,

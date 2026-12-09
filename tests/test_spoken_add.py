@@ -1,7 +1,7 @@
 """A cart offer added by voice: one short yes in the visitor's next turn, decided in code."""
 
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -69,6 +69,7 @@ class Shop:
 ANSWERS = ["yes", "add it", "yes please add it to my cart", "ضيفه للسلة", "إيه، أضافه", "ضيفيه"]
 # How a live transcript spelled a rising "ايه، ضيفها".
 ANSWERS += ["ايه؟ ضيفها.", "yes? add it"]
+ANSWERS += ["Aí,"]  # a spoken "اي" as a transcript wrote it
 
 
 @pytest.mark.parametrize("answer", ANSWERS)
@@ -371,3 +372,69 @@ async def test_a_yes_to_an_open_offer_confirms_it_whatever_the_model_offers_now(
     other = {"product_id": "NB-CH-005"}
     added, _ = await shop.turn(sess, "yes, add it", "propose_add_to_cart", other)
     assert added["added_to_cart"] is True and "Galaxy" in added["name"]
+
+
+async def _reply(shop: Shop, sess: Session, text: str) -> None:
+    said = SessionMessage(role="assistant", content=text, at=datetime.now(UTC))
+    await shop.store.append(sess.key, [said])
+
+
+@pytest.mark.parametrize(
+    "asked_again", ["Shall I add the Samsung Galaxy S23 Ultra to your cart?", "Sorry?"]
+)
+async def test_an_offer_asked_again_after_misheard_turns_is_not_asked_for_ever(
+    asked_again: str,
+) -> None:
+    """Two misheard turns after the offer, then every yes was refused."""
+    shop = Shop()
+    sess, pid = await shop.offer()
+    for noise in ("Addison", "A, nu e frumos."):
+        await shop.turn(sess, noise, "confirm_add_to_cart", {"proposal_id": pid})
+        await _reply(shop, sess, asked_again)
+    first, _ = await shop.turn(sess, "تمام،", "confirm_add_to_cart", {"proposal_id": pid})
+    if not first["added_to_cart"]:
+        assert "Shall I add" in first["ask"]
+        await _reply(shop, sess, asked_again)
+        # The very words of the turn that asked again: still an answer to it.
+        added, _ = await shop.turn(sess, "تمام،", "confirm_add_to_cart", {"proposal_id": pid})
+        assert added["added_to_cart"] is True
+    assert await shop.count(sess) == 1
+
+
+async def test_a_late_yes_is_asked_once_more_and_then_adds() -> None:
+    shop = Shop()
+    sess, pid = await shop.offer()
+
+    def long_ago(s: Session) -> Session:
+        old = datetime.now(UTC) - timedelta(minutes=3)
+        renewed = tuple(p.model_copy(update={"created_at": old}) for p in s.proposals)
+        return s.model_copy(update={"proposals": renewed})
+
+    await shop.store.update(sess.key, long_ago)
+    late, _ = await shop.turn(sess, "ايوه ضيفه", "confirm_add_to_cart", {"proposal_id": pid})
+    assert late["reason"] == "late" and late["ask"]
+    added, _ = await shop.turn(sess, "ايوه ضيفه", "confirm_add_to_cart", {"proposal_id": pid})
+    assert added["added_to_cart"] is True and await shop.count(sess) == 1
+
+
+async def test_a_refusal_or_another_product_does_not_renew_the_offer() -> None:
+    for said in ("no", "what about the Sony WH-1000XM3?"):
+        shop = Shop()
+        sess, pid = await shop.offer()
+        refused, _ = await shop.turn(sess, said, "confirm_add_to_cart", {"proposal_id": pid})
+        assert "ask" not in refused or refused["ask"] is None
+        await _reply(shop, sess, "Anything else?")
+        result, _ = await shop.turn(sess, "yes", "confirm_add_to_cart", {"proposal_id": pid})
+        assert result["added_to_cart"] is False and await shop.count(sess) == 0
+
+
+async def test_a_yes_met_by_the_same_offer_again_is_asked_once_and_then_adds() -> None:
+    shop = Shop()
+    sess, _ = await shop.offer()
+    for between in ("how much is it?", "is it new?"):
+        await shop.turn(sess, between, "get_cart", {})
+    again = {"product_id": "NB-PH-001", "variant": "256"}
+    waiting, _ = await shop.turn(sess, "تمام، ضيفه.", "propose_add_to_cart", again)
+    assert waiting["added_to_cart"] is False and "Shall I add" in waiting["ask"]
+    added, _ = await shop.turn(sess, "ايوه ضيفه.", "propose_add_to_cart", again)
+    assert added["added_to_cart"] is True and await shop.count(sess) == 1

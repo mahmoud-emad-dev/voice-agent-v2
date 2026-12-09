@@ -18,6 +18,7 @@ from typing import Literal
 
 from vagent.application.services.facts import FactService
 from vagent.application.services.names import ProductNames, one_edit
+from vagent.application.services.written_names import WrittenNames
 from vagent.domain.catalog import Catalog, Localized, Product, Variant
 from vagent.domain.events import MAX_CUE_ALIASES, ProductCue
 from vagent.domain.facts import FactBook
@@ -157,6 +158,8 @@ class CatalogService:
             _spellings(catalog),
             [w for c in catalog.categories for w in (c.name.en, c.name.ar, *c.aliases)],
         )
+        lines = [w for b in catalog.brands for w in (b.name, *b.aliases, *b.lines)]
+        self.written_names = WrittenNames(self._spoken, catalog.products, lines)
         self._brands = {
             normalize(name): b.slug for b in catalog.brands for name in (b.slug, b.name, *b.aliases)
         }
