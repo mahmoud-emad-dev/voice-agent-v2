@@ -19,8 +19,10 @@ from vagent.domain.comparison import ComparisonState
 from vagent.domain.events import ComparisonShown
 from vagent.domain.page import PageState
 from vagent.domain.reviews import ReviewBook
+from vagent.domain.sessions import RecommendationSet
 from vagent.domain.turns import TurnRequest
 from vagent.domain.ui_commands import (
+    FilterComparison,
     PreviousComparisonCriterion,
     ShowComparison,
     ShowProducts,
@@ -257,6 +259,26 @@ async def test_previous_and_next_step_the_comparison_on_screen_whatever_id_is_se
     assert isinstance(back, PreviousComparisonCriterion) and back.comparison_id == "CMP-open"
 
 
+async def test_only_the_differences_filters_the_comparison_on_screen() -> None:
+    open_one = ComparisonState(
+        comparison_id="CMP-open", product_ids=[SONY, BOSE], criteria=["price", "weight"],
+        presentation="guided",
+    )  # fmt: skip
+    page = PageState(view="compare", route="/", comparison=open_one)
+    t = tools(COMPARISON_TOOLS, sess=session().model_copy(update={"page": page}))
+    await call(t, "filter_comparison", {"comparison_id": "CMP-other"})
+    dispatcher = InteractionDispatcher(catalog=CATALOG, currency="SAR", page=None)
+    (only,) = dispatcher.on_events(t.executions[-1].events)
+    assert only.model_dump(exclude={"surface"}) == {
+        "type": "filter_comparison", "comparison_id": "CMP-open", "differences_only": True,
+    }  # fmt: skip
+    await call(
+        t, "filter_comparison", {"comparison_id": "CMP-open", "differences_only": False}, "c2"
+    )
+    (every,) = dispatcher.on_events(t.executions[-1].events)
+    assert isinstance(every, FilterComparison) and every.differences_only is False
+
+
 @pytest.mark.anyio
 async def test_a_turn_controls_the_comparison_its_own_page_says_is_open() -> None:
     records: list[TurnRecord] = []
@@ -293,3 +315,34 @@ async def test_comparing_the_pair_on_screen_shows_it_again_under_its_own_id() ->
     assert isinstance(shown, ComparisonShown) and shown.comparison.comparison_id == "CMP-open"
     other = await call(t, "compare_products", {"product_ids": f"{SONY},{BOSE_2}", **args}, "c2")
     assert other["comparison_id"] != "CMP-open" and t.executions[-1].events
+
+
+def _after_recommending(ids: tuple[str, ...], message: str) -> Any:
+    made = RecommendationSet(set_id="r1", product_ids=ids, turn_id="t1", at_message=0)
+    sess = session().model_copy(update={"recommendation": made})
+    ctx = ToolContext(
+        site_id="demo-electronics", session=sess, lang="en", message=message, catalog=CATALOG
+    )
+    return ToolRunner(COMPARISON_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+
+
+async def test_the_second_after_one_recommendation_is_asked_not_taken_from_the_page() -> None:
+    pair = {"product_ids": f"{SONY},{BOSE}", "criteria": "price"}
+    refused = await call(
+        _after_recommending((SONY,), "compare the first and the second"), "compare_products", pair
+    )
+    assert refused["error"] == "unknown_product" and "Ask which" in refused["hint"]
+    # Named by the visitor, or both recommended: compared as asked.
+    bose = CATALOG.get(BOSE).name.en
+    named = await call(
+        _after_recommending((SONY,), f"compare the first with the second, {bose}"),
+        "compare_products",
+        pair,
+    )
+    assert "error" not in named
+    both = await call(
+        _after_recommending((SONY, BOSE), "compare the first and the second"),
+        "compare_products",
+        pair,
+    )
+    assert "error" not in both

@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from vagent.domain.comparison import Comparison, ComparisonFocus
+from vagent.domain.comparison import Comparison, ComparisonFilter, ComparisonFocus
 
 
 class _Event(BaseModel):
@@ -103,6 +103,9 @@ class OrderPlaced(_Event):
 class PolicyViewed(_Event):
     kind: Literal["policy_viewed"] = "policy_viewed"
     topic: str
+    # The visitor asked to see the policy page itself ("show me the policy"); a question is
+    # answered in the reply and leaves the page they are on.
+    show_page: bool = False
 
 
 class CartLineProposed(_Event):
@@ -188,6 +191,11 @@ class ComparisonMoved(_Event):
     comparison_id: str
 
 
+class ComparisonFiltered(_Event):
+    kind: Literal["comparison_filtered"] = "comparison_filtered"
+    target: ComparisonFilter
+
+
 class ComparisonFocused(_Event):
     kind: Literal["comparison_focused"] = "comparison_focused"
     target: ComparisonFocus
@@ -208,6 +216,7 @@ DomainEvent = Annotated[
     | QuickViewRequested
     | ComparisonShown
     | ComparisonMoved
-    | ComparisonFocused,
+    | ComparisonFocused
+    | ComparisonFiltered,
     Field(discriminator="kind"),
 ]

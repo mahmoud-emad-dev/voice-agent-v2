@@ -128,8 +128,12 @@ def test_nothing_moves_for_the_product_page_the_visitor_is_on() -> None:
     assert d.on_events([CartViewed(count=0)]) == [OpenCart()]
 
 
-def test_a_policy_answer_opens_the_shops_page_for_it() -> None:
-    assert dispatcher().on_events([PolicyViewed(topic="returns")]) == [
+def test_a_policy_question_is_answered_where_the_visitor_is() -> None:
+    assert dispatcher().on_events([PolicyViewed(topic="warranty")]) == []
+
+
+def test_asked_to_see_the_policy_the_shops_page_opens() -> None:
+    assert dispatcher().on_events([PolicyViewed(topic="returns", show_page=True)]) == [
         Navigate(page="policy", topic="returns")
     ]
 
@@ -380,3 +384,14 @@ def test_a_looked_up_product_the_page_lacks_is_listed_and_pointed_at() -> None:
     # A product already on the page is only pointed at.
     (only,) = dispatcher(page).on_events([ProductViewed(product_id="NB-PH-001")])
     assert isinstance(only, HighlightProducts)
+
+
+def test_a_reply_recommending_a_product_it_looked_up_is_the_recommendation() -> None:
+    """Looked up (pointed at as referenced) and then recommended alone: the agent's list is
+    that one product, not the search's first three ("the second" is then unclear, asked)."""
+    d = dispatcher()
+    ids = ["NB-PH-003", "NB-PH-002", "NB-PH-001"]
+    d.on_events([ProductsFound(search=SEARCH, product_ids=ids, total=3)])
+    d.on_events([ProductViewed(product_id="NB-PH-002")])
+    d.on_reply(f"I recommend the {CATALOG.get('NB-PH-002').name.en}.", final=True)
+    assert d.recommended == ["NB-PH-002"]

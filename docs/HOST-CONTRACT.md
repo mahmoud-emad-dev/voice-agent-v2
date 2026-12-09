@@ -265,6 +265,13 @@ nearest listed view (expanded and compact to standard; ambient to compact, else 
 with the panel), and a stored view the site does not list is not restored. The welcome card
 shows the site profile's `name_ar` or `name_en` for the widget's language, else its `name`.
 
+The site profile also names where the visitor checks out (`checkout`): `guided` (the
+default) is the widget's guided checkout on the shop's cart; `host` is the shop's own cart
+and checkout pages. With `host`, `open_cart` and `navigate` to `cart` or `guided_checkout`
+call the host's `openCart()`, else its `navigate` to the cart page, and the guided checkout
+never opens (from the agent, the workspace or the widget's "check out here" button). The
+ack says `done` when the host opened its cart, else `failed` with the host's reason.
+
 ## Page state the widget adds
 
 `in_view` on each visible item that is in the viewport (from the live index), `highlighted` (the ids it is highlighting) and `recent` (a short trail such as

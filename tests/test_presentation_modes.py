@@ -136,7 +136,7 @@ def test_a_reply_never_highlights_a_product_without_a_workspace_card() -> None:
 
 def test_expanded_keeps_automatic_host_moves_off_the_hidden_page() -> None:
     d = dispatcher("expanded")
-    assert d.on_events([PolicyViewed(topic="returns")]) == []
+    assert d.on_events([PolicyViewed(topic="returns", show_page=True)]) == []
     assert d.on_events([DocsSectionShown(path="/help/returns", section="refunds")]) == []
 
 

@@ -95,6 +95,9 @@ export class Effects {
     this.presentation = null; // the running sequence: its route, steps, cancel reason
     this.revealing = 0; // inside the host's locate: a listing it lengthens is the agent's move
     this.log = []; // the last sequences' outcomes and timing (tests, diagnostics)
+    // The site's checkout (bootstrap `checkout`): true when it is the shop's own ("host"), so
+    // the cart and checkout commands open the shop's cart and never the guided checkout.
+    this.hostCheckout = false;
   }
 
   /** The visitor interrupted this turn: highlights of it still waiting are dropped. Commands
@@ -223,10 +226,8 @@ export class Effects {
           // Only shows the request: the visitor's click on its button is what sends it.
           this.showCard({ kind: "return", ...command });
           return { status: "done" };
-        case "open_cart": {
-          const result = await this.host.openCart();
-          return result?.ok === false ? { status: "failed", detail: result.error } : { status: "done" };
-        }
+        case "open_cart":
+          return await this.openHostCart();
         case "go_to_page":
           return await this.goToPage(command.path, command.section);
         case "highlight_section":
@@ -252,12 +253,14 @@ export class Effects {
     const o = this.overlays;
     if (!o) return;
     const type = command.type, inside = !!this.workspace?.active;
+    const cart = type === "open_cart" || type === "navigate" && ["cart", "guided_checkout"].includes(command.page);
     const opens = type === "open_quick_view" || type === "navigate" && command.page === "quick_view" ? (inside ? "product_sheet" : "quick_view")
       : type === "show_comparison" ? "comparison"
-      : type === "open_cart" || type === "navigate" && ["cart", "guided_checkout"].includes(command.page) ? "checkout" : null;
+      : cart && !this.hostCheckout ? "checkout" : null;
     if (opens) return void await o.opening(opens, undefined, turn);
     const behind = ["show_products", "highlight_products", "highlight_section", "go_to_page", "show_product_preview"].includes(type) ||
-      type === "navigate" && !["quick_view", "cart", "guided_checkout"].includes(command.page);
+      type === "navigate" && !["quick_view", "cart", "guided_checkout"].includes(command.page) ||
+      cart && this.hostCheckout; // the shop's cart page replaces what floats over this one
     if (!behind) return null;
     const ours = o.openedBy(turn);
     // Pointing at a product the open comparison already shows (a later turn talking about the
@@ -275,7 +278,9 @@ export class Effects {
   inWorkspace(command, where) {
     const type = command.type;
     // A page the visitor asked for by name (surface host): leave the workspace to show it.
-    if (type === "navigate" && command.surface === "host" && !["quick_view", "cart", "checkout", "guided_checkout"].includes(command.page)) {
+    const cart = type === "open_cart" || type === "navigate" && ["cart", "guided_checkout"].includes(command.page);
+    if (type === "navigate" && command.surface === "host" && !["quick_view", "cart", "checkout", "guided_checkout"].includes(command.page) ||
+        cart && this.hostCheckout) {
       this.workspace.leave();
       return null;
     }
@@ -417,11 +422,21 @@ export class Effects {
     return { status, detail: detail.slice(0, 120), shown: shown.slice(0, 20), ...facts };
   }
 
+  /** The shop's own cart: its openCart(), else its cart page; the ack says which, or why not. */
+  async openHostCart() {
+    const open = this.host?.openCart ? () => this.host.openCart()
+      : this.host?.navigate ? () => this.host.navigate({ type: "navigate", page: "cart" }) : null;
+    if (!open) return { status: "failed", detail: "host has no cart" };
+    const result = await open();
+    return result?.ok === false ? { status: "failed", detail: result.error || "host refused" } : { status: "done", detail: "the shop's cart" };
+  }
+
   /** A page of the shop, by kind. A host with its own `navigate` maps it to the shop's
    * address; others get the closest contract call. The page then frames what it opened. */
   async navigate(command, timed) {
     this.clear();
     this.unlisted = new Set(); // another page: the last listing no longer applies
+    if (this.hostCheckout && ["cart", "guided_checkout"].includes(command.page)) return await this.openHostCart();
     if (command.page === "guided_checkout") return this.onCheckout ? (this.onCheckout(command.step, command.order_id), { status: "done" }) : { status: "rejected", detail: "no guided checkout" };
     let result;
     if (this.host?.navigate) result = await this.host.navigate(command);

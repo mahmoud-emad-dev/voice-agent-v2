@@ -188,6 +188,16 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         )
     if args.query and (category := catalog.category_query(args.query, args.category)):
         args = args.model_copy(update={"category": args.category or category, "query": None})
+    # In a category, "Samsung" as the words (with or without brand=samsung) is the brand
+    # filter; ranked as free text it kept the few best text matches and hid the top models.
+    # Without a category the ranking stays: a brand's featured mix of every kind hid its phones.
+    if (
+        args.query
+        and args.category
+        and (named := catalog.brand_slug(args.query))
+        and (not args.brand or catalog.brand_slug(args.brand) == named)
+    ):
+        args = args.model_copy(update={"brand": named, "query": None})
     args = _with_stated_constraints(args, ctx.message, catalog)
     args = _with_turn_budget(args, ctx)
     # Two kinds asked together are one listing over both (the storefront's own filters).
@@ -687,6 +697,13 @@ class GetPolicyArgs(_Args):
         max_length=150,
         description="The visitor's question in their words, to find the exact passages.",
     )
+    show_page: bool = Field(
+        default=False,
+        description=(
+            "True only when they ask to see or open the policy page itself ('show me the "
+            "policy', 'وريني السياسة'); a question is answered without leaving their page."
+        ),
+    )
 
 
 class PolicyPassage(BaseModel):
@@ -727,7 +744,7 @@ async def get_policy(args: GetPolicyArgs, ctx: ToolContext) -> ToolOutput:
             sections={s.h.get(lang): s.p.get(lang) for s in policy.sections},
             passages=passages,
         ),
-        (PolicyViewed(topic=policy.id),),
+        (PolicyViewed(topic=policy.id, show_page=args.show_page),),
         trace=trace,
     )
 

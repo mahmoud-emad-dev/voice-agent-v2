@@ -277,6 +277,10 @@ class CatalogService:
         category = self._categories.get(slug)
         return category.name.en if category else None
 
+    def brand_slug(self, name: str) -> str | None:
+        """The brand a name, slug or alias stands for; None when it is no brand of the shop."""
+        return self._brands.get(normalize(name))
+
     def brand_name(self, slug: str) -> str:
         return next((b.name for b in self._catalog.brands if b.slug == slug), slug)
 

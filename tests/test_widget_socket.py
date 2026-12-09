@@ -316,10 +316,11 @@ side = "left"
     assert plain["theme"] is None
 
 
-def test_bootstrap_hands_the_widget_its_names_and_views(tmp_path: Path) -> None:
+def test_bootstrap_hands_the_widget_its_names_views_and_checkout(tmp_path: Path) -> None:
     extra = tmp_path / "sites.toml"
     extra.write_text(
-        SITES + 'name_ar = "متجر إكس"\nname_en = "X Store"\nviews = ["closed", "standard"]\n',
+        SITES + 'name_ar = "متجر إكس"\nname_en = "X Store"\nviews = ["closed", "standard"]\n'
+        'checkout = "host"\n',
         encoding="utf-8",
     )
     settings = Settings(
@@ -333,8 +334,9 @@ def test_bootstrap_hands_the_widget_its_names_and_views(tmp_path: Path) -> None:
         ).json()
         plain = client.post("/api/v1/widget/bootstrap", json={"site_id": "demo-perfume"}).json()
     assert (got["site_name_ar"], got["site_name_en"]) == ("متجر إكس", "X Store")
-    assert got["views"] == ["closed", "standard"]
+    assert got["views"] == ["closed", "standard"] and got["checkout"] == "host"
     assert plain["site_name_en"] is None and len(plain["views"]) == 5  # the default: all five
+    assert plain["checkout"] == "guided"
 
 
 @pytest.mark.parametrize(

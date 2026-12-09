@@ -48,6 +48,7 @@ from vagent.domain.events import (
     CartEdited,
     CartLineProposed,
     CartViewed,
+    ComparisonFiltered,
     ComparisonFocused,
     ComparisonMoved,
     ComparisonShown,
@@ -70,6 +71,7 @@ from vagent.domain.ui_commands import (
     MAX_HIGHLIGHT,
     MAX_WORKSPACE_CARDS,
     CloseComparison,
+    FilterComparison,
     FocusCriterion,
     GoToPage,
     HighlightProducts,
@@ -164,9 +166,15 @@ class InteractionDispatcher:
             named = self._results[:MAX_HIGHLIGHT]
         if self.workspace:  # only the workspace's own cards can be pointed at
             named = [pid for pid in named if pid in self._cards]
-        if not named or (not out and named == self._highlighted):
+        if not named:
             return []
-        self._highlighted = self._recommended = named
+        # What the reply recommends is the agent's list even when its products were already
+        # pointed at (a get_product call highlights them as referenced): else the list stayed
+        # the search's first three, and "the second" became a product never recommended.
+        self._recommended = named
+        if not out and named == self._highlighted:
+            return []
+        self._highlighted = named
         highlight = self._highlight(named, "recommended")
         carded = {c.product_id for c in self._listing.cards} if self._listing else set()
         said = mentioned(reply, [self.catalog.find(i) for i in named], self.catalog)
@@ -194,6 +202,8 @@ class InteractionDispatcher:
                 return [*listing, ShowComparison(**comparison.model_dump(), surface=self._surface)]
             case ComparisonFocused(target=target):
                 return [FocusCriterion(**target.model_dump(), surface=self._surface)]
+            case ComparisonFiltered(target=target):
+                return [FilterComparison(**target.model_dump(), surface=self._surface)]
             case ComparisonMoved(action="next_comparison_criterion", comparison_id=comparison_id):
                 return [NextComparisonCriterion(comparison_id=comparison_id, surface=self._surface)]
             case ComparisonMoved(
@@ -280,11 +290,14 @@ class InteractionDispatcher:
                         surface=self._surface,
                     )
                 ]
-            case PolicyViewed(topic=topic):
-                # The answer is in the reply; the shop's own page for it, if it has one, is
-                # opened beside it (the host knows its pages; one without simply declines).
-                # Not behind the workspace: the visitor would not see it, and the page moves.
-                return [] if self.workspace else [Navigate(page="policy", topic=topic)]
+            case PolicyViewed(topic=topic, show_page=show_page):
+                # The answer is in the reply. The shop's own page for it opens only when the
+                # visitor asked to see it: a warranty question while looking at a product
+                # leaves them on that product (the host knows its pages; one without simply
+                # declines). Not behind the workspace: the visitor would not see it.
+                if not show_page or self.workspace:
+                    return []
+                return [Navigate(page="policy", topic=topic)]
             case DocsSectionShown(path=path, section=section):
                 if self.workspace:
                     return []  # the answer is in the reply; the page behind stays put

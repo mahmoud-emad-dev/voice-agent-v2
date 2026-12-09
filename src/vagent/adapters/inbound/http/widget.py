@@ -88,6 +88,7 @@ class VisitorToken(BaseModel):
     site_name_en: str | None = None
     # The views a visitor can reach on this site (domain/sites.py Site.views).
     views: list[WidgetView] = []
+    checkout: Literal["guided", "host"] = "guided"  # domain/sites.py Site.checkout
     # The widget's language until the visitor picks one with its switch (the site's own).
     language: Literal["ar", "en"] = "ar"
     theme: WidgetTheme | None = None  # the site's colours, type and side for the widget
@@ -137,6 +138,7 @@ async def bootstrap(body: BootstrapRequest, request: Request, response: Response
         site_name_ar=site.name_ar,
         site_name_en=site.name_en,
         views=site.views,
+        checkout=site.checkout,
         language=site.primary_language,
         theme=site.theme,
     )

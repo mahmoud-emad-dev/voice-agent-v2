@@ -79,6 +79,11 @@ class ComparisonTarget(BaseModel):
     comparison_id: ComparisonId
 
 
+class ComparisonFilter(ComparisonTarget):
+    # True: only the rows whose values differ (the widget's "differences only"); False: all.
+    differences_only: bool = True
+
+
 class ComparisonFocus(ComparisonTarget):
     criterion: Criterion | None = None
     product_id: ComparisonSKU | None = None

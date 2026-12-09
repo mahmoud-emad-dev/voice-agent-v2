@@ -2,7 +2,7 @@
 import { productImage } from "./media.js";
 import { formatMoney } from "./render.js";
 export const COMPARISON = new Set(["show_comparison", "focus_criterion", "next_comparison_criterion", "previous_comparison_criterion",
-                                   "close_comparison"]);
+                                   "filter_comparison", "close_comparison"]);
 
 const COPY = {
   en: {
@@ -219,6 +219,14 @@ export class Comparison {
       return { status: "stale", detail: "comparison changed" };
     }
     if (this.quickViewOpen()) return { status: "stale", detail: "quick view is open" };
+    // "Only the differences" (or all rows again): the same switch as the toolbar's button, on
+    // the comparison the agent talks about, shown again if it stepped aside for the chat.
+    if (type === "filter_comparison") {
+      this.setFiltered(command.differences_only !== false);
+      this.resume();
+      this.change();
+      return { status: "done", detail: `${c.comparison_id} ${this.filtered ? "differences" : "all"}` };
+    }
     const stepping = type === "next_comparison_criterion" ? 1 : type === "previous_comparison_criterion" ? -1 : 0;
     const criterion = stepping ? this.step(stepping) : command.criterion;
     // Past the first or last row: nothing to move to, but the comparison the agent talks about
@@ -248,6 +256,14 @@ export class Comparison {
     this.focus(criterion, productId, true);
     return { status: "done", detail: [c.comparison_id, criterion, productId].filter(Boolean).join(" "),
              ...(productId && { shown: [productId] }), ...(timing && { timing }) };
+  }
+
+  setFiltered(on) {
+    this.revision += 1;
+    this.filtered = on;
+    if (!this.visibleRows().some((r) => r.criterion === this.criterion)) this.criterion = null;
+    this.filterButton.setAttribute("aria-pressed", String(on));
+    this.drawRows();
   }
 
   visibleRows() {
@@ -316,12 +332,8 @@ export class Comparison {
     header.append(heading, close);
 
     const bar = node("div", "va-comparison-toolbar");
-    const filter = button("differences", t.differences, () => {
-      this.revision += 1;
-      this.filtered = !this.filtered;
-      if (!this.visibleRows().some((r) => r.criterion === this.criterion)) this.criterion = null;
-      filter.setAttribute("aria-pressed", String(this.filtered));
-      drawRows();
+    const filter = this.filterButton = button("differences", t.differences, () => {
+      this.setFiltered(!this.filtered);
       this.change();
     });
     filter.setAttribute("aria-pressed", String(this.filtered));
@@ -411,7 +423,7 @@ export class Comparison {
     this.progress.setAttribute("aria-live", "polite");
     nav.append(this.previous, this.progress, this.next);
     foot.append(links, nav);
-    const drawRows = () => {
+    const drawRows = this.drawRows = () => {
       const rows = this.visibleRows();
       this.rowElements = new Map();
       body.replaceChildren();

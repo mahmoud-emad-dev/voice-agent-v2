@@ -103,7 +103,7 @@ export class Workspace {
   /** Esc closes the innermost thing: the product sheet, the comparison, the checkout, then the
    * workspace itself (back to the previous view; the conversation and voice go on). */
   escape() {
-    if (this.sheet && !this.sheet.hidden) return this.closeSheet();
+    if (this.sheet && !this.sheet.hidden) return this.closeSheet(true, false);
     const comparison = this.w.effects?.comparison;
     if (comparison?.open && this.surface.contains(comparison.dialog)) return comparison.suspend(true);
     if (this.w.checkout?.open && this.surface.contains(this.w.checkout.dialog)) return this.w.checkout.close();
@@ -191,23 +191,23 @@ export class Workspace {
     body.append(media, info);
     sheet.replaceChildren(head, body);
     this.opener = opener;
-    // Opened from the comparison (which stepped aside for it): Back returns there.
-    const comparison = this.w.effects?.comparison;
-    this.returnTo = comparison?.suspended && comparison.command ? comparison : null;
+    this.returnTo = null; // the comparison, when it stepped aside for this sheet (app.js)
     sheet.hidden = false;
     this.sync();
     back.focus({ preventScroll: true });
     return true;
   }
 
-  closeSheet(focus = true) {
+  /** `back`: return to the comparison that stepped aside for this sheet (Back, the agent's
+   * close). Esc closes the sheet only: it never brings back a comparison. */
+  closeSheet(focus = true, back = true) {
     if (!this.sheet || this.sheet.hidden) return;
     this.sheet.hidden = true;
     this.sync();
     const opener = this.opener, comparison = this.returnTo;
     this.opener = this.returnTo = null;
     if (!focus) return;
-    if (comparison?.suspended && comparison.command && this.active) {
+    if (back && comparison?.suspended && comparison.command && this.active) {
       comparison.resume();
       comparison.change();
       return;

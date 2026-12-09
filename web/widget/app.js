@@ -357,9 +357,14 @@ class AgentWidget extends HTMLElement {
       canQuickView: () => !!this.host?.quickView,
       quickViewOpen: () => !!this.page?.quick_view,
       quickView: async (id) => {
-        this.effects.comparison.suspend(false);
+        const comparison = this.effects.comparison;
+        comparison.suspend(false);
         // Through run(): inside the workspace this opens its product sheet, else the shop's preview.
-        return this.effects.run({ type: "open_quick_view", product_id: id }, {});
+        const result = await this.effects.run({ type: "open_quick_view", product_id: id }, {});
+        // The sheet opened for the comparison: its Back returns there.
+        const sheet = this.workspace.sheet;
+        if (sheet && !sheet.hidden && sheet.dataset.productId === id) this.workspace.returnTo = comparison;
+        return result;
       },
       openProduct: (id) => { this.effects.comparison.dismiss(); return this.host?.openProduct(id); },
     });
@@ -603,6 +608,8 @@ class AgentWidget extends HTMLElement {
   minimise(on) {
     if ((this.ui.panel.hidden && !this.minimised) || (on && !this.allows("compact"))) return;
     this.minimised = on;
+    // Restored by the visitor over the shop's preview: the panel stays up (to type about it).
+    this.overPreview = !on && !!this.page?.quick_view;
     this.refresh();
     if (on) this.ui.pillOpen.focus();
     else this.ui.input.focus();
@@ -632,7 +639,10 @@ class AgentWidget extends HTMLElement {
       if (!this.busy) this.dismissOverlays(); // they went on by themselves: nothing stays over the page
     }
     this.effects.pageMoved(page.route);
-    if (!!before?.quick_view !== !!page.quick_view) this.refresh();
+    if (!!before?.quick_view !== !!page.quick_view) {
+      this.overPreview = false;
+      this.refresh();
+    }
     const step = before && describeChange(before, page);
     if (step && this.recent.at(-1) !== step) this.recent = [...this.recent, step].slice(-6);
     // During voice, the conversation follows the page: later spoken turns plan against it.
@@ -1515,7 +1525,7 @@ class AgentWidget extends HTMLElement {
     // The top-layer dialog owns the screen; the normal placement ladder's compact
     // step is temporary and does not change the visitor's preference or saved position.
     // On a phone the guided checkout is a bottom sheet of its own: the chat sheet folds the same way.
-    const covering = this.page?.quick_view || this.effects?.comparison?.open || this.checkout?.open && !this.placement.movable;
+    const covering = this.page?.quick_view && !this.overPreview || this.effects?.comparison?.open || this.checkout?.open && !this.placement.movable;
     return preferred === "standard" && this.allows("compact") && covering ? "compact" : preferred;
   }
 
@@ -1768,6 +1778,7 @@ class AgentWidget extends HTMLElement {
     this.shadowRoot.querySelector(".greeting-text").textContent = this.greetingText("nudge");
     this.applyTheme(this.api.theme);
     this.applyViews(this.api.views);
+    this.effects.hostCheckout = this.api.checkoutMode === "host";
     this.relanguageWelcome(); // the site's words, name, voice and suggestions are known now
     const g = this.api.greeting;
     if (!g) return;
@@ -2197,7 +2208,7 @@ class AgentWidget extends HTMLElement {
         settle(seen === true ? this.t.offer.added : seen === false ? this.t.offer.not_in_shop_cart : this.t.offer.unchecked);
         // Ask the storefront to show its cart (block themes listen for this event); the
         // line is never added a second time through the host.
-        if (seen) {
+        if (seen && !this.effects.hostCheckout) { // a site with its own checkout gets no guided one
           const go = document.createElement("button");
           go.type = "button";
           go.className = "va-checkout-open";

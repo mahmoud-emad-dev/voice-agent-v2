@@ -235,6 +235,9 @@ class Site(BaseModel):
     # hidden, and the widget steps to the nearest listed view). The launcher and the panel
     # (closed, standard) are always there.
     views: list[WidgetView] = ["closed", "ambient", "compact", "standard", "expanded"]
+    # Where the visitor checks out: the widget's guided checkout, or the shop's own cart and
+    # checkout pages ("host": the cart commands open the host's cart; no guided checkout).
+    checkout: Literal["guided", "host"] = "guided"
 
     @field_validator("views")
     @classmethod

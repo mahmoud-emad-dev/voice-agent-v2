@@ -402,3 +402,22 @@ def test_arabic_model_words_match_the_english_words_of_product_names() -> None:
         tokens("Bose QC Ultra Headphones (2nd Gen)")
     )
     assert {"ultra", "2nd", "gen"} <= arabic and tokens("ايفون برو ماكس")[1:] == ["pro", "max"]
+
+
+def test_in_a_category_a_query_that_only_repeats_the_brand_lists_the_whole_brand() -> None:
+    """ "Samsung" as words besides brand=samsung in phones is no extra condition: ranked as free
+    text it kept only the few best text matches and hid the brand's top models. Without a
+    category the ranked search stays (a brand's featured mix of every kind hid its phones)."""
+    catalog = fresh_catalog()
+    brand = {"brand": "amazon-basics", "category": "chargers"}
+    by_filters, _ = run_search(context(catalog, None), **brand)
+    repeated, trace = run_search(context(catalog, lexical(catalog)), **brand, query="Amazon Basics")
+    assert trace is None and repeated["total"] == by_filters["total"]
+    named, trace = run_search(
+        context(catalog, lexical(catalog)), category="chargers", query="Amazon Basics"
+    )
+    assert trace is None and named["total"] == by_filters["total"]
+    _, ranked = run_search(
+        context(catalog, lexical(catalog)), brand="amazon-basics", query="Amazon Basics"
+    )
+    assert ranked is not None

@@ -10,7 +10,12 @@ from typing import Annotated, Literal, Self, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from vagent.domain.comparison import Comparison, ComparisonFocus, ComparisonTarget
+from vagent.domain.comparison import (
+    Comparison,
+    ComparisonFilter,
+    ComparisonFocus,
+    ComparisonTarget,
+)
 from vagent.domain.events import MAX_CUE_PRODUCTS, PageKind, ProductCue, SearchFilters
 from vagent.domain.page import ProductId, Surface
 
@@ -255,6 +260,10 @@ class PreviousComparisonCriterion(ComparisonTarget, _OnSurface):
     type: Literal["previous_comparison_criterion"] = "previous_comparison_criterion"
 
 
+class FilterComparison(ComparisonFilter, _OnSurface):
+    type: Literal["filter_comparison"] = "filter_comparison"
+
+
 class CloseComparison(ComparisonTarget, _OnSurface):
     type: Literal["close_comparison"] = "close_comparison"
 
@@ -264,6 +273,7 @@ ComparisonCommand = Annotated[
     | FocusCriterion
     | NextComparisonCriterion
     | PreviousComparisonCriterion
+    | FilterComparison
     | CloseComparison,
     Field(discriminator="type"),
 ]

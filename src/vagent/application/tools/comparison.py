@@ -1,17 +1,30 @@
 """Semantic comparison tools: resolve facts once and emit only verified targets."""
 
+import re
 from typing import Any, Self
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from vagent.application.interaction import mentioned
 from vagent.application.page_context import SALIENT_TURNS
 from vagent.application.retrieval.query import ProductFilters
 from vagent.application.services.catalog import CatalogError
 from vagent.application.services.comparison import criterion_key, resolve_comparison
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
-from vagent.domain.comparison import Comparison, ComparisonFocus, ComparisonTarget, Presentation
-from vagent.domain.events import ComparisonFocused, ComparisonMoved, ComparisonShown
+from vagent.domain.comparison import (
+    Comparison,
+    ComparisonFilter,
+    ComparisonFocus,
+    ComparisonTarget,
+    Presentation,
+)
+from vagent.domain.events import (
+    ComparisonFiltered,
+    ComparisonFocused,
+    ComparisonMoved,
+    ComparisonShown,
+)
 
 
 class ReviewAdviceBrief(BaseModel):
@@ -173,6 +186,7 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
     else:
         assert args.product_ids
         ids = await _resolve_all(ctx, args.product_ids.split(","))
+        _check_ordinal_past_recommendation(ctx, ids)
     review, notes = _review_notes(ctx, ids)
     # Asked to compare the products already compared on screen ("bring it back" after it
     # stepped aside for the chat, or a "next" the model took for a new request): the open
@@ -211,6 +225,33 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
     return ToolOutput(result, (ComparisonShown(comparison=comparison),))
 
 
+# "The second" or "the third" in the visitor's words (Arabic with or without the article).
+_PAST_FIRST = re.compile(
+    r"\b(second|2nd|third|3rd)\b|(ال)?(ثاني|تاني|ثالث|تالت)(ة|\u0647)?(?!\w)", re.IGNORECASE
+)
+
+
+def _check_ordinal_past_recommendation(ctx: ToolContext, ids: list[str]) -> None:
+    """ "Compare the first and the second" after one recommended product: the second is not
+    in the agent's own list, so the model took one from the page listing or a search's other
+    cards (incense burners next to a recommended perfume). Refused, so it asks which one;
+    products the visitor named in this message, or the agent recommended, always pass."""
+    recent = ctx.session.recommendation
+    if recent is None or len(recent.product_ids) >= 2 or not _PAST_FIRST.search(ctx.message):
+        return
+    assert ctx.catalog is not None
+    named = set(mentioned(ctx.message, [ctx.catalog.find(i) for i in ids], ctx.catalog))
+    extra = [i for i in ids if i not in recent.product_ids and i not in named]
+    if extra:
+        only = ctx.catalog.find(recent.product_ids[0])
+        raise CatalogError(
+            "unknown_product",
+            f"You recommended only {only.name.en if only else recent.product_ids[0]}: "
+            "the visitor's ordinal is not in your list. Ask which product they mean; "
+            "do not take one from the page or the search cards.",
+        )
+
+
 class ComparisonRequested(BaseModel):
     requested: str
     comparison_id: str
@@ -226,6 +267,11 @@ def _control(action: str, args: type[ComparisonTarget], description: str) -> Too
         # One comparison is on screen: "next" means that one, whatever id the model sent (it
         # sent the id of one it had just opened again, and the step was refused).
         target = target.model_copy(update={"comparison_id": current.comparison_id})
+        if isinstance(target, ComparisonFilter):
+            return ToolOutput(
+                ComparisonRequested(requested=action, comparison_id=target.comparison_id),
+                (ComparisonFiltered(target=target),),
+            )
         if isinstance(target, ComparisonFocus):
             criterion = criterion_key(target.criterion) if target.criterion else None
             if (criterion is not None and criterion not in current.criteria) or (
@@ -274,6 +320,12 @@ COMPARISON_TOOLS = ToolRegistry(
             "previous_comparison_criterion",
             ComparisonTarget,
             "Step the open comparison back one row.",
+        ),
+        _control(
+            "filter_comparison",
+            ComparisonFilter,
+            "Show only the rows where the products differ in the open comparison "
+            "(differences_only false: all rows again).",
         ),
         _control("close_comparison", ComparisonTarget, "Close the open comparison on request."),
     )

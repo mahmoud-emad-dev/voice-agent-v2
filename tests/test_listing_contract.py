@@ -168,6 +168,8 @@ def test_the_agents_order_is_read_apart_from_the_screen_order() -> None:
     agent = page.split("your recommendation (your last reply)", 1)[1]
     assert agent.index("1. NB-PH-005") < agent.index("2. NB-PH-001")
     assert 'the second one" means this order' in page and "screen order" in page
+    # Past the agent's own list ("the first and the second" after one pick): ask, not the page.
+    assert "one beyond these 2 is unclear: ask, never take it from the page or search cards" in page
     assert "turns ago" not in page
     older = render_page(LISTING, CATALOG, "lines_v1", 8, recommended=RecentSet(("NB-PH-005",), 2))
     assert "your recommendation (2 turns ago)" in older.text

@@ -689,13 +689,13 @@ def test_on_a_woocommerce_shop_the_agent_opens_the_product_with_its_option(
     assert ("navigate", "done") in [(a["type"], a["status"]) for a in acks(tmp_path)]
 
 
-def test_a_policy_answer_opens_the_shops_own_page_at_its_section(tmp_path: Path) -> None:
-    """The answer stays in the chat; the shop's page for that policy opens in the tab and its
-    section is framed. A topic the shop declares no page for moves nothing."""
-    asked = [ToolCall("c1", "get_policy", {"topic": "warranty"})]
-    other = [ToolCall("c2", "get_policy", {"topic": "shipping"})]
+def test_asked_to_see_a_policy_the_shops_own_page_opens_at_its_section(tmp_path: Path) -> None:
+    """The answer stays in the chat; asked to see it, the shop's page for that policy opens in
+    the tab and its section is framed. A topic the shop declares no page for moves nothing."""
+    asked = [ToolCall("c1", "get_policy", {"topic": "warranty", "show_page": True})]
+    other = [ToolCall("c2", "get_policy", {"topic": "shipping", "show_page": True})]
     with shop([[asked, "Two years."], [other, "Free over 299."]], tmp_path, start=WOO) as (page, _):
-        ask(page, "what is the warranty?")
+        ask(page, "show me the warranty policy")
         page.wait_for_function("location.pathname.endsWith('/returns.html')")
         assert rings(page) == ["warranty"]
         shot(page, "woo-2-policy-section")
