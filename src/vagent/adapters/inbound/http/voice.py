@@ -19,11 +19,12 @@ serve: the visitor whose session it ended presses again and is served there.
 Frames after start. Browser -> server: binary = microphone audio (16-bit mono PCM at the
 `input_rate` the server announced); JSON `{"type": "mic_pause"}`, `{"type": "stop"}`,
 `{"type": "shop_cart", "token": ...}`, `{"type": "metric", ...}` (the browser's own timings),
-`{"type": "drained"}` (the agent's audio finished playing), `{"type": "card", ...}` (the
+`{"type": "drained"}` (the agent's audio finished playing), `{"type": "ping"}` (answered with
+`pong`: the browser's check that the link is alive), `{"type": "card", ...}` (the
 visitor answered a card), `{"type": "page", "page": ...}`
 (the visitor's page changed while voice is on).
 Server -> browser: binary = model audio (16-bit mono PCM at `output_rate`); JSON `ready`,
-`state`, `heard`, `said`, `tool`, `ui`, `interrupted`, `turn_done`, `error`, `closed`; in a
+`state`, `heard`, `said`, `tool`, `ui`, `interrupted`, `turn_done`, `error`, `closed`, `pong`; in a
 demonstration deployment also `execution`, the path a delegated request took.
 """
 
@@ -33,7 +34,7 @@ import json
 import secrets
 import time
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -70,6 +71,9 @@ _MAX_AUDIO_FRAME = 32000  # one second of 16 kHz audio; the widget sends 100 ms 
 
 Lane = Literal["native", "cascade"]
 LANE_REST_S = 60.0
+# A visitor's earlier connection that a new one replaces gets this long to end and store its
+# last turn before the new one reads the conversation (bounded: a stuck one cannot hold it).
+REPLACE_WAIT_S = 3.0
 Session = VoiceSession | CascadeSession
 
 
@@ -107,6 +111,7 @@ class Live:
     ip: str  # the address that asked for it
     opened: float  # time.monotonic()
     in_room: bool
+    ended: asyncio.Event = field(default_factory=asyncio.Event)  # its last turn is stored
 
 
 def same_visitor(a: Scope, b: Scope) -> bool:
@@ -318,6 +323,23 @@ async def serve(
         page=page,
         shop_cart=shop_cart,
     )
+    # One voice connection per visitor, and never two voice writers on a conversation: a
+    # reconnecting browser (or a second tab) replaces the earlier connection. It is stopped
+    # before this one reads the conversation: after a dead link (a phone that changed
+    # network) the server may not have seen the old one close, and its turn under way must
+    # be stored first, or the model behind this connection would not know it.
+    replaced = [
+        earlier
+        for key, earlier in sessions.items()
+        if key == found.session_id or same_visitor(earlier.scope, found.scope)
+    ]
+    for earlier in replaced:
+        earlier.session.stop("superseded")
+    if replaced:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(REPLACE_WAIT_S):
+                for earlier in replaced:
+                    await earlier.ended.wait()
     voice = _session(lane, site.voice, request, client, state, mode)
     try:
         await voice.begin()
@@ -333,15 +355,14 @@ async def serve(
     # cannot pass the cap together; the visitor's own connections it replaces do not count.
     if not in_room and no_slot_for(state, scope, found.ip):
         return await _refused(client, "voice_busy")
-    # One voice connection per visitor, and never two voice writers on a conversation: a
-    # reconnecting browser (or a second tab) replaces the earlier connection.
+    # One that started meanwhile (a second tab racing this one) is replaced too.
     for key, earlier in sessions.items():
         if key == session_id or same_visitor(earlier.scope, scope):
             earlier.session.stop("superseded")
     live = sessions[session_id] = Live(voice, scope, found.ip, time.monotonic(), in_room)
     runner = asyncio.create_task(voice.run())
     try:
-        await _pump(inbound, voice, runner, state)
+        await _pump(inbound, voice, runner, state, client)
     finally:
         voice.stop("visitor")
         try:
@@ -360,6 +381,7 @@ async def serve(
             finally:
                 if sessions.get(session_id) is live:
                     del sessions[session_id]
+                live.ended.set()
     return None
 
 
@@ -435,6 +457,7 @@ async def _pump(
     voice: Session,
     runner: asyncio.Task[Any],
     state: Any,
+    client: VoiceClient,
 ) -> None:
     """Browser audio and control messages to the session until either side ends."""
     frames = aiter(inbound)
@@ -454,6 +477,11 @@ async def _pump(
         kind = item.get("type")
         if kind == "stop":
             return
+        if kind == "ping":
+            # The browser's liveness check: on a dead link (a phone that changed network)
+            # neither side sees a close, so the widget asks and reconnects without an answer.
+            await client.message("pong")
+            continue
         if kind == "mic_pause":
             await voice.mic_paused()
         elif kind == "drained":

@@ -168,3 +168,4 @@ async def delete_visitor(scope: VisitorScope, request: Request) -> None:
     visitors: VisitorStore = request.app.state.visitors
     # Already gone (a second click, another tab) is the same outcome: nothing is kept.
     await visitors.delete(scope)
+    request.app.state.turn_ledger.forget_visitor(scope)

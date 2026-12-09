@@ -39,6 +39,13 @@ const MAX_QUEUED_BYTES = 32000; // one second of 16 kHz 16-bit audio
 // A dropped connection may be a release restarting the service: keep asking for a ticket
 // this long (beyond a restart's few seconds), with growing pauses, before giving up.
 const RECONNECT_FOR_MS = 30000;
+// A dead link (a phone that changed network) closes nothing: neither side hears of it, and
+// the microphone's backlog would flood the server when it comes back. The widget pings; once
+// the server has answered one (it may not know "ping"), a ping left without any frame for
+// DEAD_LINK_MS gives the socket up and reconnects. Timed from the ping, not from the last
+// frame, so a background tab's slowed timers never make a live link look dead.
+const PING_MS = 2000;
+const DEAD_LINK_MS = 6000;
 const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
 
 export class VoiceLink {
@@ -150,6 +157,7 @@ export class VoiceLink {
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     socket.onopen = () => {
+      this.watchLink(socket);
       const start = { type: "start", ticket: issued.ticket };
       if (this.start_.page) start.page = this.start_.page;
       if (this.start_.shopCart) start.shop_cart = this.start_.shopCart;
@@ -157,24 +165,51 @@ export class VoiceLink {
       socket.send(JSON.stringify(start));
     };
     socket.onmessage = ({ data }) => {
+      this.unanswered = undefined; // the link is alive
       if (typeof data === "string") this.message(JSON.parse(data));
       else this.play(data);
     };
-    socket.onclose = () => {
-      if (socket !== this.socket || !this.active) return;
-      // The socket dropped without "closed": open a new one on the same conversation.
-      if (!this.closedReason && this.sessionId && this.reconnects < 2) {
-        if (this.timedReplies) {
-          this.cutPlayback();
-          this.interrupted();
-        }
-        this.reconnects += 1;
-        this.setState("reconnecting");
-        setTimeout(() => this.connect(this.sessionId), 400 * this.reconnects);
+    socket.onclose = () => this.lost(socket);
+  }
+
+  watchLink(socket) {
+    clearInterval(this.pinger);
+    this.unanswered = undefined;
+    this.pongs = false;
+    this.pinger = setInterval(() => {
+      if (socket !== this.socket) return clearInterval(this.pinger);
+      const now = performance.now();
+      if (this.pongs && this.unanswered !== undefined && now - this.unanswered > DEAD_LINK_MS) {
+        clearInterval(this.pinger);
+        this.lost(socket);
+        socket.close();
         return;
       }
-      this.shutdown(this.closedReason || "network");
-    };
+      this.unanswered ??= now;
+      this.send({ type: "ping" });
+    }, PING_MS);
+  }
+
+  /** The socket closed, or its link died: reconnect on the same conversation, or give up. */
+  lost(socket) {
+    if (socket !== this.socket || !this.active) return;
+    // The socket dropped without "closed": open a new one on the same conversation.
+    if (!this.closedReason && this.sessionId && this.reconnects < 2) {
+      // The reply in flight is cut (its rest never comes) and silenced. The network made
+      // that silence, not the visitor: the turn's timings are dropped, not reported with
+      // the next turn as an interruption.
+      if (this.timedReplies) {
+        this.cutPlayback();
+        this.player?.port.postMessage({ type: "flush", at: performance.now() });
+      }
+      this.timing = {};
+      this.reconnects += 1;
+      this.socket = null; // its own close, if it ever comes, is not a second loss
+      this.setState("reconnecting");
+      setTimeout(() => this.connect(this.sessionId), 400 * this.reconnects);
+      return;
+    }
+    this.shutdown(this.closedReason || "network");
   }
 
   message(msg) {
@@ -233,6 +268,9 @@ export class VoiceLink {
       case "ui":
         if (this.timedReplies) this.reply(msg.turn_id);
         this.on.ui?.(msg);
+        break;
+      case "pong":
+        this.pongs = true;
         break;
       case "execution": // demonstration deployments only
         this.on.execution?.(msg);
@@ -309,6 +347,7 @@ export class VoiceLink {
 
   shutdown(reason) {
     if (!this.active) return;
+    clearInterval(this.pinger);
     this.endCue();
     if (this.timedReplies) this.cutPlayback();
     this.stopCaptions();
@@ -558,7 +597,9 @@ export class VoiceLink {
       this.leadMs = Math.round(data.lead * 1000);
     } else if (data.type === "flushed") {
       // The first silence counts: a takeover's flush after a hold is not the moment it fell silent.
-      if (this.timing.silentAt === undefined) this.timing.silentAt = this.heardAt(data.at);
+      // Only an interruption is timed (a reconnect's flush has none).
+      const t = this.timing;
+      if (t.interruptedAt !== undefined && t.silentAt === undefined) t.silentAt = this.heardAt(data.at);
       this.playing = false;
       this.buffering = false;
       // A reconnect also flushes the old audio; its confirmation must not stop ticket retries.

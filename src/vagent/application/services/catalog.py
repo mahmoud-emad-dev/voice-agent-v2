@@ -36,6 +36,7 @@ CatalogErrorCode = Literal[
     "unknown_section",  # a section the help page does not have
     "order_not_found",  # no order matches that number, key and email (one answer for all)
     "too_many_attempts",  # too many failed order lookups in this conversation
+    "preview_not_open",  # an image/spec/tab/variant action with no quick view of it open
 ]
 
 
@@ -141,11 +142,13 @@ class CatalogService:
         # in front ("Galaxy S26 Ultra" for "Samsung Galaxy S26 Ultra"); two words at least.
         brand_names = {b.slug: normalize(b.name) for b in catalog.brands}
         self._names: dict[str, set[str]] = {}
+        self._brandless: dict[str, set[str]] = {}  # the names above that dropped the brand
         for p in catalog.products:
-            names = {normalize(p.name.en), normalize(p.name.ar)}
+            full = {normalize(p.name.en), normalize(p.name.ar)}
             brand = brand_names.get(p.brand, normalize(p.brand))
-            names |= {n.removeprefix(brand + " ") for n in names}
+            names = full | {n.removeprefix(brand + " ") for n in full}
             self._names[p.id] = {n for n in names if len(n.split()) >= 2}
+            self._brandless[p.id] = self._names[p.id] - full
 
     @property
     def catalog(self) -> Catalog:
@@ -165,10 +168,17 @@ class CatalogService:
         without the brand in front) the text contains: a visitor who names a product exactly
         means that product."""
         words = f" {normalize(text)} "
+        said = {slug for name, slug in self._brands.items() if f" {name} " in words}
+        # A name without its brand counts only when the text names no other brand: "RingConn
+        # Gen 2" is "gen 2" alone, and "Bose Ultra Gen 2" meant Bose headphones, not the ring.
         return [
             p
             for p in self._catalog.products
-            if any(f" {name} " in words for name in self._names[p.id])
+            if any(
+                f" {name} " in words
+                and not (name in self._brandless[p.id] and said and p.brand not in said)
+                for name in self._names[p.id]
+            )
         ]
 
     def name_part(self, text: str) -> list[Product]:

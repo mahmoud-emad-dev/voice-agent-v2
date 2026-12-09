@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from scripts.build_fixture import build
+from tests.test_tools import CATALOG
 from vagent.application.catalog_sync import build_catalog
 from vagent.application.ports import CatalogSnapshot
 from vagent.application.retrieval.query import extract_filters
@@ -262,3 +263,11 @@ def test_a_category_is_found_by_its_names_not_only_its_slug(name: str) -> None:
 def test_an_unknown_category_is_still_refused() -> None:
     with pytest.raises(CatalogError, match="categories"):
         service().search(ProductQuery(category="washing machines"))
+
+
+def test_a_name_without_its_brand_does_not_win_over_another_brand_the_visitor_named() -> None:
+    """ "RingConn Gen 2" is "gen 2" without its brand: "Bose Ultra Gen 2" meant the Bose
+    headphones, and the comparison showed the ring. Alone or with its own brand it still counts."""
+    assert [p.id for p in CATALOG.named_in("galaxy s23 ultra")] == ["NB-PH-001"]
+    assert [p.id for p in CATALOG.named_in("samsung galaxy s23 ultra")] == ["NB-PH-001"]
+    assert CATALOG.named_in("apple galaxy s23 ultra") == []

@@ -38,7 +38,7 @@ from vagent.application.realtime import (
     VoiceUsage,
 )
 from vagent.application.turn_service import SessionBusy, TurnService
-from vagent.application.voice import VoiceClient, VoicePricing, VoiceSession
+from vagent.application.voice import MARKUP_NOTE, VoiceClient, VoicePricing, VoiceSession
 from vagent.bootstrap import build_turn_service, load_sites
 from vagent.config import Settings
 from vagent.domain.sessions import Scope
@@ -153,6 +153,40 @@ def spoken(heard: list[str], said: list[str]) -> list[Any]:
             input_tokens=600, output_tokens=150, input_audio_tokens=50, output_audio_tokens=140
         ),
     ]
+
+
+async def test_a_tool_call_written_as_text_is_not_shown_or_stored_and_the_model_is_told() -> None:
+    w = World()
+    _, conn = await w.start()
+    # Gemini Live once wrote its call into the transcript; the tag is split across pieces.
+    said = ["ثواني وبشوف المتوفر.<", "tool_call>search_products{category:audio}", "</tool_call>"]
+    conn.emit(*spoken(["أبي سماعة للسفر"], said))
+    await w.browser.wait("turn_done")
+    assert await w.stop() == "visitor"
+
+    assert [m["text"] for m in w.browser.of("said")] == ["ثواني وبشوف المتوفر."]
+    assert await w.stored() == [
+        ("user", "voice", "أبي سماعة للسفر"),
+        ("assistant", "voice", "ثواني وبشوف المتوفر."),
+    ]
+    assert conn.notes == [MARKUP_NOTE]  # no tool was called: asked to call it, not write it
+
+
+async def test_context_echoed_into_a_reply_is_dropped_and_the_answer_kept() -> None:
+    w = World()
+    _, conn = await w.start()
+    # After a rebuilt connection the model once read its page context back before answering.
+    said = [
+        "<context><page_",
+        "context> view: home; visible KT-157</page_context></context>",
+        "Yes, 5199 SAR.",
+    ]
+    conn.emit(*spoken(["iPad Pro 512?"], said))
+    await w.browser.wait("turn_done")
+    assert await w.stop() == "visitor"
+
+    assert "".join(m["text"] for m in w.browser.of("said")) == "Yes, 5199 SAR."
+    assert conn.notes == []  # no tool call was written: nothing to ask for
 
 
 async def test_a_spoken_turn_is_stored_once_as_its_final_transcripts() -> None:

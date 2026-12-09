@@ -19,6 +19,7 @@ from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.cart import Cart, CartLine
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.checkout import PLACE_ORDER_S
+from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session
 from vagent.domain.ui_commands import UI_COMMAND_TYPES, UICommand
 
@@ -114,6 +115,24 @@ async def test_quick_view_tools_request_typed_commands_without_cart_effects() ->
     assert invalid["error"] == "invalid_arguments" and not t.executions[-1].events
     with pytest.raises(ValidationError):
         adapter.validate_python({"type": "show_image", **pid, "image": 1, "url": "/photo"})
+
+
+async def test_an_image_or_spec_needs_an_open_preview_of_that_product() -> None:
+    """show_image on a product page with no preview failed in the browser while the voice said
+    the photos were shown: refused until a preview of that product is open."""
+    product, other = [p for p in CATALOG.catalog.products if p.specs][:2]
+    pid = {"product_id": product.id}
+    refused = await call(tools(QUICK_VIEW_TOOLS), "show_image", pid | {"image": 2})
+    assert refused["error"] == "preview_not_open" and "open_quick_view" in refused["hint"]
+
+    def on_page(open_id: str) -> Session:
+        page = PageState(view="product", route="/p", quick_view={"product_id": open_id})
+        return session().model_copy(update={"page": page})
+
+    elsewhere = tools(QUICK_VIEW_TOOLS, sess=on_page(other.id))
+    assert (await call(elsewhere, "show_image", pid | {"image": 2}))["error"] == "preview_not_open"
+    shown = tools(QUICK_VIEW_TOOLS, sess=on_page(product.id))
+    assert (await call(shown, "show_image", pid | {"image": 2}))["requested"] == "show_image"
 
 
 async def test_search_returns_compact_products_and_the_filters_applied() -> None:

@@ -60,13 +60,28 @@ def test_delete_my_data_removes_the_visitor_and_everything_it_owns(
         leaving = Visitor(client, "demo-electronics")
         staying = Visitor(client, "demo-electronics")
         assert leaving.post("/api/v1/turns", json={"message": "I like Apple"}).status_code == 200
-        assert leaving.post("/api/v1/turns", json={"message": "and phones"}).status_code == 200
-        assert staying.post("/api/v1/turns", json={"message": "hello"}).status_code == 200
+        # Streamed turns are the ones kept for a retry, by the widget's own id.
+        assert (
+            leaving.post(
+                "/api/v1/turns/stream",
+                json={"message": "and phones", "client_turn_id": "t-leaving"},
+            ).status_code
+            == 200
+        )
+        assert (
+            staying.post(
+                "/api/v1/turns/stream", json={"message": "hello", "client_turn_id": "t-staying"}
+            ).status_code
+            == 200
+        )
         before = counts(postgres)
         deleted = client.delete("/api/v1/widget/visitor", headers=leaving.headers)
         again = client.delete("/api/v1/widget/visitor", headers=leaving.headers)
         refused = leaving.post("/api/v1/turns", json={"message": "still there?"})
         anonymous = client.delete("/api/v1/widget/visitor")
+        # Their last reply is gone at once, not when the retry ledger expires.
+        gone = client.get("/api/v1/turns/by-client/t-leaving", headers=leaving.headers)
+        kept = client.get("/api/v1/turns/by-client/t-staying", headers=staying.headers)
     after = counts(postgres)
 
     assert before == {"visitors": 2, "sessions": 3, "messages": 6, "preferences": 1}
@@ -74,6 +89,7 @@ def test_delete_my_data_removes_the_visitor_and_everything_it_owns(
     # Only the other visitor's conversation is left.
     assert after == {"visitors": 1, "sessions": 1, "messages": 2, "preferences": 0}
     assert refused.status_code == 401 and refused.json()["detail"]["code"] == "unknown_visitor"
+    assert gone.json()["state"] == "unknown" and kept.json()["state"] == "done"
 
 
 ACME = ("acme", "acme-shop")

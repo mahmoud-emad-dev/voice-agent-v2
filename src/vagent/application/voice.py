@@ -40,6 +40,7 @@ still waits for it: a job they moved on from is closed silently, never spoken.
 import asyncio
 import contextlib
 import json
+import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
@@ -253,6 +254,12 @@ class _Turn:
     started: float
     heard: list[str] = field(default_factory=list)
     said: list[str] = field(default_factory=list)
+    # The model wrote tags into its words (see without_markup): they are neither shown nor
+    # stored. `held` is an unfinished tag kept until the next piece completes it.
+    markup: bool = False
+    markup_tag: str = ""  # inside this tag: words dropped up to its closing tag
+    wrote_call: bool = False  # one of the tags was a tool call written as text
+    held: str = ""
     first_audio: float | None = None
     tool_called: float | None = None  # the turn's first tool call
     audio_after_tool: float | None = None
@@ -277,6 +284,58 @@ class _Turn:
     @property
     def reply_text(self) -> str:
         return "".join(self.said).strip()[:MAX_CONTENT_CHARS]
+
+
+# A tag the model wrote into its words: <name …>, </name> or <name …/>.
+_TAG = re.compile(r"<\s*(/?)\s*([A-Za-z_][\w:.-]*)[^<>]{0,300}?(/?)\s*>")
+_TAG_START = re.compile(r"<\s*/?\s*[A-Za-z_]")
+MARKUP_NOTE = (
+    "[From the website, not the visitor] Your last reply wrote a tool call or tags as text. "
+    "That does nothing and the visitor did not see it. Never write tool calls or tags: call "
+    "the tool. Call the tool their request needs now, then answer them."
+)
+
+
+def without_markup(turn: _Turn, text: str) -> str:
+    """The part of a reply transcript piece the visitor may see. Gemini Live sometimes writes
+    tags into its words: its tool call ("<tool_call>search_products{…}</tool_call>")
+    or, after a rebuilt connection, the page context it was given. Shown,
+    they leaked into the caption; stored, later turns waited for results that never came. A
+    tag and everything up to its closing tag is dropped; the words after it are kept. Pieces
+    stream, so a tag split across them is held until it is complete."""
+    buf, turn.held = turn.held + text, ""
+    out: list[str] = []
+    while buf:
+        if turn.markup_tag:  # inside <name>…: drop up to </name>
+            end = re.search(rf"<\s*/\s*{re.escape(turn.markup_tag)}\s*>", buf)
+            if end is None:
+                turn.held = buf[-(len(turn.markup_tag) + 8) :]
+                break
+            buf, turn.markup_tag = buf[end.end() :], ""
+            continue
+        at = buf.find("<")
+        if at < 0:
+            out.append(buf)
+            break
+        out.append(buf[:at])
+        buf = buf[at:]
+        if not _TAG_START.match(buf) and len(buf) > 3:
+            out.append("<")  # a plain "<" in the words
+            buf = buf[1:]
+            continue
+        tag = _TAG.match(buf)
+        if tag is None:
+            if len(buf) > 400:  # never completed: not a tag after all
+                out.append(buf)
+                break
+            turn.held = buf  # wait for the rest of it
+            break
+        turn.markup = True
+        turn.wrote_call = turn.wrote_call or "tool" in tag.group(2).lower()
+        buf = buf[tag.end() :]
+        if not tag.group(1) and not tag.group(3):
+            turn.markup_tag = tag.group(2)
+    return "".join(out)
 
 
 def _card_news(outcome: dict[str, Any]) -> str:
@@ -392,6 +451,7 @@ class VoiceSession:
             "fillers": 0,
             "stale_results": 0,
             "repeated_requests": 0,
+            "markup_replies": 0,
             "provider_connections": 0,
             "resumed": 0,
             "rebuilt": 0,
@@ -877,6 +937,8 @@ class VoiceSession:
                     await self._client.message("heard", text=text)
                 case OutputText(text=text):
                     turn = self._current()
+                    if not (text := without_markup(turn, text)):
+                        continue
                     turn.said.append(text)
                     # With its turn: the browser shows the words once that turn is heard.
                     await self._client.message("said", text=text, turn_id=turn.turn_id)
@@ -908,7 +970,12 @@ class VoiceSession:
                 case GenerationDone():
                     self._current().generation_done = time.monotonic()
                 case TurnDone():
+                    done = self._turn
                     await self._finish_turn()
+                    if done is not None and done.markup:
+                        self.stats["markup_replies"] += 1
+                        if done.wrote_call and done.tool_called is None:  # ask for the call
+                            await conn.send_note(MARKUP_NOTE)
                     self._turn_finished_since_open = True
                     if self._go_away_pending:
                         return  # reconnect now, between turns, with the handle

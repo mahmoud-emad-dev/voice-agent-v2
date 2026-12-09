@@ -84,6 +84,10 @@ class ToolContext:
         default_factory=dict, compare=False, repr=False
     )
 
+    # Products whose quick view was asked open earlier in this turn: the page state reports
+    # an open preview only after the browser shows it, so a call in the next round passes.
+    opened_previews: set[str] = field(default_factory=set, compare=False, repr=False)
+
     def has(self, data: SiteData) -> bool:
         present = {
             "catalog": self.catalog,

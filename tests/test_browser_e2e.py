@@ -661,6 +661,82 @@ def test_voice_comes_back_after_the_service_restarts(tmp_path: Path) -> None:
         playwright.expect(mic).to_have_attribute("aria-pressed", "false")
 
 
+def test_a_reply_cut_by_a_dropped_connection_is_silenced_and_not_timed_as_a_barge_in(
+    tmp_path: Path,
+) -> None:
+    # The connection drops while a reply plays: the widget silences it and reconnects. The
+    # silence is the network's, not the visitor's: the next turn reports no interruption.
+    voice = FakeVoice()
+    sockets: list[Any] = []
+    tone = b"\x00\x10\x00\xf0" * 6000  # 0.5 s at 24 kHz
+
+    def route_socket(ws: Any) -> None:
+        sockets.append((ws, ws.connect_to_server()))
+
+    with shop([], tmp_path, voice=voice) as (page, _):
+        page.route_web_socket("**/api/v1/voice/ws", route_socket)
+        page.locator("agent-widget .mic").click()
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-voice", "listening")
+        first = voice.connections[0]
+        first.emit(InputText("tell me about watches"), *[AudioOut(tone)] * 8)  # 4 s of reply
+        playwright.expect(widget).to_have_attribute("data-voice", "speaking")
+        browser_side, server_side = sockets[0]
+        server_side.close(code=1006)
+        browser_side.close(code=1006)
+        deadline = time.monotonic() + 10
+        while len(voice.connections) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert len(voice.connections) == 2
+        playwright.expect(widget).to_have_attribute("data-voice", "listening")
+        voice.connections[1].emit(InputText("and the cheapest?"), AudioOut(tone), TurnDone())
+        page.wait_for_timeout(1500)  # the reply plays and its timings are reported
+        page.locator("agent-widget .mic").click()  # stop
+
+    records = [json.loads(line) for line in (tmp_path / "turns.jsonl").read_text().splitlines()]
+    metrics = [r for r in records if r["kind"] == "voice_client"]
+    assert metrics, records
+    assert all(m.get("interrupt_to_silence_ms") is None for m in metrics), metrics
+    turns = [r for r in records if r["kind"] == "voice_turn"]
+    assert len({t["session_id"] for t in turns}) == 1  # one conversation across the drop
+
+
+def test_a_dead_link_that_closes_nothing_is_noticed_and_voice_reconnects(tmp_path: Path) -> None:
+    # A phone changes network: nothing arrives either way and neither side sees a close. The
+    # widget's pings go unanswered: it gives the socket up and opens a new one on the same
+    # conversation, instead of showing "listening" to a link that is gone.
+    voice = FakeVoice()
+    dead = {"on": False}
+
+    def route_socket(ws: Any) -> None:
+        server = ws.connect_to_server()
+        ws.on_message(lambda m: None if dead["on"] else server.send(m))
+        server.on_message(lambda m: None if dead["on"] else ws.send(m))
+
+    with shop([], tmp_path, voice=voice) as (page, _):
+        page.route_web_socket("**/api/v1/voice/ws", route_socket)
+        page.locator("agent-widget .mic").click()
+        widget = page.locator("agent-widget")
+        playwright.expect(widget).to_have_attribute("data-voice", "listening")
+        page.wait_for_timeout(2500)  # a ping answered: the server keeps the link alive
+        dead["on"] = True
+        deadline = time.monotonic() + 15
+        while len(voice.connections) < 2 and time.monotonic() < deadline:
+            page.wait_for_timeout(200)
+            if (
+                len(voice.connections) < 2
+                and page.locator("agent-widget").get_attribute("data-voice") == "reconnecting"
+            ):
+                dead["on"] = False  # the new socket goes through
+        assert len(voice.connections) == 2
+        playwright.expect(widget).to_have_attribute("data-voice", "listening")
+        page.locator("agent-widget .mic").click()  # stop
+
+    records = [json.loads(line) for line in (tmp_path / "turns.jsonl").read_text().splitlines()]
+    sessions = [r for r in records if r["kind"] == "voice_session"]
+    assert len({s["session_id"] for s in sessions}) == 1  # the same conversation
+
+
 WOO = "/test-host/woo/shop.html"
 
 

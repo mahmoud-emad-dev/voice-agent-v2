@@ -279,6 +279,10 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
     )
 
 
+# Fewer query matches than this in a category: the listing the filters allow fills the rest.
+_FILL_BELOW = 3
+
+
 async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOutput:
     assert ctx.retrieval is not None and request.query
     catalog = _catalog(ctx)
@@ -303,6 +307,17 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
     # ("Sports In-Ear Headphones" filed under earbuds, not headphones).
     named = catalog.named_in(request.query)
     products = list({p.id: p for p in [*named, *products]}.values())[: request.limit]
+    # A word the product texts never use ("bluetooth" on headphones under 1000 SAR, none of
+    # which says it) matched 0-1 products, and the model told the visitor none existed. In a
+    # category, when the query names no product the shop lacks, the rest of the listing the
+    # filters allow follows in the shop's own order, and the note says these were not matched
+    # by the words, so nothing is claimed about them unchecked.
+    filled = 0
+    unsold = missing_product_terms(request.query, catalog)
+    if q.category and not unsold and len(products) < min(_FILL_BELOW, len(valid.products)):
+        have = {p.id for p in products}
+        extra = [p for p in valid.products if p.id not in have][: request.limit - len(products)]
+        products, filled = [*products, *extra], len(extra)
     products, _, verified = await _live(ctx, products, len(products), q, request.query)
     applied: dict[str, str | float | bool] = {"query": request.query}
     for key, value in (
@@ -320,7 +335,14 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied[key] = value
     applied["sort"] = "relevance"
     note = None
-    if result.trace.abstained and not named:
+    if filled:
+        note = (
+            f"only {len(products) - filled} product text(s) mention «{request.query}»; the last "
+            f"{filled} are the rest of this listing in the shop's order, not matched by those "
+            "words: never say the shop has none, and check a property with get_product before "
+            "stating it"
+        )
+    elif result.trace.abstained and not named:
         reason = result.trace.abstain_reason
         note = f"{reason}: say so; do not suggest products that were not returned"
     found = _search_event(ctx, applied, products, len(products), by_query=True)
@@ -329,7 +351,7 @@ async def _retrieve_products(request: ProductQuery, ctx: ToolContext) -> ToolOut
             applied=applied,
             total=len(products),
             products=[_brief(p, catalog, q, ctx.lang) for p in products],
-            not_found=missing_product_terms(request.query, catalog) or None,
+            not_found=unsold or None,
             note=_with_unverified(note, verified),
             terms_verified=verified,
         ),

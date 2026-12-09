@@ -119,8 +119,22 @@ async def test_reading_the_same_order_out_again_keeps_the_question_they_answer()
     first = service.readout("cart-token")
     # "Confirm the order" in the next turn: the model reviews once more, then confirms.
     again = service.read_out("cart-token", checkout_view(shop.cart), "confirm the order")
-    assert again == first  # not a new question asked in this very turn
+    assert first and again  # the same question, not a new one asked in this very turn
+    assert (again.key, again.asked_in) == (first.key, first.asked_in)
     assert (await _answer(shop, service, "confirm the order")).status == "placed"
+
+
+async def test_after_review_it_again_the_next_yes_answers_the_order_read_out() -> None:
+    shop, service = await _asked()
+    service.read_out("cart-token", checkout_view(shop.cart), "review it again")
+    later = [ASKED_IN, "review it again"]
+    assert (await _answer(shop, service, "yes, confirm the order", later)).status == "placed"
+    # Something else said in between still needs the question asked again.
+    shop, service = await _asked()
+    service.read_out("cart-token", checkout_view(shop.cart), "review it again")
+    later = [ASKED_IN, "review it again", "does it come in blue"]
+    assert (await _answer(shop, service, "yes", later)).detail == "not_next_turn"
+    assert shop.orders == 0
 
 
 async def test_a_changed_order_is_read_out_as_a_new_question() -> None:

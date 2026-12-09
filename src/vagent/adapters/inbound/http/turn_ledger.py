@@ -79,3 +79,9 @@ class TurnLedger:
 
     def forget(self, scope: Scope, client_turn_id: str) -> None:
         self._entries.pop(self._key(scope, client_turn_id), None)
+
+    def forget_visitor(self, scope: Scope) -> None:
+        """A deleted visitor's replies must not stay readable until they expire."""
+        visitor = self._key(scope, "")[:3]
+        for key in [k for k in self._entries if k[:3] == visitor]:
+            del self._entries[key]

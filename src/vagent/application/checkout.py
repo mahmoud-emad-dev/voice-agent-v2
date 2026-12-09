@@ -139,7 +139,16 @@ class CheckoutService:
             # The same order read out again (the model reviews once more before confirming):
             # the visitor already heard it in an earlier turn, so their "confirm" now answers
             # that question. A fresh read-out would make it a same-turn answer and re-ask.
-            return earlier
+            # The re-reading turn is an asking turn too: after "review it again", the next
+            # "yes" answers it instead of being refused as not the next turn.
+            again = earlier.model_copy(
+                update={
+                    "asked_at": datetime.now(UTC),
+                    "asked_again_in": (*earlier.asked_again_in, asked_in)[-4:],
+                }
+            )
+            _bounded(self._readouts, _digest(handle), again)
+            return again
         readout = ReadOut(
             revision=revision,
             payment_method=payment,

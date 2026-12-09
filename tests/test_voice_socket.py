@@ -142,6 +142,22 @@ def test_the_browsers_playback_report_reaches_the_records(
     assert (reports[0]["route"], reports[0]["jitter_buffer_ms"]) == ("tcp/relay", 240)
 
 
+def test_a_ping_is_answered_while_the_conversation_runs(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    """The browser's liveness check: a dead link closes nothing, so it asks."""
+    client, _ = app_client
+    visitor = Visitor(client, "demo-electronics")
+    with client.websocket_connect("/api/v1/voice/ws") as ws:
+        ws.send_text(json.dumps({"type": "start", "ticket": ticket(visitor)}))
+        assert first(ws)["type"] == "ready"
+        ws.send_text(json.dumps({"type": "ping"}))
+        kinds = [first(ws)["type"]]
+        while kinds[-1] != "pong":  # a greeting may come first
+            kinds.append(first(ws)["type"])
+        ws.send_text(json.dumps({"type": "stop"}))
+
+
 def test_tickets_need_a_visitor_and_a_voice_site(app_client: tuple[TestClient, FakeVoice]) -> None:
     client, _ = app_client
     offered = {
@@ -251,6 +267,31 @@ def test_a_visitor_has_one_voice_connection_a_new_one_replaces_it(
             assert first(second)["session_id"] != earlier
             assert first(first_ws) == {"type": "closed", "reason": "superseded"}
             second.send_text(json.dumps({"type": "stop"}))
+
+
+def test_a_reconnect_over_a_link_the_server_never_saw_close_starts_from_the_whole_talk(
+    app_client: tuple[TestClient, FakeVoice],
+) -> None:
+    """A phone changed network: its old connection is still open here, a turn half done. The
+    new connection replaces it, and the model behind the new one hears that turn too."""
+    client, port = app_client
+    visitor = Visitor(client, "demo-electronics")
+    portal = client.portal
+    assert portal is not None
+    with client.websocket_connect("/api/v1/voice/ws") as old:
+        old.send_text(json.dumps({"type": "start", "ticket": ticket(visitor)}))
+        session_id = first(old)["session_id"]
+        old.send_bytes(b"\x01\x00" * 1600)
+        conn = wait(port)
+        portal.call(conn.emit, InputText("which watch is cheapest?"), OutputText("The cheapest"))
+        while first(old).get("type") != "said":  # the turn is under way here
+            pass
+        with client.websocket_connect("/api/v1/voice/ws") as new:
+            new.send_text(json.dumps({"type": "start", "ticket": ticket(visitor, session_id)}))
+            assert first(new)["session_id"] == session_id
+            history = [m.content for m in port.connections[-1].setup.history]
+            new.send_text(json.dumps({"type": "stop"}))
+    assert any("which watch is cheapest?" in text for text in history), history
 
 
 def test_a_site_with_a_voice_profile_offers_none_unless_the_deployment_names_it(

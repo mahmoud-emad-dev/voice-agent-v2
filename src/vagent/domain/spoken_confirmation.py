@@ -84,6 +84,9 @@ class ReadOut(BaseModel):
     currency: str | None
     asked_at: datetime
     asked_in: str  # the visitor's words of the turn that asked: an answer is a later turn
+    # Later turns in which the same order was read out again: the visitor heard it there
+    # too, so those turns are not "something else said in between".
+    asked_again_in: tuple[str, ...] = ()
     key: str  # the idempotency key of this confirmation (a repeat places nothing new)
 
 
@@ -103,7 +106,13 @@ def check_answer(
     if readout is None:
         return "no_question"
     return check_reply(
-        readout.asked_at, readout.asked_in, words, asr_confidence, now, later_visitor_turns
+        readout.asked_at,
+        readout.asked_in,
+        words,
+        asr_confidence,
+        now,
+        later_visitor_turns,
+        asked_again_in=readout.asked_again_in,
     )
 
 
@@ -115,12 +124,13 @@ def check_reply(
     now: datetime,
     later_visitor_turns: list[str],
     offer: Literal["order", "cart"] = "order",
+    asked_again_in: tuple[str, ...] = (),
 ) -> Refusal | None:
     """None when `words` answer yes to the question asked at `asked_at` in the visitor turn
     `asked_in` (check_answer); a cart offer uses the same rule with its own words."""
     if now - asked_at > ANSWER_WITHIN:
         return "late"
-    if any(t != asked_in for t in later_visitor_turns):
+    if any(t != asked_in and t not in asked_again_in for t in later_visitor_turns):
         return "not_next_turn"
     if words == asked_in and not later_visitor_turns:
         return "same_turn"

@@ -22,6 +22,15 @@ class QuickViewResult(BaseModel):
     note: str = "Requested only; the shop verifies what appears. Nothing was added."
 
 
+_INSIDE_PREVIEW = frozenset({"focus_spec", "show_image", "select_variant", "switch_tab"})
+
+
+def _preview_open(product_id: str, ctx: ToolContext) -> bool:
+    page = ctx.session.page
+    shown = page.quick_view.product_id if page and page.quick_view else None
+    return product_id in (shown, *ctx.opened_previews)
+
+
 def _tool(action: str, args: type[QuickViewTarget], description: str) -> ToolSpec:
     async def request(target: QuickViewTarget, ctx: ToolContext) -> ToolOutput:
         assert ctx.catalog is not None  # checked by ToolRunner
@@ -30,6 +39,16 @@ def _tool(action: str, args: type[QuickViewTarget], description: str) -> ToolSpe
             v.sku == target.variant_id for v in product.variants
         ):
             raise CatalogError("choose_option", "use a variant SKU returned for this product")
+        # Image, spec, tab and variant act inside an open preview. On a product page without
+        # one, show_image failed in the browser while the voice said the photos were on screen.
+        if action in _INSIDE_PREVIEW and not _preview_open(product.id, ctx):
+            raise CatalogError(
+                "preview_not_open",
+                f"No preview of {product.id} is open: call open_quick_view for it first, then "
+                f"{action}; until then do not say it is shown.",
+            )
+        if action == "open_quick_view":
+            ctx.opened_previews.add(product.id)
         # The catalog verifies identity, but the live store alone decides availability.
         event = QuickViewRequested.model_validate(
             {"action": action, **target.model_dump(), "product_id": product.id}

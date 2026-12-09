@@ -421,3 +421,18 @@ def test_in_a_category_a_query_that_only_repeats_the_brand_lists_the_whole_brand
         context(catalog, lexical(catalog)), brand="amazon-basics", query="Amazon Basics"
     )
     assert ranked is not None
+
+
+def test_a_word_no_product_text_uses_does_not_empty_a_category_listing() -> None:
+    """ "bluetooth" on headphones whose texts never say it matched 0-1 products and the agent
+    said there were none: the category listing fills the rest, marked as not matched."""
+    catalog = fresh_catalog()
+    ctx = context(catalog, lexical(catalog))
+    result, _ = run_search(ctx, query="zorbluff", category="headphones", limit=5)
+    allowed = [p for p in catalog.catalog.products if p.category == "headphones"]
+    assert len(result["products"]) == min(5, len(allowed))
+    assert "not matched by those words" in result["note"]
+    assert "never say the shop has none" in result["note"]
+    # A product the shop does not sell is still reported, not padded with others.
+    unsold, _ = run_search(ctx, query="Samsung Galaxy S93 Ultra", category="smartphones")
+    assert unsold["not_found"] and "not matched" not in unsold.get("note", "")
