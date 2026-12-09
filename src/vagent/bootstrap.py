@@ -24,7 +24,7 @@ from vagent.adapters.outbound.session.memory import InMemoryPreferenceStore, InM
 from vagent.adapters.outbound.storefront_data import StorefrontData
 from vagent.application.cart import CartService
 from vagent.application.checkout import CheckoutService
-from vagent.application.context import ContextBudget
+from vagent.application.context import ContextBudget, estimate_tokens
 from vagent.application.execution import ExecutionPolicy
 from vagent.application.memory import MemoryPolicy
 from vagent.application.model_profiles import ModelProfile, OutputKind, Pricing
@@ -38,7 +38,7 @@ from vagent.application.ports import (
     TextModelPort,
     WorkflowPort,
 )
-from vagent.application.prompts import Fragment, PromptRegistry
+from vagent.application.prompts import Fragment, PromptRegistry, render_language
 from vagent.application.retrieval.dense import BuildPacing, build_index
 from vagent.application.retrieval.documents import SearchDoc, policy_docs, product_docs
 from vagent.application.retrieval.profile import RetrievalProfile
@@ -54,6 +54,7 @@ from vagent.application.routing import Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer, SummaryPolicy
+from vagent.application.store_profile import MAX_INDEX_TOKENS, StoreGuide
 from vagent.application.tools.comparison import COMPARISON_TOOLS
 from vagent.application.tools.docs import DOCS_TOOLS
 from vagent.application.tools.memory import MEMORY_TOOLS
@@ -72,7 +73,7 @@ from vagent.config import (
 from vagent.domain.catalog import Catalog, PolicyBook, Vocabulary
 from vagent.domain.reviews import ReviewBook
 from vagent.domain.sites import Site
-from vagent.domain.turns import ModelInfo
+from vagent.domain.turns import MAX_MESSAGE_CHARS, ModelInfo
 from vagent.observability.measurement import TurnRecord, append_record
 
 PACKAGE_DIR = Path(__file__).parent
@@ -81,6 +82,7 @@ SITES_FILE = PACKAGE_DIR / "sites.toml"
 FIXTURE_DIR = PACKAGE_DIR / "fixtures"
 RETRIEVAL_FILE = PACKAGE_DIR / "retrieval.toml"
 EMBEDDING_ROUTES = {"gemini": "https://generativelanguage.googleapis.com/v1beta"}
+
 
 logger = structlog.stdlib.get_logger("vagent")
 
@@ -176,6 +178,41 @@ def load_reviews(sites: Mapping[str, Site]) -> dict[str, ReviewBook]:
         if site.data and path.exists():
             books[site_id] = ReviewBook.model_validate_json(path.read_text(encoding="utf-8"))
     return books
+
+
+def load_guides(sites: Mapping[str, Site]) -> dict[str, StoreGuide]:
+    """Each store's business profile and on-demand guides, from its data folder."""
+    return {
+        site_id: StoreGuide.load(FIXTURE_DIR / site.data)
+        for site_id, site in sites.items()
+        if site.data
+    }
+
+
+def check_permanent_context(
+    prompts: PromptRegistry,
+    sites: Mapping[str, Site],
+    guides: Mapping[str, StoreGuide],
+    total: int,
+) -> None:
+    """The context that is never dropped must fit beside the longest message, for every site:
+    found at startup, not in a visitor's turn."""
+    longest = estimate_tokens("\u0627" * MAX_MESSAGE_CHARS)
+    for site_id, site in sites.items():
+        core, guide = prompts.core_for(site), guides.get(site_id)
+        rules = prompts.tool_rules(core, tools=True)
+        fixed = [
+            core.text,
+            rules.text if rules else "",
+            render_language(site, "ar"),
+            prompts.render_site(site, tools=True, profile=guide.profile if guide else ""),
+        ]
+        needed = sum(map(estimate_tokens, fixed)) + MAX_INDEX_TOKENS + longest
+        if needed > total:
+            raise ValueError(
+                f"site {site_id}: the permanent context needs about {needed} tokens, "
+                f"context.total_budget_tokens is {total}"
+            )
 
 
 def load_vocabularies(sites: dict[str, Site]) -> dict[str, Vocabulary]:
@@ -287,6 +324,7 @@ def context_policy(context: ContextSettings) -> ContextPolicy:
             page_context=context.page_budget_tokens,
             min_recent_messages=context.min_recent_messages,
             visitor_preferences=context.memory_budget_tokens,
+            keep_categories=context.policy_version == "ctx_v2",
         ),
     )
 
@@ -475,11 +513,25 @@ def build_turn_service(
     )
     sites = sites if sites is not None else load_sites()
     catalogs = catalogs if catalogs is not None else load_catalogs(sites)
+    prompts = PromptRegistry(
+        PROMPT_DIR,
+        core=settings.turns.prompt_version,
+        site=settings.turns.site_prompt_version,
+        tools=settings.turns.tools_prompt_version,
+        voice=settings.turns.voice_prompt_version,
+    )
+    guides = load_guides(sites)
+    if settings.context.policy_version == "ctx_v2":
+        check_permanent_context(prompts, sites, guides, settings.context.total_budget_tokens)
     return TurnService(
         model,
         sites=sites,
-        prompts=PromptRegistry(
-            PROMPT_DIR, core=settings.turns.prompt_version, site=settings.turns.site_prompt_version
+        prompts=prompts,
+        guides=guides,
+        record_context=(
+            partial(append_record, settings.observability.context_log_path)
+            if settings.observability.context_log_path
+            else None
         ),
         profile=build_profile(model.info, settings.model),
         context=context_policy(settings.context),

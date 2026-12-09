@@ -76,6 +76,9 @@ class ObservabilitySettings(_Group):
     log_level: LogLevel = "INFO"
     resource_ledger_path: Path = Path("benchmarks/resources.jsonl")
     turn_ledger_path: Path = Path("benchmarks/turns.jsonl")
+    # The exact text each turn sent to the model (with its budget record), for debugging a
+    # prompt. It holds visitor messages: off unless a path is set, never on a public site.
+    context_log_path: Path | None = None
     # OTLP/HTTP base URL of a tracing backend (spans go to <url>/v1/traces as protobuf).
     # Empty: no export; the turn ledger is written either way.
     otlp_endpoint: str = ""
@@ -132,6 +135,9 @@ class ModelSettings(_Group):
 class TurnSettings(_Group):
     prompt_version: str = Field(default="base_v5", pattern=r"^[a-z0-9_]+$")
     site_prompt_version: str = Field(default="site_v2", pattern=r"^[a-z0-9_]+$")
+    # Tool rules kept apart from the core (base_v6 needs tools_v1); None: the core has them.
+    tools_prompt_version: str | None = Field(default=None, pattern=r"^[a-z0-9_]+$")
+    voice_prompt_version: str = Field(default="voice_v2", pattern=r"^[a-z0-9_]+$")
 
 
 class ContextSettings(_Group):
@@ -142,7 +148,9 @@ class ContextSettings(_Group):
     current message are never dropped.
     """
 
-    policy_version: str = Field(default="ctx_v1", pattern=r"^[a-z0-9_]+$")
+    # ctx_v2: the store's main sections are permanent (a short index, never dropped), and the
+    # store's guide for the section being discussed is added when it fits.
+    policy_version: Literal["ctx_v1", "ctx_v2"] = "ctx_v1"
     recent_max_messages: int = Field(default=10, ge=0)
     min_recent_messages: int = Field(default=2, ge=0)
     total_budget_tokens: int = Field(default=4000, gt=0)

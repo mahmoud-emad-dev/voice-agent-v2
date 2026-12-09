@@ -69,6 +69,7 @@ from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer
+from vagent.application.store_profile import Guide, StoreGuide, department_index
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import site_vocab
 from vagent.application.tools.spec import ToolContext
@@ -114,6 +115,7 @@ from vagent.domain.ui_commands import (
 from vagent.domain.workflows import UnknownWorkflow
 from vagent.observability.measurement import (
     CartEffectRecord,
+    ContextRecord,
     EventRecord,
     SectionRecord,
     SummaryRecord,
@@ -277,8 +279,12 @@ class TurnService:
         strong: tuple[TextModelPort, ModelProfile] | None = None,
         fallback: tuple[TextModelPort, ModelProfile] | None = None,
         execution: ExecutionPolicy | None = None,
+        guides: Mapping[str, StoreGuide] | None = None,
+        record_context: Callable[[ContextRecord], None] | None = None,
     ) -> None:
         self._sites = sites
+        self._guides = guides or {}  # stores' business profiles and on-demand guides
+        self._record_context = record_context
         self._prompts = prompts
 
         # The deployment's model and, when it has one, the stronger one some work may use.
@@ -551,7 +557,7 @@ class TurnService:
             page,
             remembered,
             core,
-            tools=tools is not None,
+            tools=tools,
             overlay=self._engines["cheap"].overlay,
         )
         if front:  # the worker reads the page and the preferences itself
@@ -563,16 +569,21 @@ class TurnService:
         if surface.delegated:
             rules.append(self._prompts.delegate)
         voice_rules = self._voice_rules(site, "\n\n".join(rule.text for rule in rules))
+        system = f"{context.system}\n\n{voice_rules}"
+        prompt_version = "+".join(
+            [self._prompts.version(core, tools=tools is not None), *(r.version for r in rules)]
+        )
+        self._log_context(f"voice:{session.session_id}", session, prompt_version, system, context)
         offered = list(tools.declarations) if tools else []
         if surface.direct_tools is not None:
             offered = [d for d in offered if d.name in surface.direct_tools]
         return VoiceStart(
             site=site,
             session=session,
-            system=f"{context.system}\n\n{voice_rules}",
+            system=system,
             history=list(context.messages),
             tools=offered,
-            prompt_version="+".join(f.version for f in (core, *rules)),
+            prompt_version=prompt_version,
             estimated_tokens=context.estimated_tokens,
             sections=[SectionRecord(**asdict(section)) for section in context.sections],
             lang=chosen_language(site, session, request),
@@ -857,13 +868,13 @@ class TurnService:
             page,
             remembered,
             core,
-            tools=tools is not None,
+            tools=tools,
             overlay=engine.overlay,
             evidence=work.evidence if work else (),
         )
         context = assemble(sections, engine.context.budget)
         system = context.system
-        prompt_version = core.version
+        prompt_version = self._prompts.version(core, tools=tools is not None)
         if spoken:
             system = f"{system}\n\n{self._voice_rules(site, self._prompts.cascade.text)}"
             prompt_version = f"{prompt_version}+{self._prompts.cascade.version}"
@@ -921,6 +932,7 @@ class TurnService:
             if dispatcher:  # highlight a product as soon as the reply names it
                 _send_ui(emit, dispatcher, dispatcher.on_reply("".join(streamed)))
 
+        self._log_context(turn_id, session, prompt_version, system, context)
         if tools:
             _observe(tools, dispatcher, emit)
         model_started = time.perf_counter()
@@ -1118,6 +1130,34 @@ class TurnService:
         text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
         return text, rendered, source
 
+    def _log_context(
+        self,
+        turn_id: str,
+        session: Session,
+        prompt_version: str,
+        system: str,
+        context: AssembledContext,
+    ) -> None:
+        """The exact text the model is about to get, when the deployment asks for it."""
+        if self._record_context is None:
+            return
+        policy = self._engines["cheap"].context
+        self._record_context(
+            ContextRecord(
+                at=datetime.now(UTC),
+                turn_id=turn_id,
+                session_id=session.session_id,
+                site_id=session.key.scope.site_id,
+                prompt_version=prompt_version,
+                context_policy=policy.id,
+                budget_tokens=policy.budget.total,
+                estimated_tokens=context.estimated_tokens,
+                system=system,
+                messages=context.messages,
+                sections=[SectionRecord(**asdict(section)) for section in context.sections],
+            )
+        )
+
     async def _record_late(
         self, record: TurnRecord, late_usage: Awaitable[Usage | None], profile: ModelProfile
     ) -> None:
@@ -1143,7 +1183,7 @@ class TurnService:
         remembered: list[Preference],
         core: Fragment,
         *,
-        tools: bool,
+        tools: TurnTools | None,
         overlay: Overlay | None = None,
         evidence: Sequence[Fact] = (),
     ) -> list[ContextSection]:
@@ -1153,6 +1193,8 @@ class TurnService:
             sections.append(
                 ContextSection("system_policy", "overlay", overlay.source, overlay.text)
             )
+        if rules := prompts.tool_rules(core, tools=tools is not None):
+            sections.append(ContextSection("system_policy", "tools", rules.source, rules.text))
         # After the core: it narrows the core's language rule to this site and this visitor.
         chosen = chosen_language(site, session, request)
         sections.append(
@@ -1165,16 +1207,25 @@ class TurnService:
                 ),
             )
         )
+        guide = self._guides.get(site.site_id)
         site_source = f"site:{site.site_id}|{prompts.site.source}"
         sections.append(
             ContextSection(
-                "site_profile", "site", site_source, prompts.render_site(site, tools=tools)
+                "site_profile",
+                "site",
+                site_source,
+                prompts.render_site(
+                    site,
+                    tools=tools is not None,
+                    offered=[d.name for d in tools.declarations] if tools else (),
+                    profile=guide.profile if guide else "",
+                ),
             )
         )
-        if (
-            tools
-            and (catalog := self._catalogs.get(site.site_id))
-            and (categories := catalog.category_context())
+        layered = self._engines["cheap"].context.budget.keep_categories
+        catalog = self._catalogs.get(site.site_id) if tools else None
+        if catalog and (
+            categories := department_index(catalog) if layered else catalog.category_context()
         ):
             sections.append(
                 ContextSection(
@@ -1185,6 +1236,9 @@ class TurnService:
             ids = ",".join(i for fact in evidence for i in fact.evidence_ids)
             text = "\n\n".join(_policy_text(fact) for fact in evidence)
             sections.append(ContextSection("evidence", "policy", f"shop:{ids}", text))
+        if layered and catalog and guide and (found := _active_guide(guide, catalog, session)):
+            source = f"guide:{site.site_id}/{found.key}"
+            sections.append(ContextSection("store_guide", "guide", source, found.text))
         if remembered:
             sections.append(
                 ContextSection(
@@ -1371,6 +1425,20 @@ def command_ids(command: UICommand) -> list[str]:
     if isinstance(command, (ShowProductPreview, ShowCartProposal)):
         return [command.product_id]
     return []
+
+
+def _active_guide(guide: StoreGuide, catalog: CatalogService, session: Session) -> Guide | None:
+    """The store's guide for what is being discussed: the last recommended product's section,
+    else the product or category open on the page."""
+    page, made = session.page, session.recommendation
+    ids = list(made.product_ids[:1]) if made else []
+    if page and page.product:
+        ids.append(page.product.id)
+    slugs = [product.category for i in ids if (product := catalog.find(i))]
+    if page and page.category:
+        slugs.append(page.category)
+    parents = {c.slug: c.parent for c in catalog.catalog.categories}
+    return next((g for slug in slugs if (g := guide.for_section(slug, parents))), None)
 
 
 _ARABIC = re.compile(r"[\u0600-\u06FF]")

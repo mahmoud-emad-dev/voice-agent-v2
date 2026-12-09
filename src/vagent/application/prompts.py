@@ -3,6 +3,8 @@
 A few purposeful fragments, not one giant prompt and not a file per sentence:
 - the core behaviour contract (`base_vN.md`): the same for every site and every model;
 - the site profile template (`site_vN.md`), filled from the site's configuration;
+- optionally, the rules for using the tools (`tools_vN.md`), kept apart from the core so the
+  tool surface can change without rewriting the behaviour contract;
 - optional model overlays (`overlays.toml`): small additions for one model profile, allowed
   only with a recorded reason and evaluation evidence (see `Overlay`).
 
@@ -12,11 +14,13 @@ records the fragments it used, so the effective prompt can be reproduced from th
 
 import hashlib
 import tomllib
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from string import Template
 from typing import Literal
 
+from vagent.application.store_profile import abilities
 from vagent.domain.sites import Site
 
 _DIALECTS = {
@@ -75,6 +79,7 @@ class PromptRegistry:
         *,
         core: str,
         site: str,
+        tools: str | None = None,
         voice: str = "voice_v2",
         cascade: str = "voice_cascade_v1",
         front: str = "voice_front_v1",
@@ -85,6 +90,8 @@ class PromptRegistry:
         self.core = Fragment.load(prompt_dir, core)
         self._cores = {core: self.core}
         self.site = Fragment.load(prompt_dir, site)
+        # Rules for the tools, when the core leaves them out (base_v6); None: it holds them.
+        self.tools = Fragment.load(prompt_dir, tools) if tools else None
         # The voice channel's rules, added after the core and site sections.
         self.voice = Fragment.load(prompt_dir, voice)
         # The cascade lane's: its reply is also the stored text, so numbers stay digits there
@@ -116,17 +123,35 @@ class PromptRegistry:
             self._cores[version] = Fragment.load(self._dir, version)
         return self._cores[version]
 
+    def version(self, core: Fragment, *, tools: bool) -> str:
+        """The prompt's name in records: the core and, beside it, the tool rules it uses."""
+        rules = self.tool_rules(core, tools=tools)
+        return f"{core.version}+{rules.version}" if rules else core.version
+
+    def tool_rules(self, core: Fragment, *, tools: bool) -> Fragment | None:
+        """The separate tool rules for a turn with tools. Only the deployment's core leaves
+        them out; a role's, a specialist's or another site kind's prompt holds its own."""
+        return self.tools if tools and core is self.core else None
+
     def prompt_sha(self, overlay: Overlay | None, core: Fragment | None = None) -> str:
         """One hash for the effective instruction prompt: core, site template, overlay."""
         parts = [(core or self.core).sha, self.site.sha, overlay.sha if overlay else ""]
+        if self.tools:
+            parts.append(self.tools.sha)
         return _sha("|".join(parts))
 
-    def render_site(self, site: Site, *, tools: bool = False) -> str:
-        """The site profile; with `tools`, the capabilities and limits of a tool turn."""
+    def render_site(
+        self, site: Site, *, tools: bool = False, offered: Collection[str] = (), profile: str = ""
+    ) -> str:
+        """The site profile; with `tools`, the capabilities and limits of a tool turn.
+
+        A template that names $can and $cannot (site_v3) gets them from the tools `offered`,
+        not from the site's hand-written lines, and the store's business `profile`."""
         capabilities = site.capabilities + (site.tool_capabilities if tools else [])
         constraints = site.constraints
         if tools and site.tool_constraints is not None:
             constraints = site.tool_constraints
+        can, cannot = abilities(offered) if tools else ([], constraints)
         dialect = ""
         if site.dialect:
             dialect = f" Most visitors write {_DIALECTS[site.dialect]} Arabic."
@@ -141,6 +166,9 @@ class PromptRegistry:
             tone=site.tone,
             capabilities="; ".join(capabilities),
             constraints="; ".join(constraints) or "none",
+            can="; ".join([*site.capabilities, *can]),
+            cannot="; ".join(cannot) or "none",
+            profile=f"\n\n{profile}" if profile else "",
         ).strip()
 
 

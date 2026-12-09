@@ -14,7 +14,7 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
-from vagent.domain.turns import UIAck, Usage
+from vagent.domain.turns import Message, UIAck, Usage
 
 
 class ResourceSnapshot(BaseModel):
@@ -544,6 +544,24 @@ class VoiceClientMetric(BaseModel):
     jitter_buffer_ms: int | None = Field(default=None, ge=0, le=60000)
     # Whether the browser showed the visitor's words live while they spoke.
     live_caption: bool | None = None
+
+
+class ContextRecord(BaseModel):
+    """The exact text one turn (or voice connection) gave the model. Debugging only."""
+
+    model_config = ConfigDict(frozen=True)
+
+    at: datetime
+    turn_id: str  # "voice:<session>" for a voice connection's opening context
+    session_id: str
+    site_id: str
+    prompt_version: str
+    context_policy: str
+    budget_tokens: int
+    estimated_tokens: int
+    system: str
+    messages: list[Message]
+    sections: list[SectionRecord]
 
 
 def append_record(path: Path, record: BaseModel) -> None:
