@@ -46,7 +46,7 @@ What does not change: `TurnService`, `ToolRunner` and the tools, retrieval, the 
 ports, the domain and application code, the HTTP API, the widget. A move changes settings and the
 deployment wrapper only.
 
-AWS is an option, not a plan: nothing today needs it. A move is worth it when a requirement does
+A move to AWS is planned, and nothing in the application depends on it. A move is worth it when a requirement does
 (region, compliance, scale beyond one machine, managed database), not before.
 
 ## Limits that move with the application

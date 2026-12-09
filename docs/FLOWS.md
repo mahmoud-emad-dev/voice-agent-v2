@@ -76,7 +76,7 @@ sequenceDiagram
     W->>A: POST /turns/{id}/ui-acks (what the page did)
 ```
 
-A cart add goes one step further. The model may only *propose* it. The widget shows the exact terms, and the visitor's confirm goes to `POST /cart/proposals/{id}/confirm`, where the service checks price and stock again before it adds the item. Each confirm acts at most once.
+A cart add goes one step further. The model may only *propose* it. The widget shows the exact terms, and the visitor confirms by a click (`POST /cart/proposals/{id}/confirm`) or a clear yes in the next turn; the service checks price and stock again before it adds the item. Each confirm acts at most once.
 
 ## A voice turn (native lane)
 

@@ -157,7 +157,7 @@ TurnService -> TurnTools (declarations offered to this site, per turn)
 - **Rounds:** at most 3 tool rounds per turn; calls beyond them are answered `loop_limit` (and the OpenAI-compatible adapter then asks for text only). A model that still calls tools fails the turn (`tool_loop`), recorded, never retried silently.
 - **Page commands** are semantic (`show_products`, `highlight_products`, `show_product_preview`, `open_cart`, `show_cart_proposal`), never DOM operations. The widget maps them to the host page API ([HOST-CONTRACT.md](HOST-CONTRACT.md)) and reports `done`, `failed`, `rejected` or `stale` for each (`/api/v1/turns/{id}/ui-acks`).
 - **Page context** comes from the widget only when the page changed: positions and product ids the visitor sees, filters, the product open, highlighted products and a short trail of recent actions. The server enriches visible ids with catalog facts (`lines_v1`) and treats everything from the browser as untrusted description.
-- **Cart effects:** the model may only propose an exact line; the visitor's click confirms it through its own endpoint, revalidated and applied once (AUTHORITY.md).
+- **Cart effects:** the model may only propose an exact line; the visitor's click, or their clear yes in the next turn, confirms it, revalidated and applied once (AUTHORITY.md).
 - **Widget:** plain ES modules in a Shadow DOM, served by the service at `/widget/` (no build step); text is set as text, never as HTML.
 
 ## Retrieval (P4)
@@ -181,11 +181,11 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 | site_profile | site_config | static | system text | must fit (configuration error otherwise) |
 | session_summary | generated | per session | system text, fenced | whole or dropped |
 | recent_turns | conversation | per turn | messages | oldest dropped first; starts with the visitor |
-| page_context | untrusted | per turn | the user message, fenced as data | whole or dropped; dropped first |
+| page_context | untrusted | per turn | the user message, fenced as data | whole or dropped; older turns go first |
 | user_input | conversation | per turn | last user message | never dropped |
 
 - Stable content comes first (core policy, overlay, site profile), so a provider that caches a prompt prefix can reuse it; neither of our providers reported cached tokens on these prompts, so nothing depends on caching.
-- Over the total budget (capped by the model window minus its output limit) the assembler drops page context, then older turns down to a minimum, then the summary, then the remaining turns. An overflow of policy and the current message is an error.
+- Over the total budget (capped by the model window minus its output limit) the assembler drops older turns first; the page as it stands outlasts them (`ContextBudget` in `application/context.py` has the exact order). An overflow of policy and the current message is an error.
 - The behaviour contract (`base_v2`) states the instruction hierarchy: application policy outranks everything; summary and page text are data; the model cannot authorise actions. This reduces, but does not remove, prompt-injection risk; authority for consequential actions stays deterministic and outside the model.
 
 ## Sessions
