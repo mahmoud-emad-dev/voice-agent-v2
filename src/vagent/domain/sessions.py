@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vagent.domain.cart import Cart, CartProposal
 from vagent.domain.page import PageState
 from vagent.domain.roles import RoleName
+from vagent.domain.shopping import ShoppingState
 from vagent.domain.turns import Message
 
 # Every turn becomes the same record, whatever channel it came from: one conversation. A
@@ -96,6 +97,8 @@ class Session(BaseModel):
     # The role that answered the last routed turn: a short follow-up continues it.
     role: RoleName | None = None
     recommendation: RecommendationSet | None = None
+    # What the visit is about (context.shopping_state); None: nothing kept yet, or off.
+    shopping: ShoppingState | None = None
 
     @property
     def message_count(self) -> int:

@@ -454,6 +454,9 @@ class VoiceSessionRecord(BaseModel):
         "rebuilt",
         "go_away",
         "fallback",
+        "page_events",
+        "page_stale",
+        "page_notes",
         "audio_in_bytes",
         "audio_out_bytes",
         "input_tokens",
@@ -500,6 +503,10 @@ class VoiceSessionRecord(BaseModel):
     rebuilt: int
     go_away: int
     fallback: int = 0  # 1: the profile's fallback model served after the primary failed
+    # The browser's page reports, those too old to use, and the times the model was told.
+    page_events: int = 0
+    page_stale: int = 0
+    page_notes: int = 0
     audio_in_bytes: int
     audio_out_bytes: int
     input_tokens: int

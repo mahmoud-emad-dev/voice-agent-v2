@@ -69,6 +69,7 @@ from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
 from vagent.application.services.docs import DocsService
 from vagent.application.sessions import Summarizer
+from vagent.application.shopping import after_turn, checkout_line, named_in, render_shopping
 from vagent.application.store_profile import Guide, StoreGuide, department_index
 from vagent.application.tools.runner import ToolExecution, ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import site_vocab
@@ -87,6 +88,7 @@ from vagent.domain.sessions import (
     SessionKey,
     SessionMessage,
 )
+from vagent.domain.shopping import ShoppingState
 from vagent.domain.sites import Site
 from vagent.domain.turns import (
     MAX_MESSAGE_CHARS,
@@ -281,10 +283,12 @@ class TurnService:
         execution: ExecutionPolicy | None = None,
         guides: Mapping[str, StoreGuide] | None = None,
         record_context: Callable[[ContextRecord], None] | None = None,
+        shopping_state: bool = False,
     ) -> None:
         self._sites = sites
         self._guides = guides or {}  # stores' business profiles and on-demand guides
         self._record_context = record_context
+        self.shopping_state = shopping_state
         self._prompts = prompts
 
         # The deployment's model and, when it has one, the stronger one some work may use.
@@ -562,7 +566,9 @@ class TurnService:
         )
         if front:  # the worker reads the page and the preferences itself
             sections = [
-                s for s in sections if s.kind not in ("page_context", "visitor_preferences")
+                s
+                for s in sections
+                if s.kind not in ("shopping_state", "page_context", "visitor_preferences")
             ]
         context = assemble(sections, self._engines["cheap"].context.budget)
         rules = [] if front else [self._prompts.voice]
@@ -600,7 +606,7 @@ class TurnService:
             return None
         await self._sessions.set_page(start.session.key, page)
         policy, site_id = self._page_policy, start.site.site_id
-        return render_page(
+        shown = render_page(
             page,
             self._catalogs.get(site_id),
             policy.format,
@@ -608,6 +614,9 @@ class TurnService:
             prices=site_id not in self._commerce,
             recommended=_recent_set(session),
         ).text
+        if self.shopping_state and page.checkout:
+            shown += "\n" + checkout_line(page.checkout)
+        return shown
 
     def _voice_rules(self, site: Site, rules: str) -> str:
         if site.voice and site.voice.style:
@@ -689,17 +698,45 @@ class TurnService:
         return True
 
     async def remember_recommendation(
-        self, key: SessionKey, turn_id: str, product_ids: list[str], page: PageState | None
+        self,
+        key: SessionKey,
+        turn_id: str,
+        product_ids: list[str],
+        page: PageState | None,
+        *,
+        words: str = "",
+        calls: Sequence[ToolExecution] = (),
+        heard: str = "",
     ) -> None:
         """Keep a turn's recommendation set (its products in the agent's order) as the
         session's latest, so a later "the second one" resolves against it. A turn that
         recommended nothing leaves the earlier set in place. Best effort: a store failure
-        costs only that memory, never the turn."""
-        if not product_ids:
+        costs only that memory, never the turn. The shopping state, when kept, follows in
+        the same write from the visitor's `words` and the turn's tool `calls`; then a spoken
+        reply recommends the products named in what was `heard` of it, not the first ones
+        its search found (those stay when it names none we recognize)."""
+        catalog = self._catalogs.get(key.scope.site_id) if self.shopping_state else None
+        if catalog and heard:
+            product_ids = named_in(heard, calls, catalog) or product_ids
+        if not product_ids and not (catalog and calls):
             return
         rev = page.rev if page else None
 
         def put(session: Session) -> Session:
+            update: dict[str, object] = {}
+            if catalog:
+                update["shopping"] = after_turn(
+                    session.shopping or ShoppingState(),
+                    turn_id=turn_id,
+                    words=words,
+                    calls=calls,
+                    recommended=product_ids,
+                    at_message=session.message_count,
+                    page_rev=rev,
+                    catalog=catalog,
+                )
+            if not product_ids:
+                return session.model_copy(update=update)
             made = RecommendationSet(
                 set_id=f"R-{turn_id}",
                 product_ids=tuple(product_ids),
@@ -707,7 +744,7 @@ class TurnService:
                 page_rev=rev,
                 at_message=session.message_count,
             )
-            return session.model_copy(update={"recommendation": made})
+            return session.model_copy(update=update | {"recommendation": made})
 
         try:
             await self._sessions.update(key, put)
@@ -987,7 +1024,12 @@ class TurnService:
             result.ui = list(dispatcher.commands)
             if work is None:
                 await self.remember_recommendation(
-                    session.key, turn_id, dispatcher.recommended, dispatcher.page
+                    session.key,
+                    turn_id,
+                    dispatcher.recommended,
+                    dispatcher.page,
+                    words=request.message,
+                    calls=tools.executions if tools else (),
                 )
         completed = _completed(record, response, result, _ms_since(started)).model_copy(
             update=_tool_fields(tools, model_started, text_at)
@@ -1125,7 +1167,8 @@ class TurnService:
             policy.format,
             policy.max_items,
             prices=site.site_id not in self._commerce,  # a synced copy: live terms via tools
-            recommended=_recent_set(session),
+            # The shopping state carries it, whether or not there is a page.
+            recommended=None if self.shopping_state else _recent_set(session),
         )
         text = PageContext(rendered.text, f"browser:page_state|{policy.format}")
         return text, rendered, source
@@ -1254,6 +1297,10 @@ class TurnService:
         sections.append(
             ContextSection("recent_turns", "recent", "session:messages", messages=tuple(recent))
         )
+        if self.shopping_state and (
+            kept := render_shopping(session, request.page or session.page, catalog)
+        ):
+            sections.append(ContextSection("shopping_state", "shopping", "session:shopping", kept))
         if page:
             sections.append(ContextSection("page_context", "page", page.source, page.text))
         sections.append(ContextSection("user_input", "message", "request:message", request.message))

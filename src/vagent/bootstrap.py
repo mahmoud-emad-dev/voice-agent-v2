@@ -535,6 +535,7 @@ def build_turn_service(
         ),
         profile=build_profile(model.info, settings.model),
         context=context_policy(settings.context),
+        shopping_state=settings.context.shopping_state,
         sessions=sessions,
         summarizer=summarizer,
         record=record or partial(append_record, settings.observability.turn_ledger_path),

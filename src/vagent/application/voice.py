@@ -490,7 +490,7 @@ class VoiceSession:
         self._queued: asyncio.Task[None] | None = None  # the last finished turn not yet queued
         self._silenced = asyncio.Event()  # the agent's audio was stopped or ended early
         # The page the live model knows (its gist) and a newer one waiting to be told.
-        self._page_known = _gist(request.page)
+        self._page_known = _gist(request.page, checkout=service.shopping_state)
         self._page_news: str | None = None
         self._page_moved_at = 0.0
         # The language the visitor chose (a switch during the call reaches the model with
@@ -517,6 +517,9 @@ class VoiceSession:
             "rebuilt": 0,
             "go_away": 0,
             "fallback": 0,
+            "page_events": 0,
+            "page_stale": 0,
+            "page_notes": 0,
             "audio_in_bytes": 0,
             "audio_dropped_bytes": 0,
             "audio_out_bytes": 0,
@@ -713,10 +716,13 @@ class VoiceSession:
         list until a reconnect."""
         if self._start is None:
             return
+        self.stats["page_events"] += 1
         shown = await self._service.voice_page(self._start, page)
-        if shown is not None:
+        if shown is None:
+            self.stats["page_stale"] += 1
+        else:
             self._lang = page.lang
-        gist = _gist(page)
+        gist = _gist(page, checkout=self._service.shopping_state)
         if shown is None or gist == self._page_known:
             return
         self._page_known, self._page_news = gist, shown
@@ -740,6 +746,7 @@ class VoiceSession:
             self._lang_told = self._lang
             with contextlib.suppress(ModelError):
                 await self._conn.add_context(page_update(news, switched))
+                self.stats["page_notes"] += 1
 
     def played_out(self) -> None:
         """The browser heard the agent's audio drain (the last of what was sent played)."""
@@ -1495,7 +1502,13 @@ class VoiceSession:
         self.stats["stored"] += int(stored)
         if turn.dispatcher is not None:
             await self._service.remember_recommendation(
-                start.session.key, turn.turn_id, turn.dispatcher.recommended, turn.dispatcher.page
+                start.session.key,
+                turn.turn_id,
+                turn.dispatcher.recommended,
+                turn.dispatcher.page,
+                words=turn.user_text,
+                calls=turn.tools.executions if turn.tools else (),
+                heard=said,
             )
         self._record_turn(turn, stored)
 
@@ -1598,8 +1611,9 @@ async def _close_words(stream: SttStream) -> None:
         await stream.close()
 
 
-def _gist(page: PageState | None) -> str | None:
-    return page.model_dump_json(include=_PAGE_GIST) if page is not None else None
+def _gist(page: PageState | None, *, checkout: bool) -> str | None:
+    told = _PAGE_GIST | {"checkout"} if checkout else _PAGE_GIST
+    return page.model_dump_json(include=told) if page is not None else None
 
 
 def _ms(start: float | None, end: float | None) -> float | None:

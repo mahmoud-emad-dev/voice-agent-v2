@@ -46,6 +46,7 @@ logger = structlog.stdlib.get_logger("vagent.cart")
 
 MAX_QUANTITY = 5
 MAX_PROPOSALS = 10  # per session; older offers can no longer be confirmed
+OFFER_TTL = timedelta(minutes=15)  # an offer older than this can no longer be confirmed
 # How long after a send the shop may still apply it: above the store's longest request
 # (WooCommerce on PHP-FPM: max_execution_time 30 s of CPU, the web server's 60 s read
 # timeout). Before it, an unanswered or stale claim is only read from the cart, never sent
@@ -66,7 +67,7 @@ class CartService:
         self,
         sessions: SessionStore,
         *,
-        ttl: timedelta = timedelta(minutes=15),
+        ttl: timedelta = OFFER_TTL,
         settle: timedelta = SETTLE,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:

@@ -151,6 +151,9 @@ class ContextSettings(_Group):
     # ctx_v2: the store's main sections are permanent (a short index, never dropped), and the
     # store's guide for the section being discussed is added when it fits.
     policy_version: Literal["ctx_v1", "ctx_v2"] = "ctx_v1"
+    # Keep and send what the visit is about (subject, limits, recommendations of older
+    # subjects too), apart from the page.
+    shopping_state: bool = False
     recent_max_messages: int = Field(default=10, ge=0)
     min_recent_messages: int = Field(default=2, ge=0)
     total_budget_tokens: int = Field(default=4000, gt=0)

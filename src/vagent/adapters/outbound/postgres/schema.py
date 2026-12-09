@@ -122,6 +122,8 @@ sessions = Table(
     Column("role", Text),
     # The agent's last recommendation set, in its order (migration 0010); NULL: none yet.
     Column("recommendation", JSONB),
+    # What the visit is about (migration 0012); NULL: nothing kept.
+    Column("shopping", JSONB),
     # One turn at a time per session, across processes: the running turn's lease.
     Column("lease_token", Text),
     Column("lease_until", DateTime(timezone=True)),

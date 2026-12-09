@@ -5,6 +5,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,7 +31,14 @@ from vagent.application.ports import (
 from vagent.bootstrap import build_turn_service, load_catalogs, load_sites
 from vagent.config import DatabaseSettings, Settings
 from vagent.domain.page import PageState
-from vagent.domain.sessions import RecommendationSet, Scope, SessionMessage, SessionSummary
+from vagent.domain.sessions import (
+    RecommendationSet,
+    Scope,
+    Session,
+    SessionMessage,
+    SessionSummary,
+)
+from vagent.domain.shopping import Constraints, ShoppingState
 from vagent.domain.turns import Message, TurnRequest
 from vagent.main import create_app
 from vagent.observability.measurement import TurnRecord
@@ -151,10 +159,42 @@ async def test_the_recommendation_set_is_kept_with_the_session(store_factory: St
     assert loaded is not None and loaded.recommendation == made
 
 
+async def test_two_open_sessions_never_see_each_others_shopping_state(
+    store_factory: StoreFactory,
+) -> None:
+    async with store_factory() as store:
+        mine, other = await store.create(SHOP), await store.create(SHOP)
+        for session, topic in ((mine, "phones"), (other, "audio")):
+            change = {"shopping": ShoppingState(topic_id=topic)}
+            await store.update(session.key, partial(Session.model_copy, update=change))
+        topics = [await store.get(SHOP, s.session_id) for s in (mine, other)]
+        stranger = await store.get(PERFUME, mine.session_id)
+
+    assert [t.shopping.topic_id for t in topics if t and t.shopping] == ["phones", "audio"]
+    assert stranger is None
+
+
+async def test_a_summary_leaves_the_shopping_state_as_it_was(store_factory: StoreFactory) -> None:
+    kept = ShoppingState(revision=1, constraints=Constraints(price_max=3500, brands=("Google",)))
+    async with store_factory() as store:
+        session = await store.create(SHOP)
+        await store.append(
+            session.key, [message("user", "a phone up to 3500"), message("assistant", "ok")]
+        )
+        await store.update(session.key, lambda s: s.model_copy(update={"shopping": kept}))
+        summary = SessionSummary(text="Budget 9000.", covers_messages=2, source="m", at=NOW)
+        await store.set_summary(session.key, summary, 2)
+        loaded = await store.get(SHOP, session.session_id)
+        other = await store.get(PERFUME, session.session_id)
+
+    assert loaded is not None and loaded.shopping == kept
+    assert other is None
+
+
 async def test_update_cannot_rewrite_the_conversation(store_factory: StoreFactory) -> None:
     async with store_factory() as store:
         session = await store.create(SHOP)
-        with pytest.raises(ValueError, match="page, cart, offers, role and recommendation only"):
+        with pytest.raises(ValueError, match="cannot change messages or the summary"):
             await store.update(
                 session.key, lambda s: s.model_copy(update={"messages": (message("user", "x"),)})
             )

@@ -42,6 +42,7 @@ from vagent.domain.sessions import (
     SessionMessage,
     SessionSummary,
 )
+from vagent.domain.shopping import ShoppingState
 
 _HISTORY = (
     select(
@@ -183,7 +184,7 @@ class PostgresSessionStore:
             current = await _locked(db, key)
             session = change(current)
             if (session.messages, session.summary) != (current.messages, current.summary):
-                raise ValueError("update changes page, cart, offers, role and recommendation only")
+                raise ValueError("update cannot change messages or the summary")
             await db.execute(
                 update(sessions)
                 .where(sessions.c.id == key.session_id)
@@ -196,6 +197,9 @@ class PostgresSessionStore:
                         session.recommendation.model_dump(mode="json")
                         if session.recommendation
                         else None
+                    ),
+                    shopping=(
+                        session.shopping.model_dump(mode="json") if session.shopping else None
                     ),
                     **self._touch(),
                 )
@@ -304,4 +308,5 @@ def _session(row: Row[Any], history: list[dict[str, Any]] | None = None) -> Sess
         recommendation=(
             RecommendationSet.model_validate(row.recommendation) if row.recommendation else None
         ),
+        shopping=ShoppingState.model_validate(row.shopping) if row.shopping else None,
     )

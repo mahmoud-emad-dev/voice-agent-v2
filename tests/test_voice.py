@@ -763,6 +763,8 @@ async def test_a_page_moved_mid_call_reaches_the_live_model_once_settled_and_bet
     await asyncio.sleep(0.2)
     assert len(conn.context) == 1
     await w.stop()
+    kept = next(r for r in w.records if r.kind == "voice_session")
+    assert (kept.page_events, kept.page_stale, kept.page_notes) == (4, 1, 1)
 
 
 async def test_a_widget_mode_change_mid_call_is_told_like_a_page_change(

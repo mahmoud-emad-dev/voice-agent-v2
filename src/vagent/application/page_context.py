@@ -89,7 +89,7 @@ def render_page(
         text = page.model_copy(update={"visible": visible}).model_dump_json(exclude_defaults=True)
     else:
         lines = _lines(page, visible, catalog, rich=fmt == "lines_v1", prices=prices)
-        text = "\n".join(lines + _recommended_lines(recommended, catalog))
+        text = "\n".join(lines + recommended_lines(recommended, catalog))
     return RenderedPage(
         text=text,
         format=fmt,
@@ -164,7 +164,7 @@ def _lines(
     return lines
 
 
-def _recommended_lines(recent: RecentSet | None, catalog: CatalogService | None) -> list[str]:
+def recommended_lines(recent: RecentSet | None, catalog: CatalogService | None) -> list[str]:
     """The agent's own order, apart from the page's: an unqualified ordinal points here."""
     if recent is None:
         return []

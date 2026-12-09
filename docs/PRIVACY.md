@@ -11,7 +11,7 @@ stated time, and to be able to delete it.
 |---|---|---|---|---|
 | visitor (random id, created and last-seen times) | `visitors` | tenant → site | until unseen for longer than a visitor token lasts (`identity.token_days`, 30): it can no longer come back as that visitor | `vagent-prune` (daily); delete-my-data |
 | visitor token | the browser's `localStorage` for the site | the visitor | `identity.token_days`, renewed at each page load | delete-my-data clears it; expiry |
-| conversation (session row: summary, page state, demo cart, offers) | `sessions` | visitor | idle expiry (`sessions.idle_ttl_s`, 30 min), moved by each turn | `vagent-prune`; delete-my-data; with its visitor |
+| conversation (session row: summary, page state, demo cart, offers, and, when kept, what the visit is about: subject, limits, recommended product ids) | `sessions` | visitor | idle expiry (`sessions.idle_ttl_s`, 30 min), moved by each turn | `vagent-prune`; delete-my-data; with its visitor |
 | messages not yet folded into the summary | `messages` | session | with their session | with their session |
 | preferences (key, short value, kind, confidence, source session) | `preferences` | visitor | stated: `memory.retention_days` (30) after last stated; inferred: `memory.inferred_days` (7), and only if `memory.store_inferred` | `vagent-prune`; `forget_preference`; delete-my-data; with its visitor |
 | voice time (seconds per UTC day, no content) | `voice_usage` | site (linked to its visitor while the visitor exists) | `observability.retention_days` (30); the daily limits read only today's rows | `vagent-prune`; delete-my-data and visitor expiry remove the link to the visitor, not the seconds, which keep counting for the site's daily limit |
