@@ -43,7 +43,7 @@ from vagent.bootstrap import build_turn_service, load_sites
 from vagent.config import Settings
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import VoiceFallback, VoiceProfile
-from vagent.domain.turns import Message, TurnRequest
+from vagent.domain.turns import Message, TurnRequest, UIAck
 
 pytestmark = pytest.mark.anyio
 
@@ -170,6 +170,24 @@ async def test_a_tool_call_written_as_text_is_not_shown_or_stored_and_the_model_
         ("assistant", "voice", "ثواني وبشوف المتوفر."),
     ]
     assert conn.notes == [MARKUP_NOTE]  # no tool was called: asked to call it, not write it
+
+
+async def test_page_changes_that_did_not_happen_are_told_to_the_model_once() -> None:
+    w = World()
+    session, conn = await w.start()
+    conn.emit(*spoken(["افتح تفاصيل السماعة"], ["فتحت لك التفاصيل."]))
+    await w.browser.wait("turn_done")
+    refused = UIAck(seq=0, type="open_quick_view", status="failed",
+                    detail="another store dialog is open")  # fmt: skip
+    moved = UIAck(seq=2, type="show_image", status="stale")
+    done = UIAck(seq=1, type="highlight_products", status="done")
+    await session.ui_failed([refused, done, moved])
+    await session.ui_failed([refused])  # the same command again: told once
+    assert await w.stop() == "visitor"
+    (note,) = conn.notes
+    assert "not the visitor" in note and "open_quick_view (another store dialog is open)" in note
+    assert "show_image" in note and "highlight_products" not in note  # only what did not happen
+    assert "Never say they opened" in note
 
 
 async def test_context_echoed_into_a_reply_is_dropped_and_the_answer_kept() -> None:
@@ -917,8 +935,22 @@ async def test_the_microphone_is_held_until_the_browser_says_the_agents_audio_dr
     assert conn.audio[-1] == quiet(100)  # still held back
     session.played_out()
     await session.audio(speech(100))
-    assert conn.audio[-1] == speech(100)  # it has ended: straight through
+    # It has ended: straight through, after the words held over its end (never dropped).
+    assert conn.audio[-1] == speech(100) + speech(100)
+    await session.audio(speech(100))
+    assert conn.audio[-1] == speech(100)
     await w.stop()
+
+
+def test_an_undecided_run_is_released_not_rejected_and_a_rejection_says_why() -> None:
+    gate = BargeInGate(rate=16000, min_speech_ms=400, level_dbfs=-40)
+    assert not gate.push(speech(200), now=1.0) and gate.hearing
+    assert gate.release().endswith(speech(200)) and not gate.hearing and gate.rejected == 0
+    gate.push(speech(100), now=2.0)
+    gate.push(quiet(400), now=2.1)  # too short, then silence: rejected
+    assert gate.rejected == 1 and gate.last_rejected is not None
+    ms, peak, line = gate.last_rejected
+    assert ms == 100 and peak > line == -40
 
 
 def test_the_agents_own_echo_is_not_speech_but_a_voice_over_it_is() -> None:

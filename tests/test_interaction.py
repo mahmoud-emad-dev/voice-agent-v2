@@ -280,10 +280,21 @@ async def test_category_only_search_filters_without_cues(
     assert output.result.applied["category"] == "phones-smartphone"
     assert "query" not in output.result.applied and output.result.products
     d = InteractionDispatcher(kitra, "SAR", None, live_cues=True)
-    (show,) = d.on_events(output.events)
+    show, cues = d.on_events(output.events)
     assert isinstance(show, ShowProducts) and show.search.query is None
     assert show.browse and not show.products and not show.cards
-    assert d.on_reply(output.result.products[0].name) == []
+    # Voice: the browse's products as name cues only: what the voice
+    # names of the listing lights; never the first ones when it names none.
+    assert isinstance(cues, HighlightProducts) and cues.paced is False
+    assert cues.product_ids == [p.id for p in output.result.products][: len(cues.product_ids)]
+    assert d.recommended == []
+    # Text: a reply that names a product of the browse points at it; one naming none, nothing.
+    text = InteractionDispatcher(kitra, "SAR", None)
+    text.on_events(output.events)
+    assert text.on_reply("Here are our phones.", final=True) == []
+    first = output.result.products[0]
+    (named,) = text.on_reply(f"Try the {first.name}.", final=True)
+    assert isinstance(named, HighlightProducts) and named.product_ids == [first.id]
 
 
 @pytest.mark.anyio
@@ -416,3 +427,22 @@ def test_a_review_while_the_checkout_is_open_refreshes_it_and_never_reopens() ->
     notice, update = InteractionDispatcher(CATALOG, "SAR", open_).on_events(coupon)
     assert isinstance(notice, CartUpdated) and update == CheckoutUpdated(changed=["coupon"])
     assert len(InteractionDispatcher(CATALOG, "SAR", closed).on_events(coupon)) == 1
+
+
+def test_products_named_from_a_category_browse_are_pointed_at() -> None:
+    # A bare browse, then the reply named products: nothing to light.
+    browse = ProductsFound(
+        search=SearchFilters(category="smartphones"),
+        product_ids=["NB-PH-001", "NB-PH-002"],
+        total=2,
+        browse=True,
+    )
+    d = dispatcher()
+    (shown,) = d.on_events([browse])
+    assert isinstance(shown, ShowProducts) and shown.browse and not shown.cards
+    (named,) = d.on_reply("The Samsung Galaxy S23 Ultra is a good pick.", final=True)
+    assert isinstance(named, HighlightProducts) and named.product_ids == ["NB-PH-001"]
+    assert named.cards and named.cards[0].product_id == "NB-PH-001"  # its card in the chat
+    quiet = dispatcher()
+    quiet.on_events([browse])
+    assert quiet.on_reply("Here are our phones.", final=True) == []

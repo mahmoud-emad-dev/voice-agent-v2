@@ -129,7 +129,7 @@ export class Comparison {
     if (!this.command && !this.open) return;
     this.revision += 1;
     this.command = this.aliases = null;
-    this.criterion = this.productId = null;
+    this.criterion = this.productId = this.anchor = null;
     this.suspended = false;
     this.resumeButton.hidden = true;
     this.dialog.close();
@@ -201,6 +201,7 @@ export class Comparison {
       this.manualUntil = 0;
       this.filtered = !!filters;
       this.criterion = this.visibleRows().some((r) => r.criterion === kept.criterion) ? kept.criterion : null;
+      if (!same) this.anchor = null;
       this.productId = command.product_ids.includes(kept.productId) ? kept.productId : null;
       this.render();
       this.resume();
@@ -271,15 +272,21 @@ export class Comparison {
     return this.filtered ? rows.filter(differs) : rows;
   }
 
+  /** The row `delta` away among the shown rows, counted from the focused row, or else from the
+   * last one focused (an automatic focus ends with the agent's sentence, and "differences only"
+   * may hide it): its place in the full table keeps next/previous where the visitor was. */
   step(delta) {
-    const rows = this.visibleRows();
-    const i = rows.findIndex((r) => r.criterion === this.criterion);
-    return rows[i + delta]?.criterion;
+    const rows = this.command.rows, shown = new Set(this.visibleRows().map((r) => r.criterion));
+    const from = rows.findIndex((r) => r.criterion === (this.criterion ?? this.anchor));
+    for (let i = from + delta; i >= 0 && i < rows.length; i += delta) {
+      if (shown.has(rows[i].criterion)) return rows[i].criterion;
+    }
   }
 
   focus(criterion, productId, automatic = false) {
     this.automatic = automatic;
     this.criterion = criterion;
+    if (criterion) this.anchor = criterion;
     this.productId = productId;
     this.paintFocus();
     if (!automatic || performance.now() > (this.manualUntil ?? 0)) this.reveal();
@@ -302,8 +309,8 @@ export class Comparison {
     for (const [k, el] of this.productElements) el.dataset.active = String(k === this.productId);
     const keys = this.visibleRows().map((r) => r.criterion);
     const index = keys.indexOf(this.criterion);
-    this.previous.disabled = index < 1;
-    this.next.disabled = index >= keys.length - 1;
+    this.previous.disabled = !this.step(-1);
+    this.next.disabled = !this.step(1);
     this.progress.textContent = keys.length ? `${index + 1} / ${keys.length}` : "—";
   }
 

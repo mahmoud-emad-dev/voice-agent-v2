@@ -238,10 +238,10 @@ def test_two_recommended_products_get_only_one_ring_at_a_time(tmp_path: Path) ->
     with shop([script], tmp_path) as (page, _):
         ask(page, "Samsung phones?")
         shot(page, "3-two-highlights")
-        # Typed replies show the first recommendation, not two simultaneous rings.
-        assert rings(page) == ["NB-PH-002"]
+        # Typed replies frame one recommendation at a time, never two simultaneous rings.
+        (framed,) = rings(page)
         badges = page.locator("agent-widget .fx .ring .badge").all_inner_texts()
-        assert badges == ["1"]
+        assert badges == [{"NB-PH-002": "1", "NB-PH-003": "2"}[framed]]
 
 
 def test_a_product_not_on_screen_gets_a_preview_card_that_opens_it(tmp_path: Path) -> None:
@@ -251,7 +251,7 @@ def test_a_product_not_on_screen_gets_a_preview_card_that_opens_it(tmp_path: Pat
         card = page.locator("agent-widget .card")
         assert "Microsoft Surface Pro 9" in card.inner_text() and "4,999 SAR" in card.inner_text()
         shot(page, "4-preview-card")
-        card.locator("button").click()
+        card.locator("button.open").click()  # the workspace buttons are hidden here (CSS)
         page.wait_for_selector('#main .pp[data-sku="NB-LP-002"]')
 
 
@@ -267,7 +267,7 @@ def test_a_search_shows_its_first_products_as_cards_in_the_chat(tmp_path: Path) 
         assert first.locator(".price s").inner_text() == "899 SAR"  # on sale: old price struck
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         shot(page, "5-search-cards")
-        strip.nth(1).locator("button").click()
+        strip.nth(1).locator("button.open").click()
         page.wait_for_selector('#main .pp[data-sku="NB-SW-002"]')
 
 
@@ -527,7 +527,8 @@ def test_voice_turns_show_words_change_the_page_and_stop_at_once_on_barge_in(
         said = page.locator("agent-widget .msg.assistant")
         playwright.expect(said.first).to_have_text("Here are the smartwatches.")
         playwright.expect(said.nth(1)).to_have_text("The cheapest one is …", timeout=10000)
-        assert page.locator("agent-widget .send").is_disabled()  # typing waits while voice is on
+        # This server takes typed words while voice is on ("ready" says typed).
+        assert page.locator("agent-widget .send").is_enabled()
         shot(page, "voice-1-barge-in")
         mic.click()  # stop
         playwright.expect(page.locator("agent-widget .status")).to_have_text(
@@ -866,6 +867,33 @@ def test_the_phase_follows_voice_with_a_beat_on_interruption(tmp_path: Path) -> 
     assert 600 <= seen[cut + 1][1] - seen[cut][1] < 1500
 
 
+def test_typed_words_during_voice_go_into_the_live_conversation_when_the_server_takes_them(
+    tmp_path: Path,
+) -> None:
+    with shop([], tmp_path, voice=FakeVoice()) as (page, _):
+        start_voice(page)
+        box, send = page.locator("agent-widget textarea"), page.locator("agent-widget .send")
+        # This server announces typed words at "ready": the field stays a live one, and the
+        # words go into the voice link once while voice stays on (the bubble comes back from
+        # the server as "heard", not drawn here).
+        playwright.expect(box).to_have_attribute("placeholder", "Type here, voice stays on…")
+        playwright.expect(send).to_be_enabled()
+        page.evaluate(
+            f"""() => {{ const w = {WIDGET}; window.__sent = [];
+                 const send = w.voice.send.bind(w.voice);
+                 w.voice.send = (m) => {{ window.__sent.push(m); send(m); }}; }}"""
+        )
+        box.fill("and the cheapest?")
+        box.press("Enter")
+        playwright.expect(box).to_have_value("")
+        sent = page.evaluate("window.__sent.filter((m) => m.type === 'text')")
+        assert sent == [{"type": "text", "text": "and the cheapest?"}]
+        assert page.evaluate(f"{WIDGET}.voice.active && !{WIDGET}.busy")
+        page.locator("agent-widget .mic").click()  # stop: the composer is the text one again
+        playwright.expect(box).to_have_attribute("placeholder", re.compile("^(?!Type here)"))
+        playwright.expect(send).to_be_enabled()
+
+
 def test_when_voice_is_refused_the_visitor_is_offered_typing_and_a_retry(tmp_path: Path) -> None:
     voice = FakeVoice()
     voice.refuse(ModelError("rejected", "bad key"))
@@ -1041,3 +1069,256 @@ def test_the_language_switches_during_voice_without_stopping_it(tmp_path: Path) 
         playwright.expect(widget).to_have_attribute("data-voice", "listening")  # still on
         assert page.locator("agent-widget textarea").get_attribute("placeholder") != ""
         page.locator("agent-widget .mic").click()
+
+
+# A shop's checkout answers, kept in the page: the widget's checkout calls go to it.
+FAKE_CHECKOUT = """() => {
+  const w = document.querySelector('agent-widget');
+  const line = (key, name, quantity) => ({ key, product_id: key, name, options: {}, quantity,
+    unit_price: 10, line_total: 10 * quantity });
+  const shop = { lines: [line('a', 'Speaker', 1), line('b', 'Cable', 2)], address: {}, rate: '' };
+  const rates = () => (shop.address.city ? [{ package_id: 0, rate_id: 'flat', name: 'Flat rate',
+    price: 5, selected: shop.rate === 'flat' }] : []);
+  const view = () => ({ lines: shop.lines, coupons: [], needs_shipping: true,
+    payment_methods: ['cod'], shipping_rates: rates(),
+    address: { first_name: '', last_name: '', email: '', phone: '', address_1: '', city: '',
+               postcode: '', ...shop.address },
+    totals: { items: 30, discount: 0, shipping: 0, tax: 0, total: 30, currency: 'USD' } });
+  const answer = () => ({ ok: true, status: 200,
+    data: { view: view(), revision: JSON.stringify(view()) } });
+  const setQuantity = (key, quantity) => {
+    shop.lines = shop.lines.map((l) => (l.key === key ? line(l.key, l.name, quantity) : l));
+  };
+  window.fakeShop = { setQuantity };
+  w.checkout.api = { checkout: async (path, body) => {
+    if (path === '/details' && body.address) shop.address = body.address;
+    if (path === '/details' && body.rate_id) shop.rate = body.rate_id;
+    if (path === '/cart' && body.op === 'set_quantity') setQuantity(body.value, body.quantity);
+    return answer();
+  } };
+}"""
+
+
+def test_the_guided_checkout_has_four_steps_and_follows_a_cart_changed_outside_it(
+    tmp_path: Path,
+) -> None:
+    with shop([], tmp_path) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        page.evaluate("() => document.querySelector('agent-widget').effects.onCheckout()")
+        co = page.locator("agent-widget dialog.va-checkout")
+        playwright.expect(co.locator(".va-checkout-steps li")).to_have_count(4)
+        names = co.locator(".va-step-name").all_inner_texts()
+        assert names == ["Items", "Delivery", "Payment", "Confirm"]
+        playwright.expect(co.locator(".va-line")).to_have_count(2)
+        # The visitor's own change is not marked; one made outside the checkout is, briefly.
+        co.locator(".va-line").first.locator(".va-step").last.click()
+        playwright.expect(co.locator(".va-line output").first).to_have_text("2")
+        assert co.locator(".va-touched").count() == 0
+        page.evaluate("() => window.fakeShop.setQuantity('b', 3)")
+        page.evaluate("() => document.querySelector('agent-widget').checkout.sync()")
+        changed = co.locator('.va-line[data-key="b"]')
+        playwright.expect(changed.locator("output")).to_have_text("3")
+        playwright.expect(changed).to_have_class(re.compile("va-touched"))
+        playwright.expect(co.locator(".va-touched")).to_have_count(0, timeout=4000)  # it fades
+        # Details and delivery are one step: the rates follow the saved address.
+        co.locator(".va-next").click()
+        playwright.expect(co.locator(".va-next")).to_have_text("Continue to payment")
+        details = {"first_name": "Ann", "last_name": "Lee", "phone": "555", "email": "a@b.co"}
+        for name, value in {**details, "city": "Town", "address_1": "1 Road"}.items():
+            co.locator(f"input[name={name}]").fill(value)
+        co.locator(".va-next").click()
+        playwright.expect(co.locator(".va-pay-hint")).to_be_visible()  # a rate must be chosen
+        co.locator(".va-option", has_text="Flat rate").click()
+        playwright.expect(co.locator(".va-option.selected")).to_have_count(1)
+        co.locator(".va-next").click()
+        co.locator(".va-option[data-method=cod]").click()
+        co.locator(".va-next").click()
+        playwright.expect(co.locator(".va-place")).to_contain_text("Place order")
+        current = co.locator(".va-checkout-steps li.current .va-step-name")
+        playwright.expect(current).to_have_text("Confirm")
+
+
+def test_esc_in_the_guided_checkout_and_the_assistants_x_close_it_at_its_step(
+    tmp_path: Path,
+) -> None:
+    with shop([], tmp_path) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        open_checkout = "() => document.querySelector('agent-widget').effects.onCheckout()"
+        page.evaluate(open_checkout)
+        co = page.locator("agent-widget dialog.va-checkout")
+        co.locator(".va-next").click()
+        playwright.expect(co.locator(".va-next")).to_have_text("Continue to payment")
+        page.keyboard.press("Escape")
+        playwright.expect(co).to_be_hidden()
+        page.evaluate(open_checkout)
+        playwright.expect(co.locator(".va-next")).to_have_text("Continue to payment")
+        page.locator("agent-widget .close").click()
+        playwright.expect(co).to_be_hidden()
+        playwright.expect(page.locator("agent-widget .launcher")).to_be_visible()
+
+
+def test_comparison_steps_go_on_from_the_last_row_after_differences_only(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        steps = page.evaluate("""async () => {
+          const c = document.querySelector('agent-widget').effects.comparison;
+          const row = (criterion, values) => ({ criterion, label: criterion, values });
+          await c.run({ type: 'show_comparison', comparison_id: 'C1', product_ids: ['a', 'b'],
+            products: [{ product_id: 'a', name: 'A' }, { product_id: 'b', name: 'B' }],
+            criteria: ['brand', 'battery', 'weight', 'price'],
+            rows: [row('brand', ['X', 'X']), row('battery', ['1', '2']), row('weight', ['1', '2']),
+                   row('price', ['1', '2'])] }, {}, () => null);
+          const go = async (type, extra = {}) => {
+            const ack = await c.run({ type, comparison_id: 'C1', ...extra }, {}, () => null);
+            return ack.status + ' ' + (c.criterion ?? '-') + ' ' + c.progress.textContent;
+          };
+          return [
+            await go('focus_criterion', { criterion: 'weight' }),
+            (c.cancelCues(), c.criterion ?? '-'),  // the agent's sentence ended: no focus shown
+            await go('filter_comparison', { differences_only: true }),
+            await go('next_comparison_criterion'),
+            await go('previous_comparison_criterion'),
+            await go('previous_comparison_criterion'),
+            await go('previous_comparison_criterion'),
+            await go('filter_comparison', { differences_only: false }),
+            await go('focus_criterion', { criterion: 'brand' }),
+            await go('filter_comparison', { differences_only: true }),
+            await go('next_comparison_criterion'),
+          ];
+        }""")
+        assert steps == [
+            "done weight 3 / 4",
+            "-",
+            "done - 0 / 3",
+            "done price 3 / 3",  # after weight, not the first shown row
+            "done weight 2 / 3",
+            "done battery 1 / 3",
+            "skipped battery 1 / 3",
+            "done battery 2 / 4",
+            "done brand 1 / 4",
+            "done - 0 / 3",  # brand is hidden: the next shown row after it
+            "done battery 1 / 3",
+        ]
+
+
+def test_the_assistants_checkout_change_is_re_read_moved_to_and_marked(tmp_path: Path) -> None:
+    with shop([], tmp_path) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        w = "document.querySelector('agent-widget')"
+        page.evaluate(f"() => {w}.effects.onCheckout()")
+        co = page.locator("agent-widget dialog.va-checkout")
+        playwright.expect(co.locator(".va-line")).to_have_count(2)
+        state = page.evaluate(f"() => {w}.checkout.state()")
+        assert state["open"] and state["step"] == "cart"
+        assert {"first_name", "city", "rate", "payment"} <= set(state["missing"])
+        # The backend filled the city and moved the visitor on: the newest view, that step,
+        # the field marked; the command's own payload is never shown.
+        page.evaluate("() => window.fakeShop.setQuantity('a', 4)")
+        ack = page.evaluate(
+            f"""() => {w}.effects.run({{ type: 'checkout_updated', changed: ['line:a'],
+                 step: 'shipping' }}, {{}})"""
+        )
+        assert ack["status"] == "done"
+        playwright.expect(co.locator(".va-checkout-steps li.current .va-step-name")).to_have_text(
+            "Delivery"
+        )
+        assert page.evaluate(f"() => {w}.checkout.state().step") == "shipping"
+        page.evaluate(f"() => {w}.checkout.go(0)")
+        playwright.expect(co.locator('.va-line[data-key="a"] output')).to_have_text("4")
+        # Closed, nothing opens.
+        page.evaluate(f"() => {w}.checkout.close()")
+        ack = page.evaluate(
+            f"() => {w}.effects.run({{ type: 'checkout_updated', changed: [] }}, {{}})"
+        )
+        assert ack["status"] == "skipped" and not page.evaluate(f"() => {w}.checkout.open")
+
+
+def test_a_product_sheet_the_agent_opened_goes_once_the_conversation_moves_on(
+    tmp_path: Path,
+) -> None:
+    phones = search(category="smartphones", brand="samsung", sort="price_asc")
+    sheet = [ToolCall("c1", "open_quick_view", {"product_id": "NB-PH-002"})]
+    scripts: list[list[Step]] = [
+        [phones, "Here are the Samsung phones."],
+        [sheet, "Here is the Galaxy S22 Ultra."],
+        ["The Galaxy S22 Ultra has a 5000 mAh battery."],  # still about it: the sheet stays
+        ["You can return an order within 14 days."],  # another subject: the sheet goes
+        ["Delivery takes two days."],
+    ]
+    with shop(scripts, tmp_path) as (page, _):
+        page.locator("agent-widget .expand").click()
+        ask(page, "Samsung phones?")
+        open_sheet = page.locator("agent-widget .ws-sheet:not([hidden])")
+        ask(page, "show me the S22 Ultra")
+        assert open_sheet.get_attribute("data-product-id") == "NB-PH-002"
+        ask(page, "and its battery?")
+        assert open_sheet.count() == 1
+        ask(page, "what is your return policy?")
+        page.wait_for_timeout(300)
+        assert open_sheet.count() == 0
+        # One the visitor opened is theirs: a reply about something else leaves it.
+        page.locator('agent-widget .card[data-product-id="NB-PH-001"] .ws-details').last.click()
+        assert open_sheet.get_attribute("data-product-id") == "NB-PH-001"
+        ask(page, "how fast is delivery?")
+        page.wait_for_timeout(300)
+        assert open_sheet.count() == 1
+
+
+# Every frame drawn on the page, in order (a product framed twice shows twice).
+FRAMES_SEEN = """() => { window.framesSeen = [];
+  new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes)
+    if (n.classList?.contains('ring')) window.framesSeen.push(n.dataset.productId); })
+  .observe(document.querySelector('agent-widget').shadowRoot,
+           { childList: true, subtree: true }); }"""
+
+
+def kept_marks(page: Any) -> list[tuple[str, str]]:
+    marks = page.locator('agent-widget .fx .mark[data-state="kept"]')
+    return [
+        (str(i), str(n))
+        for i, n in marks.evaluate_all("ms => ms.map(m => [m.dataset.productId, m.innerText])")
+    ]
+
+
+def test_products_a_reply_talks_about_stay_marked_together_until_the_talk_moves_on(
+    tmp_path: Path,
+) -> None:
+    reply = "Two picks: Galaxy S22 Ultra and Samsung Galaxy Z Flip3 5G."
+    phones = search(category="smartphones", brand="samsung", sort="price_asc")
+    scripts: list[list[Step]] = [[phones, reply], ["Delivery takes two days."]]
+    with shop(scripts, tmp_path) as (page, _):
+        page.evaluate(FRAMES_SEEN)
+        ask(page, "Samsung phones?")
+        # The server sends the set again as the reply names one more: the presentation goes on
+        # from there (each product framed once), and when it is over both stay marked.
+        page.wait_for_function(
+            """() => document.querySelector('agent-widget').shadowRoot
+                 .querySelectorAll('.fx .mark[data-state="kept"]').length === 2""",
+            timeout=15000,
+        )
+        assert sorted(kept_marks(page)) == [("NB-PH-002", "1"), ("NB-PH-003", "2")]
+        assert rings(page) == []
+        assert page.evaluate("window.framesSeen") == ["NB-PH-002", "NB-PH-003"]
+        shot(page, "kept-set")
+        ask(page, "how fast is delivery?")
+        page.wait_for_timeout(300)
+        assert kept_marks(page) == []
+
+
+def test_in_the_workspace_the_cards_a_reply_talks_about_stay_marked_together(
+    tmp_path: Path,
+) -> None:
+    reply = "Two picks: Galaxy S22 Ultra and Samsung Galaxy Z Flip3 5G."
+    phones = search(category="smartphones", brand="samsung", sort="price_asc")
+    with shop([[phones, reply]], tmp_path) as (page, _):
+        page.locator("agent-widget .expand").click()
+        ask(page, "Samsung phones?")
+        page.wait_for_function(
+            """() => document.querySelector('agent-widget').shadowRoot
+                 .querySelectorAll('.card.ws-kept').length === 2""",
+            timeout=10000,
+        )
+        kept = page.locator("agent-widget .card.ws-kept").evaluate_all(
+            "cs => cs.map(c => [c.dataset.productId, c.dataset.ordinal])"
+        )
+        assert sorted(map(tuple, kept)) == [("NB-PH-002", "1"), ("NB-PH-003", "2")]
+        assert page.locator("agent-widget .card.ws-focus").count() == 0

@@ -102,8 +102,10 @@ class VoiceProfile(BaseModel):
     # App mode, echo: while the agent plays, speech must also be at most this far below the
     # agent's own audio (its loudest 20 ms around that moment), so its echo through a
     # speaker never counts (application/interruption.py): 10 dB above an echo at -20 dB,
-    # the leak measured to cut every reply. None: the fixed level only.
-    barge_in_agent_db: float | None = Field(default=-10.0, ge=-40.0, le=0.0)
+    # the leak measured to cut every reply. -10 dropped a laptop microphone's normal voice
+    # (with echo cancellation, often 10+ dB under the agent's peaks): -20.
+    # None: the fixed level only.
+    barge_in_agent_db: float | None = Field(default=-20.0, ge=-40.0, le=0.0)
     # App mode: pause the agent's audio once speech over it has lasted `pause_after_ms`,
     # resume it if the speech is rejected; so the agent falls silent quickly while the
     # takeover is still undecided. Not on the first loud frame: a cough or an echo burst

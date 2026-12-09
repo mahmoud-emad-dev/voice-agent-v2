@@ -125,7 +125,7 @@ class CheckoutService:
         """Record the summary the agent reads and the question it asks; None when the order
         cannot be placed yet (no payment chosen, details missing, empty cart)."""
         payment = self.payment(handle)
-        if not view.lines or not view.address.complete or payment not in view.payment_methods:
+        if not view.lines or not view.takes(view.address) or payment not in view.payment_methods:
             return None
         assert payment is not None
         revision = view.revision(payment)
@@ -239,7 +239,11 @@ class CheckoutService:
             if now != revision:
                 logger.info("checkout.stale_confirmation")
                 return PlaceResult(status="stale", view=view, revision=now)
-            if not view.lines or not address.complete or payment_method not in view.payment_methods:
+            if (
+                not view.lines
+                or not view.takes(address)
+                or payment_method not in view.payment_methods
+            ):
                 return PlaceResult(status="incomplete", view=view, revision=now)
             pending = PlacedOrder(
                 idempotency_key=idempotency_key,

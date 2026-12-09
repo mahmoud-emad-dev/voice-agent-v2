@@ -134,6 +134,14 @@ class ToolSpec:
     handler: Handler
     requires: frozenset[SiteData] = frozenset()
     timeout_s: float = 2.0
+    # The limit instead when the call waits on a live shop (ToolContext.commerce): a cart
+    # add there reads the offer, writes the line and reads the cart back. Not counted as slow
+    # work by the execution policy, which reads `timeout_s`: without a shop it is quick.
+    shop_timeout_s: float | None = None
+
+    def limit_s(self, live_shop: bool) -> float:
+        """How long one call may take."""
+        return self.shop_timeout_s if live_shop and self.shop_timeout_s else self.timeout_s
 
     def declaration(self, vocab: Mapping[str, Sequence[str]]) -> ToolDeclaration:
         return ToolDeclaration(self.name, self.description, flat_schema(self.args, vocab))

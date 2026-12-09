@@ -187,6 +187,7 @@ class Player extends AudioWorkletProcessor {
       if (data.type === "speed") {
         this.speed = data.speed > 0 ? data.speed : 1;
         this.stretch = null; // a new connection: the next reply starts its own
+        this.lead = data.lead > 0 ? Math.min(MAX_LEAD_S, data.lead) : LEAD_S; // per model
         return;
       }
       if (data.timed) this.replies ??= [];

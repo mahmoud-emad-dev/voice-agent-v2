@@ -119,6 +119,9 @@ class InteractionDispatcher:
     _results: list[str] = field(default_factory=list)  # this turn's last non-browse search
     _cues: dict[str, ProductCue] = field(default_factory=dict)
     _browse: bool = False
+    # A category browse's own results: on a browse, only these may be pointed at when the
+    # reply names them (a navigation to a category has none).
+    _browse_ids: list[str] = field(default_factory=list)
     _recommended: list[str] = field(default_factory=list)
     _offpage: list[str] = field(default_factory=list)  # looked up, shown as an exact listing
     _listing: ShowProducts | None = None
@@ -153,14 +156,18 @@ class InteractionDispatcher:
         falls back: a streamed prefix may name them later."""
         if (
             self.catalog is None
-            or self._browse
             or self.live_cues
             or self._quick_view
             or self._comparison
             or (self.page and (self.page.quick_view or self.page.comparison) and not self._listing)
         ):
             return []
-        candidates = list(dict.fromkeys([*self._found, *self._shown]))
+        if self._browse:
+            # Products named from a browse's own results are pointed at (with their cards);
+            # a browse whose reply names none of them lights nothing.
+            candidates = self._browse_ids
+        else:
+            candidates = list(dict.fromkeys([*self._found, *self._shown]))
         named = mentioned(reply, [self.catalog.find(i) for i in candidates], self.catalog)
         out: list[UICommand] = []
         # The listing stays the shop's own: the named products are framed inside it.
@@ -230,6 +237,7 @@ class InteractionDispatcher:
             case ProductsFound():
                 self._browse = event.browse
                 self._results = [] if event.browse else list(event.product_ids)
+                self._browse_ids = list(event.product_ids) if event.browse else []
                 if event.total == 0:
                     self._listing = None
                     return []  # an empty result leaves the page as it is
@@ -246,11 +254,15 @@ class InteractionDispatcher:
                     match_policy=self._match_policy(event),
                 )
                 out: list[UICommand] = [self._listing]
-                if self.live_cues and self._listing.products:
-                    candidates = [p.product_id for p in self._listing.products[:MAX_HIGHLIGHT]]
+                if self.live_cues and event.product_ids:
+                    candidates = event.product_ids[:MAX_HIGHLIGHT]
                     if self.workspace:
                         candidates = [pid for pid in candidates if pid in self._cards]
-                    if candidates:
+                    if candidates and event.browse:
+                        # Name cues only: what the voice names of the listing lights.
+                        cue = self._highlight(candidates, "recommended")
+                        out.append(cue.model_copy(update={"paced": False}))
+                    elif candidates:
                         self._recommended = candidates
                         out.append(self._highlight(candidates, "recommended"))
                 return out
@@ -318,7 +330,7 @@ class InteractionDispatcher:
             case PageRequested():
                 self._listing = None
                 if event.page == "category":
-                    self._browse = True
+                    self._browse, self._browse_ids = True, []
                 if event.page == "product" and event.product_id:
                     self._found.append(event.product_id)
                 # Asked for by name: opened even from the workspace. Quick view, cart and

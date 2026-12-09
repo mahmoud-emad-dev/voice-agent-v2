@@ -15,7 +15,7 @@ from vagent.application.tools.shop import SHOP_TOOLS, site_vocab
 from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.catalog import PolicyBook
-from vagent.domain.sessions import Scope, Session, SessionMessage
+from vagent.domain.sessions import RecommendationSet, Scope, Session, SessionMessage
 from vagent.domain.ui_commands import CartUpdated
 
 CATALOG = load_catalogs(load_sites())["demo-electronics"]
@@ -201,8 +201,9 @@ async def test_a_quantity_for_a_product_already_in_the_cart_is_not_a_new_offer()
     assert offered["added_to_cart"] is False and "proposal_id" in offered
 
 
-async def asked_in_words(shop: Shop, question: str) -> Session:
-    """A turn where the model asked about the charger in words only (no propose call)."""
+async def asked_in_words(shop: Shop, question: str, shown: tuple[str, ...] = ()) -> Session:
+    """A turn where the model asked about the charger in words only (no propose call);
+    `shown`: the products that turn showed, kept as its recommendation set."""
     sess = await shop.store.create(Scope(tenant_id="demo", site_id="demo-electronics"))
     now = datetime.now(UTC)
     await shop.store.append(
@@ -212,6 +213,9 @@ async def asked_in_words(shop: Shop, question: str) -> Session:
             SessionMessage(role="assistant", content=question, at=now),
         ],
     )
+    if shown:
+        made = RecommendationSet(set_id="R-t1", product_ids=shown, turn_id="t1", at_message=2)
+        await shop.store.update(sess.key, lambda s: s.model_copy(update={"recommendation": made}))
     return sess
 
 
@@ -231,6 +235,32 @@ async def test_a_yes_to_an_offer_asked_only_in_words_adds_it() -> None:
     assert added["added_to_cart"] is True and await shop.count(sess) == 1
     stored = await shop.store.get(sess.key.scope, sess.session_id)
     assert stored is not None and len(stored.proposals) == 1
+
+
+async def test_a_yes_to_a_question_that_said_the_name_and_price_as_words_adds_it() -> None:
+    # The reply spoke the name and the price as words, so neither matched
+    # the catalog; the question's own turn showed the charger.
+    spoken = "I found the Amazon charger for ninety-nine riyals. Should I add it to your cart?"
+    shop = Shop()
+    sess = await asked_in_words(shop, spoken, shown=("NB-CH-005", "NB-CH-001"))
+    added, _ = await shop.turn(
+        sess, "Yes, add it", "propose_add_to_cart", {"product_id": "NB-CH-005"}
+    )
+    assert added["added_to_cart"] is True and await shop.count(sess) == 1
+    # Shown in an earlier turn only: an offer with its card, as before.
+    shop = Shop()
+    sess = await asked_in_words(shop, spoken, shown=("NB-CH-005",))
+    await shop.store.append(
+        sess.key,
+        [
+            SessionMessage(role="user", content="and is it fast?", at=datetime.now(UTC)),
+            SessionMessage(role="assistant", content=spoken, at=datetime.now(UTC)),
+        ],
+    )
+    offer, _ = await shop.turn(
+        sess, "Yes, add it", "propose_add_to_cart", {"product_id": "NB-CH-005"}
+    )
+    assert offer["added_to_cart"] is False and await shop.count(sess) == 0
 
 
 async def test_no_add_without_a_question_about_that_product_or_a_clear_yes() -> None:

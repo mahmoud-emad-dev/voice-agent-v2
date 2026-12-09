@@ -467,3 +467,12 @@ def test_placing_an_order_outlasts_the_shops_own_checkout_limit() -> None:
     # A shop takes seconds to place an order; the default 2 s cut the send off midway.
     spec = next(s for s in SHOP_TOOLS.specs if s.name == "confirm_order")
     assert spec.timeout_s > PLACE_ORDER_S
+
+
+def test_a_cart_tool_waits_longer_only_on_a_live_shop() -> None:
+    # The 2 s limit cut a cart add the shop then made, and the visitor was told
+    # it failed. Without a shop the tool stays quick (the execution policy reads timeout_s).
+    for name in ("propose_add_to_cart", "confirm_add_to_cart", "edit_cart"):
+        spec = SHOP_TOOLS.get(name)
+        assert spec is not None
+        assert spec.limit_s(live_shop=True) >= 6.0 and spec.limit_s(live_shop=False) == 2.0

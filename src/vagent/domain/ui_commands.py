@@ -96,6 +96,10 @@ class HighlightProducts(_OnSurface):
     # not show (they hold only its first few): the widget shows these instead, so the
     # cards are the products the reply names.
     cards: list[ProductCard] | None = Field(default=None, max_length=MAX_HIGHLIGHT)
+    # Voice: when the reply names none of these, light them anyway, one at a time (the
+    # widget's paced fallback). False for a category browse's products: only those the
+    # voice actually names light, so a bare browse never lights the listing's first products.
+    paced: bool = True
 
     @model_validator(mode="after")
     def matching_cues(self) -> Self:

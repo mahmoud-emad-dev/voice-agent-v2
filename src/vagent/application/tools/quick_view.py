@@ -72,7 +72,10 @@ QUICK_VIEW_TOOLS = ToolRegistry(
         _tool(
             "open_quick_view",
             QuickViewTarget,
-            "Inspect a product without leaving the listing. Returns variant SKUs and spec labels.",
+            "Inspect a product without leaving the listing. Returns variant SKUs and spec labels. "
+            "Use it for one product's details, specs, colours or pictures, also when they say "
+            "open ('open the details of the Sony', 'افتح تفاصيل الأولى'); its own page only "
+            "when they ask for the page.",
         ),
         _tool(
             "close_quick_view",

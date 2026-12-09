@@ -58,7 +58,7 @@ below.
 |---|---|---|---|
 | page state (`POST /api/v1/turns` `page`; voice `{"type":"page"}`) | every typed turn; after any page move in voice | grounds the agent in what is on screen (never trusted as prices) | `locate`, `pageState` or the WooCommerce selectors |
 | page state `checkout: {open, step, missing}` | with the page state, when the guided checkout changes (`step`: `cart`, `shipping`, `payment`, `review`, `placed`; `missing`: field names only, never values) | while open, a new read-out or cart change refreshes it (`checkout_updated`), never opens it twice | `checkout = "guided"`; bootstrap `page_checkout` says the server reads it |
-| `POST /api/v1/checkout/*` (details, rate, payment, coupon, cart) | the visitor edits the guided checkout | sends it to the shop, returns the shop's checkout view | a shop backend; `checkout = "guided"` |
+| `POST /api/v1/checkout/*` (details, rate, payment, coupon, cart) | the visitor edits the guided checkout | sends it to the shop, returns the shop's checkout view; `needs_postcode` says whether the shop requires a postcode for the address's country (its own address rules; true when they cannot be read), and a details step without one is not complete | a shop backend; `checkout = "guided"` |
 | `POST /api/v1/cart/proposals/{id}/confirm` | the visitor presses Add on an offer card | adds it to the shop cart once per offer | a cart (shop or session) |
 | voice `{"type":"text"}` | typed while voice is on, only after `ready.typed` | one more visitor turn, answered aloud; cuts a reply being spoken | a voice profile |
 | voice `{"type":"card"}` | the visitor answered a card while voice is on | tells the voice model what became of it | a voice profile |
@@ -150,8 +150,12 @@ The agent's server sends only these semantic commands, derived from verified too
 Each entry in `products` is `{product_id, name, brand, model, name_ar?}`: the verified
 English display name, brand and model (or the model phrase from the verified title when the
 catalog has no separate model field), and the Arabic display name when available. They are
-not chat-card data or host instructions. Category navigations and category-only searches
-do not send `highlight_products`. Live recommendation cues arrive with the tool result,
+not chat-card data or host instructions. A category navigation lights nothing. A
+category-only search (a browse) opens the shop's listing without cards; when the reply names
+products from its results, those are highlighted (with their chat cards), and in voice the
+browse's products arrive as name cues with `paced: false`: only the products the voice names
+light, never the listing's first ones when it names none (`paced` true, the default: they
+light one at a time anyway). Live recommendation cues arrive with the tool result,
 not in a batch at the end of the reply.
 
 ### Highlight
@@ -166,8 +170,13 @@ not in a batch at the end of the reply.
   active one is framed: a thin accent frame a few pixels outside the card (its own radius),
   a soft shadow and a uniform scale of about 1.025 (none when the card has no room or the
   visitor prefers reduced motion). Numbers use the first corner clear of store tags. A framed
-  product then keeps only its number. When the set
-  ends, is replaced or cancelled, everything goes. All of it is one settings object in the
+  product then keeps only its number. A later set of the same turn (the server sends the
+  reply's named products again each time it names one more) goes on from there: products
+  already framed are not framed again and keep their numbers. When the set ends, the frame
+  fades and every product it showed keeps its number with a soft outline, until the next
+  turn's first highlight, a new listing, a page move, or the end of a later turn that no
+  longer talks about them. A single product just fades. When it is replaced or cancelled,
+  everything goes. All of it is one settings object in the
   widget (`LOOK` in effects.js: frame, shadow, scale, badge, 240 ms transitions, dwell 2-4 s,
   scroll offsets), overridable by a host's `highlightLook`.
 - **When:** in every widget view except expanded (a mode switch keeps the frame on the card,
@@ -362,6 +371,13 @@ preview (its close button, a click outside it, Esc, or a host action that
 replaces it) brings back the view the visitor had. Expanded has no quick-view
 renderer: opening the workspace closes the shop's preview first, so the two
 never show together. None of these transitions ends voice.
+
+A preview the agent opened closes by itself (through `quickView` with
+`close_quick_view`) once a later agent turn no longer talks about its product:
+that turn sent no command about it and neither the reply nor the visitor's
+words named it. The same holds for the workspace's product sheet and the
+comparison. One the visitor opened, or has since moved to another product,
+stays until the visitor closes it.
 
 A host that moves the widget into an open modal dialog (so it stays usable
 while the rest of the page is inert) may do so with `moveBefore()` or a plain

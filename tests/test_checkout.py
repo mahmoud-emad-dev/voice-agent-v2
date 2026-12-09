@@ -5,9 +5,16 @@ import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx2
 import pytest
 
-from vagent.adapters.outbound.commerce.woocommerce import checkout_view
+from vagent.adapters.outbound.commerce.woocommerce import (
+    WooClient,
+    WooCommerce,
+    WooConnection,
+    checkout_view,
+    postcode_required,
+)
 from vagent.application.checkout import CheckoutService, InMemoryOrderClaims, PlaceResult
 from vagent.domain.checkout import Address, CartOp, CheckoutView, PlacedOrder, cart_id
 from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
@@ -24,6 +31,7 @@ ADDRESS = Address(
     phone="0500000000",
     address_1="King Fahd Rd 1",
     city="Riyadh",
+    postcode="12211",
 )
 
 
@@ -253,3 +261,39 @@ def test_the_cart_token_travels_in_the_body_so_a_proxy_cannot_drop_it(tmp_path: 
     assert [line["quantity"] for line in read.json()["view"]["lines"]] == [2]
     assert missing.status_code == 422
     assert edit.status_code == 200 and edit.json()["view"]["lines"][0]["quantity"] == 3
+
+
+def test_the_postcode_follows_the_stores_own_address_rules() -> None:
+    rules = {
+        "default": {"postcode": {"required": True}},
+        "AE": {"postcode": {"required": False, "hidden": True}},
+        "BH": {"postcode": {"required": False}},
+    }
+    assert postcode_required(rules, "SA")  # the default: WooCommerce's Saudi rule
+    assert not postcode_required(rules, "AE") and not postcode_required(rules, "BH")
+    assert postcode_required({"SA": {"postcode": {"required": False}}}, "EG")
+    assert not postcode_required({"SA": {"postcode": {"required": False}}}, "SA")
+    assert postcode_required(None, "SA")  # unreadable: ask for it rather than be refused
+
+
+async def test_the_checkout_view_says_whether_the_store_needs_a_postcode() -> None:
+    # The checkout hid the postcode, the store required it, the order was
+    # refused. The rules are read from the store's own page, once, not per cart.
+    import json
+
+    locale = json.dumps({"SA": {"postcode": {"required": False}}})
+    page = f"<script>var wc_address_i18n_params = {json.dumps({'locale': locale})};\n</script>"
+    pages = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/cart/":
+            pages.append(1)
+            return httpx2.Response(200, text=page)
+        return httpx2.Response(200, json=store_cart())
+
+    connection = WooConnection("https://shop.test", "https://shop.test", "ck", "cs")
+    shop = WooCommerce(WooClient(connection, transport=httpx2.MockTransport(handle)))
+    first, again = await shop.checkout_view("t"), await shop.checkout_view("t")
+    assert first.needs_postcode is False and again.needs_postcode is False and pages == [1]
+    address = ADDRESS.model_copy(update={"postcode": ""})
+    assert first.takes(address) and not checkout_view(store_cart()).takes(address)

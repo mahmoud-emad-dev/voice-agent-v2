@@ -181,7 +181,7 @@ export class HighlightCues {
   /** Stop this reply's highlights: an interruption, a newer turn, a page or mode change. */
   cancel(detail = "reply no longer active") {
     const r = this.reply;
-    if (!r) return;
+    if (!r || r.kept) return; // a finished reply's set stays (effects.keep)
     r.cancelled = true;
     clearTimeout(r.timer);
     const cut = detail === "interrupted" || detail.startsWith("mode");
@@ -350,7 +350,14 @@ export class HighlightCues {
     const detail = missing.length ?
       `${facts.shown.length}/${ids.length} cues shown` : ids.length ? "matching cues shown" : "no playable mention";
     this.confirm(r, { status, detail, missing, ...facts });
-    if (r.lit && this.effects.highlighted.includes(r.lit)) {
+    if (r.steps.length > 1) {
+      // Two or more were lit: they all stay marked once the speech is over (effects.keep).
+      r.timer = setTimeout(() => {
+        if (r.cancelled) return;
+        r.cancelled = r.kept = true;
+        this.effects.keep({ turn: r.turn, steps: new Map(r.steps.map((step) => [step.id, step])) });
+      }, TAIL_MS);
+    } else if (r.lit && this.effects.highlighted.includes(r.lit)) {
       r.timer = setTimeout(() => {
         const duration = this.effects.fade(LOOK.transitionMs);
         if (duration) r.timer = setTimeout(() => this.cancel(), duration);
@@ -394,6 +401,8 @@ export class HighlightCues {
         return;
       }
       r.busy = true;
+      // This reply's first light: an earlier reply's kept set goes.
+      if (!r.steps.length && this.effects.keptIds().length) this.effects.clear();
       // When the name was heard: position updates arrive as their samples are heard.
       const heardAt = performance.now() - Math.max(0, r.played - said) / r.rate * 1000;
       try {

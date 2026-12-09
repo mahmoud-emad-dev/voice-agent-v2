@@ -7,7 +7,7 @@ import { COMPARISON } from "./comparison.js";
 
 export const QUICK_VIEW = new Set(["open_quick_view", "close_quick_view", "focus_spec", "show_image",
                                    "select_variant", "switch_tab", "open_product_page"]);
-export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart", "cart_updated",
+export const KNOWN = new Set(["show_products", "highlight_products", "show_product_preview", "open_cart", "cart_updated", "checkout_updated",
                                "show_cart_proposal", "show_return_proposal", "go_to_page", "highlight_section", "navigate",
                                 ...QUICK_VIEW, ...COMPARISON]);
 const RING_MS = 9000; // a single (non-sequence) highlight fades after this, or earlier when replaced or stale
@@ -21,6 +21,10 @@ const SEEN_MAX = 200; // (turn, seq) pairs remembered against a second delivery
 // has stood long enough is replaced at once). A highlight of an interrupted turn is dropped.
 export const PACED = new Set(["highlight_products", "highlight_section"]);
 const DWELL_MS = 1200;
+const FACTS_MAX = 300;
+/** The products a command is about. */
+const aboutIds = (command) => [...new Set([...(command.product_ids ?? []), ...(command.product_id ? [command.product_id] : []),
+  ...[...(command.products ?? []), ...(command.cards ?? [])].map((p) => p?.product_id).filter(Boolean)])];
 
 /** Every visual and pacing parameter of the product focus, in one place.
  * Colours are theme tokens of the widget's look (look-studio.css sets the accent); a
@@ -92,6 +96,8 @@ export class Effects {
     this.unlisted = new Set(); // ids of the last agent listing the host did not show
     this.marks = new Map(); // product id -> quiet set marker (its number, no frame)
     this.active = null; // the framed product of the running sequence
+    this.facts = new Map(); // product id -> names the commands carried (cues, cards, columns)
+    this.pointed = new Map(); // agent turn -> ids of the products its commands were about
     this.presentation = null; // the running sequence: its route, steps, cancel reason
     this.revealing = 0; // inside the host's locate: a listing it lengthens is the agent's move
     this.log = []; // the last sequences' outcomes and timing (tests, diagnostics)
@@ -110,6 +116,24 @@ export class Effects {
     if (this.cut.size > SEEN_MAX) this.cut.delete(this.cut.values().next().value);
     this.host?.clearQuickViewFocus?.();
     this.comparison?.cancelCues();
+  }
+
+  /** A command of agent turn `turn` arrived: remember the products it is about (and their
+   * names), so the end of the turn can tell whether it still talked about an open product view
+   * (app.movedOn). Kept for the last few turns only. */
+  note(turn, command) {
+    if (turn == null || !command) return;
+    for (const p of [...(command.products ?? []), ...(command.cards ?? [])]) {
+      if (!p?.product_id || !p.name) continue;
+      const old = this.facts.get(p.product_id);
+      // The first name stays (cues carry the English one, cards the visitor's): others are aliases.
+      this.facts.set(p.product_id, old ? { ...p, ...old, aliases: [...new Set([...(old.aliases ?? []), ...(p.aliases ?? []), p.name])] } : { ...p });
+      if (this.facts.size > FACTS_MAX) this.facts.delete(this.facts.keys().next().value);
+    }
+    const ids = this.pointed.get(turn) ?? new Set();
+    for (const id of aboutIds(command)) ids.add(id);
+    this.pointed.set(turn, ids);
+    if (this.pointed.size > 20) this.pointed.delete(this.pointed.keys().next().value);
   }
 
   /** Taken when a command arrives, before it waits its turn: run() then knows whether the
@@ -214,7 +238,7 @@ export class Effects {
           return await this.showProducts(command);
         case "highlight_products":
           if (where.timed) return where.stage(command);
-          return await this.highlight(command.product_ids, command.reason, where.pacing?.(command));
+          return await this.highlight(command.product_ids, command.reason, where.pacing?.(command), where.turn);
         case "show_product_preview":
           this.showCard({ kind: "preview", ...command });
           return { status: "done" };
@@ -230,6 +254,8 @@ export class Effects {
           return await this.openHostCart("drawer");
         case "cart_updated": // the agent changed the shop's cart: a notice, no view change
           return this.onCartUpdated ? await this.onCartUpdated(command) : { status: "skipped", detail: "no cart notice" };
+        case "checkout_updated": // the agent changed the open checkout: re-read, move, mark
+          return this.onCheckoutUpdated ? await this.onCheckoutUpdated(command) : { status: "skipped", detail: "no guided checkout" };
         case "go_to_page":
           return await this.goToPage(command.path, command.section);
         case "highlight_section":
@@ -262,7 +288,7 @@ export class Effects {
     const opens = type === "open_quick_view" || type === "navigate" && command.page === "quick_view" ? (inside ? "product_sheet" : "quick_view")
       : type === "show_comparison" ? "comparison"
       : guided && !this.hostCheckout ? "checkout" : null;
-    if (opens) return void await o.opening(opens, undefined, turn);
+    if (opens) return void await o.opening(opens, undefined, turn, aboutIds(command));
     const behind = ["show_products", "highlight_products", "highlight_section", "go_to_page", "show_product_preview"].includes(type) ||
       type === "navigate" && !["quick_view", "cart", "guided_checkout"].includes(command.page) ||
       cart || guided && this.hostCheckout; // the shop's cart replaces what floats over this page
@@ -310,7 +336,7 @@ export class Effects {
     }
     if (type === "highlight_products") {
       if (this.cut.has(where.turn)) return { status: "cancelled", detail: "interrupted" };
-      return this.workspace.highlight(command.product_ids);
+      return this.workspace.highlight(command.product_ids, where.turn);
     }
     if (type === "highlight_section") return { status: "skipped", detail: "the page is behind the workspace" };
     return null;
@@ -519,10 +545,10 @@ export class Effects {
    * cueAt(target, i) -> cue time, dwell(i, target) -> ms, settle(i) -> Promise, paused(),
    * stale()}; without it a bounded fixed dwell. Resolves at the first focus (or when nothing
    * can be shown); `settled` resolves when the sequence ends, with every step's timing. */
-  async highlight(ids, reason, pacing) {
+  async highlight(ids, reason, pacing, turn = null) {
     let first;
     const started = new Promise((resolve) => { first = resolve; });
-    const settled = this.sequence(ids, reason, pacing, first);
+    const settled = this.sequence(ids, reason, pacing, first, turn);
     return { ...(await Promise.race([started, settled])), settled };
   }
 
@@ -562,10 +588,20 @@ export class Effects {
     return !overlay || overlay.contains(element);
   }
 
-  async sequence(ids, reason, pacing = {}, started = () => {}) {
-    this.cancelPresentation("superseded");
+  async sequence(ids, reason, pacing = {}, started = () => {}, turn = null) {
+    // The server sends a reply's named products again each time it names one more (the whole
+    // set so far). A later set of the same turn continues the running one: the products
+    // already shown keep their marks and are not shown again. Any other set starts afresh.
+    const same = turn != null && this.set?.turn === turn;
+    const before = same ? this.set.steps : new Map();
+    if (same && this.presentation) {
+      this.presentation.reason ||= "superseded";
+      this.presentation = null;
+    } else if (!same) this.cancelPresentation("superseded");
     const p = (this.presentation = { reason: null, route: null, steps: [], pausedMs: 0 });
+    this.set = { turn, steps: before };
     const asked = ids.slice(0, LOOK.group.max);
+    for (const id of before.keys()) if (!asked.includes(id)) before.delete(id);
     const { targets, missing, hidden } = await this.prepare(asked);
     // Missing because the host did not list them: already reported by that listing's ack.
     const unlisted = missing.filter((id) => this.unlisted.has(id));
@@ -584,11 +620,26 @@ export class Effects {
       return end("failed", hidden.length ? "not visible on the page" : "not on the page");
     }
     p.route = await this.route();
+    if (this.set?.turn === turn) this.set.route = p.route;
     const expected = asked.length;
     const located = `${targets.length}/${expected} located`;
+    // Products of the earlier set that this one no longer names lose their marks (the server
+    // corrects a name it matched on a reply cut mid-word: "Galaxy S26" then "Galaxy S26 Ultra").
+    for (const [id, m] of this.marks) if (!asked.includes(id)) { m.mark.remove(); this.marks.delete(id); }
+    if (this.active && !asked.includes(this.active.id)) {
+      this.clear(true);
+      this.active = null;
+    }
     if (targets.length > 1) this.mark(targets);
     let why = null;
     for (const [i, target] of targets.entries()) {
+      const seen = before.get(target.id);
+      if (seen) {
+        p.steps.push({ ...seen, n: target.n });
+        if (this.active?.id !== target.id) this.markAs(target, "previous");
+        if (p.steps.length === 1) started({ status: targets.length === expected ? "done" : "partial", detail: located, ...facts() });
+        continue;
+      }
       const cue = pacing.cueAt ? await pacing.cueAt(target, i, p) : performance.now();
       why = p.reason || pacing.stale?.() || null;
       if (why) break;
@@ -599,6 +650,7 @@ export class Effects {
         continue;
       }
       p.steps.push({ id: target.id, n: target.n, skew_ms: Math.round(performance.now() - cue) });
+      before.set(target.id, p.steps.at(-1));
       // The first focus is the command's outcome for the turn; the rest follows (settled).
       if (p.steps.length === 1) started({ status: targets.length === expected ? "done" : "partial", detail: located, ...facts() });
       if (pacing.settle && !(await pacing.settle(i, () => p.reason || this.presentation !== p, targets.length))) break;
@@ -610,13 +662,9 @@ export class Effects {
         break;
       }
     }
-    // Done (or the speech it followed ended): the last focus fades, then the set's numbers go.
-    // Cancelled: cancelPresentation already cleared everything.
-    if (this.presentation === p) {
-      this.presentation = null;
-      const last = this.active, fading = this.fade();
-      setTimeout(() => { if (!this.presentation && this.active === last) this.clear(); }, fading);
-    }
+    // Done (or the speech it followed ended): the set stays in sight (keep). Cancelled:
+    // cancelPresentation already cleared everything.
+    if (this.presentation === p) this.keep();
     if (p.reason) return end(p.reason === "the visitor moved the page" ? "stale" : "cancelled", p.reason);
     const all = p.steps.length === expected;
     if (why) return end(p.steps.length ? "partial" : "stale", `${why}: ${p.steps.length}/${expected} shown`);
@@ -648,11 +696,40 @@ export class Effects {
     if (this.rings.length || this.marks.size) this.clear();
   }
 
+  /** The products a presentation showed stay in sight once it is over (the
+   * agent talked about two or three, they all stay marked, not only the last one): the frame
+   * fades and each of them keeps its number. A single product just fades. The set goes with
+   * the next turn's first highlight, a new listing, a page move, or a later turn that no longer
+   * talks about it (app.movedOn). Also ends a presentation still running (a new turn began). */
+  keep(set = this.set) {
+    if (this.presentation) this.presentation.reason ||= "kept";
+    this.presentation = null;
+    this.set = set;
+    this.workspace?.keep?.();
+    const shown = [...(set?.steps.keys() ?? [])];
+    for (const [id, m] of this.marks) if (!shown.includes(id)) { m.mark.remove(); this.marks.delete(id); }
+    const last = this.active, fading = this.fade();
+    setTimeout(() => {
+      if (this.presentation || this.active !== last) return;
+      if (!this.marks.size) { if (last) this.clear(); return; } // a single product just fades
+      this.clear(true);
+      this.active = null;
+      for (const [id, m] of this.marks) this.markAs({ id, element: m.element, n: m.n }, "kept");
+      this.follow();
+    }, fading);
+  }
+
+  /** The products the kept set (keep) marks on the page or in the workspace. */
+  keptIds() {
+    return this.presentation ? [] : [...this.marks.keys(), ...(this.workspace?.keptIds?.() ?? [])];
+  }
+
   /** The page's route changed: a presentation planned for another page stops (the agent's
    * own reveal of a later listing page is not a move). */
   pageMoved(route) {
     const p = this.presentation;
     if (p?.route && route !== p.route && !this.revealing) this.cancelPresentation("the visitor moved the page");
+    else if (!p && this.set?.route && route !== this.set.route && !this.revealing) this.clear(); // a kept set belongs to its page
     if (this.comparisonRoute != null && route !== this.comparisonRoute) {
       this.comparisonRoute = null;
       this.comparison?.dismiss();
@@ -711,6 +788,10 @@ export class Effects {
       this.marks.set(target.id, m);
     }
     m.element = target.element;
+    if (m.n !== target.n) {
+      m.n = target.n;
+      m.mark.firstElementChild.textContent = String(target.n);
+    }
     m.mark.dataset.state = state;
     m.mark.hidden = state === "active";
   }
@@ -1007,6 +1088,7 @@ export class Effects {
       for (const m of this.marks.values()) m.mark.remove();
       this.marks.clear();
       this.active = null;
+      this.set = null;
       if (this.presentation) this.presentation.reason ||= "replaced";
       this.presentation = null;
     }

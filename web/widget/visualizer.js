@@ -1,7 +1,8 @@
 /** The studio look's voice visual: drawn around the white disc (which sits on top, so the
  * centre stays clear), from real levels only. The speaker sets the colour: the assistant in
  * orange (its playback level), the visitor in white (the microphone). Thinking is a slow arc
- * with no level; muted or failed is a still, dim ring. Frames run only between start and stop. */
+ * with no level; muted or failed is a still, dim ring. Frames run only between start and stop.
+ * A look on a light surface names its own colours in CSS (see restyle). */
 const ORANGE = [255, 89, 23];
 const WHITE = [236, 234, 230];
 const TICKS = 64;
@@ -21,9 +22,25 @@ export class Visualizer {
     this.wave = 0; // the wave's own level: attack ~120 ms, release ~400 ms
     this.prev = 0;
     this.frame = 0;
+    this.agent = ORANGE;
+    this.visitor = WHITE;
+    this.glow = 0;
     this.last = 0;
     // A fixed seed per tick, so the radial shape varies smoothly rather than flickering.
     this.seeds = Array.from({ length: TICKS }, (_, i) => [Math.sin(i * 12.9898) * 43758.5453 % 1, (i * 0.618) % 1]);
+  }
+
+  /** The colours from the canvas's CSS: --va-viz-agent and --va-viz-visitor as "r g b",
+   * --va-viz-glow as a blur in px (0: none). Read when the stage moves, not every frame. */
+  restyle() {
+    const css = getComputedStyle(this.canvas);
+    const rgb = (name, fallback) => {
+      const v = css.getPropertyValue(name).trim().split(/\s+/).map(Number);
+      return v.length === 3 && v.every(Number.isFinite) ? v : fallback;
+    };
+    this.agent = rgb("--va-viz-agent", ORANGE);
+    this.visitor = rgb("--va-viz-visitor", WHITE);
+    this.glow = parseFloat(css.getPropertyValue("--va-viz-glow")) || 0;
   }
 
   set kind(value) { this._kind = value === "radial" ? "radial" : "ring"; }
@@ -75,10 +92,10 @@ export class Visualizer {
     // Fast attack, slow release: the ring jumps with a word and settles after it.
     this.level += (target - this.level) * (target > this.level ? 0.5 : 0.08);
     const lv = this.level;
-    const rgb = who === "agent" ? ORANGE : WHITE;
+    const rgb = who === "agent" ? this.agent : this.visitor;
     const col = (a, c2 = rgb) => `rgb(${c2[0]} ${c2[1]} ${c2[2]} / ${a})`;
     const r0 = (r || DISC) + 6;
-    this.scale = r0 / (DISC + 6); // a smaller disc (the workspace dock) keeps its rings close
+    this.scale = r0 / (DISC + 6); // a smaller disc (the workspace console) keeps its rings close
 
     // Time-based smoothing, so the wave rises with speech and settles slowly at any frame rate.
     const dt = this.prev ? Math.min(0.25, t - this.prev) : 0;
@@ -88,16 +105,16 @@ export class Visualizer {
 
     if (still) {
       g.lineWidth = 2;
-      g.strokeStyle = col(0.25, WHITE);
+      g.strokeStyle = col(0.25, this.visitor);
       g.beginPath(); g.arc(x, y, r0, 0, Math.PI * 2); g.stroke();
       return;
     }
     if (phase === "thinking") {
       g.lineWidth = 2;
-      g.strokeStyle = col(0.2, WHITE);
+      g.strokeStyle = col(0.2, this.visitor);
       g.beginPath(); g.arc(x, y, r0, 0, Math.PI * 2); g.stroke();
       const a = this.reduce ? 0 : t * 1.4;
-      g.strokeStyle = col(0.95, ORANGE);
+      g.strokeStyle = col(0.95, this.agent);
       g.lineCap = "round";
       g.beginPath(); g.arc(x, y, r0, a, a + Math.PI * 0.6); g.stroke();
       return;
@@ -113,6 +130,9 @@ export class Visualizer {
     const drift = this.reduce ? 0 : t;
     const lines = [[1, 0, 1, 0.95], [-0.6, 2.1, 0.6, 0.35]]; // [direction/scale, phase, width, opacity]
     const N = 96;
+    const [cr, cg, cb] = this.agent;
+    g.shadowColor = `rgb(${cr} ${cg} ${cb} / 0.55)`;
+    g.shadowBlur = this.glow;
     for (const [k, ph, wid, op] of lines) {
       const amp = (6 + lv * 26) * Math.abs(k); // a visible wave even at rest
       const dir = Math.sign(k);
@@ -125,13 +145,14 @@ export class Visualizer {
         top.push([u * w, yy - half]);
         bot.push([u * w, yy + half]);
       }
-      g.fillStyle = `rgb(${ORANGE[0]} ${ORANGE[1]} ${ORANGE[2]} / ${op * alpha})`;
+      g.fillStyle = `rgb(${cr} ${cg} ${cb} / ${op * alpha})`;
       g.beginPath();
       top.forEach(([px, py], i) => (i ? g.lineTo(px, py) : g.moveTo(px, py)));
       for (let i = bot.length - 1; i >= 0; i--) g.lineTo(bot[i][0], bot[i][1]);
       g.closePath();
       g.fill();
     }
+    g.shadowBlur = 0;
   }
 
   ring(g, x, y, r0, lv, col) {
@@ -159,7 +180,7 @@ export class Visualizer {
       const cos = Math.cos(ang), sin = Math.sin(ang);
       const grad = g.createLinearGradient(x + cos * r0, y + sin * r0, x + cos * (r0 + len), y + sin * (r0 + len));
       grad.addColorStop(0, col(0.95));
-      grad.addColorStop(1, col(0.3, rgb === ORANGE ? WHITE : ORANGE));
+      grad.addColorStop(1, col(0.3, rgb === this.agent ? this.visitor : this.agent));
       g.strokeStyle = grad;
       g.beginPath();
       g.moveTo(x + cos * r0, y + sin * r0);

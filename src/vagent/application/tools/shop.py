@@ -372,7 +372,8 @@ def _search_event(
 ) -> ProductsFound:
     catalog = _catalog(ctx)
     search = SearchFilters.model_validate(applied)
-    cues = [] if browse else [catalog.product_cue(p) for p in products]
+    # A browse's products too: the reply may name some of them, which are then pointed at.
+    cues = [catalog.product_cue(p) for p in products]
     if search.query:
         # Retrieval can interpret model paraphrases, but a storefront's literal q field
         # must contain only terms grounded in the visitor's words or returned products.
@@ -837,6 +838,12 @@ async def get_cart(args: GetCartArgs, ctx: ToolContext) -> ToolOutput:
     )
 
 
+# A cart tool reads or writes the shop's own cart: the live offer, the add and the cart read
+# after it each wait for the shop (up to the adapter's 3 s a request). The default 2 s cut an
+# add the shop then made (the line was in the cart, the visitor told it failed).
+CART_SHOP_S = 6.0
+
+
 # ---- propose_add_to_cart ----------------------------------------------------------------
 
 
@@ -1045,7 +1052,10 @@ async def _offer_asked_in_words(
     للسلة؟") without calling propose_add_to_cart, when the visitor's words now are a clear yes
     to it (the yes was lost and they were told to tap Add). The server then makes
     that offer itself, asked in that turn. Only when that reply was a question naming or
-    pricing exactly this product (a product with options needs its option); never a guess."""
+    pricing exactly this product (a product with options needs its option), or, when it named
+    no other product, a question of the turn that showed this product (a voice
+    reply says the name and price as words, "Anker Nano Two ... one hundred fifty-nine", so
+    neither matched and the yes was lost); never a guess."""
     msgs = ctx.session.messages
     if len(msgs) < 2 or msgs[-1].role != "assistant" or msgs[-2].role != "user":
         return None
@@ -1058,7 +1068,14 @@ async def _offer_asked_in_words(
     if found is None or (found.variants and variant is None):
         return None
     priced = re.search(rf"(?<![\d.]){found.price:g}(?![\d])", question.content.translate(_TO_LATIN))
-    if found not in named and priced is None:
+    shown = ctx.session.recommendation
+    shown_then = (
+        shown is not None
+        and shown.at_message == ctx.session.message_count  # set by the question's own turn
+        and found.id in shown.product_ids
+        and not named
+    )
+    if found not in named and priced is None and not shown_then:
         return None
     yes = check_reply(
         question.at, asked.content, ctx.message, ctx.asr_confidence, datetime.now(UTC),
@@ -1185,10 +1202,12 @@ OpenablePage = Literal[
 class OpenPageArgs(_Args):
     page: OpenablePage = Field(
         description=(
-            "product: the product's own page; quick_view: the product in a window over the "
-            "page they are on; category: a category listing; cart: the shop's side cart over "
-            "the page ('open/show my cart'); cart_page: the full cart page, only when they ask "
-            "for the cart page itself; checkout: the shop's own "
+            "product: the product's own page, when they ask to open the product or its page; "
+            "quick_view: the product in a window over the page they are on, for its details, "
+            "specs, colours or pictures, also when they say open ('open the details of the "
+            "Sony', 'افتح تفاصيل الأولى'); category: a category listing; cart: the shop's "
+            "side cart over the page ('open/show my cart'); cart_page: the full cart page, "
+            "only when they ask for the cart page itself; checkout: the shop's own "
             "checkout page; guided_checkout: the checkout in the assistant, where they "
             "review the cart, details, delivery and payment and place the order themselves; "
             "home."
@@ -1438,13 +1457,14 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
         payment = ctx.checkout.payment(token) if ctx.checkout else None
         missing = [
             *(["items"] if not view.lines else []),
-            *(["details"] if not view.address.complete else []),
+            *(["details"] if not view.takes(view.address) else []),
             *(["payment"] if payment not in view.payment_methods else []),
         ]
         ask, note = (
             None,
             "NOT placed and not ready to place. Read the summary briefly and ask only for what "
-            "`missing` names (details: name, address and phone; payment: choose a payment "
+            "`missing` names (details: name, address, phone and, where the shop needs it, the "
+            "postcode; payment: choose a payment "
             "method in the checkout); never ask again for anything not listed there.",
         )
     else:
@@ -1816,6 +1836,7 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=propose_add_to_cart,
             requires=frozenset({"catalog", "cart"}),
+            shop_timeout_s=CART_SHOP_S,
         ),
         ToolSpec(
             name="edit_cart",
@@ -1833,6 +1854,7 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=edit_cart,
             requires=frozenset({"catalog", "shop"}),
+            shop_timeout_s=CART_SHOP_S,
         ),
         ToolSpec(
             name="review_order",
@@ -1879,6 +1901,7 @@ SHOP_TOOLS = ToolRegistry(
             group="cart",
             handler=confirm_add_to_cart,
             requires=frozenset({"catalog", "cart"}),
+            shop_timeout_s=CART_SHOP_S,
         ),
         ToolSpec(
             name="open_page",

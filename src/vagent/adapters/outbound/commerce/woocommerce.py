@@ -27,6 +27,7 @@ import base64
 import hashlib
 import hmac
 import html
+import json
 import random
 import re
 import secrets
@@ -138,6 +139,24 @@ class WooClient:
             return {**dict(params or {}), **self._oauth("GET", path, params or {})}
 
         return await self._read("GET", path, query, retries=self._c.retries)
+
+    async def address_rules(self) -> dict[str, Any] | None:
+        """The store's address rules per country, as its own pages publish them for the
+        checkout form (WooCommerce's `wc_address_i18n_params.locale`, after the shop's
+        filters); None when they cannot be read."""
+        started = time.perf_counter()
+        try:
+            response = await self._http.get("/cart/", headers={"Accept": "text/html"})
+            self.requests += 1
+            self._log("/cart/", response.status_code, started)
+            found = _ADDRESS_RULES.search(response.text) if response.status_code == 200 else None
+            if found is None:
+                return None
+            rules = json.loads(json.loads(found.group(1))["locale"])
+        except (httpx2.HTTPError, ValueError, KeyError, TypeError) as error:
+            self._log("/cart/", None, started, type(error).__name__)
+            return None
+        return rules if isinstance(rules, dict) else None
 
     async def store(
         self,
@@ -269,6 +288,21 @@ class WooClient:
         )
 
 
+_ADDRESS_RULES = re.compile(r"wc_address_i18n_params\s*=\s*(\{.*?\});\s*\n", re.S)
+# The store's address rules change with its settings, rarely: read again after this long.
+ADDRESS_RULES_S = 3600.0
+
+
+def postcode_required(rules: Mapping[str, Any] | None, country: str) -> bool:
+    """Whether a postcode must be given for `country` under the store's address rules: the
+    country's own entry over the default; required unless they say otherwise or hide it."""
+    if not rules:
+        return True
+    default = (rules.get("default") or {}).get("postcode") or {}
+    field = {**default, **((rules.get(country) or {}).get("postcode") or {})}
+    return not field.get("hidden") and bool(field.get("required", True))
+
+
 class WooCommerce:
     """CommercePort over one store's Store API."""
 
@@ -276,6 +310,8 @@ class WooCommerce:
         self._client = client
         self._live_retries = live_retries
         self._parents: dict[str, str] = {}  # variation id -> product id, as learned
+        self._rules: dict[str, Any] | None = None
+        self._rules_at: float | None = None
 
     async def aclose(self) -> None:
         await self._client.aclose()
@@ -387,7 +423,7 @@ class WooCommerce:
         response = await self._client.store("GET", "/cart", cart_token=handle)
         if response.status_code != 200:
             raise _store_error(response)
-        return checkout_view(_json_dict(response))
+        return await self._with_rules(checkout_view(_json_dict(response)))
 
     async def change_cart(
         self, handle: str, op: CartOp, value: str, quantity: int = 0
@@ -439,7 +475,15 @@ class WooCommerce:
             raise CommerceError("rejected", "cart_expired", status=response.status_code)
         if response.status_code not in (200, 201):
             raise _store_error(response)
-        return checkout_view(_json_dict(response))
+        return await self._with_rules(checkout_view(_json_dict(response)))
+
+    async def _with_rules(self, view: CheckoutView) -> CheckoutView:
+        """The view with the store's postcode requirement for its address's country."""
+        now = time.monotonic()
+        if self._rules_at is None or now - self._rules_at > ADDRESS_RULES_S:
+            self._rules, self._rules_at = await self._client.address_rules(), now
+        needs = postcode_required(self._rules, view.address.country)
+        return view.model_copy(update={"needs_postcode": needs})
 
     async def _cart(self, response: httpx2.Response, sent: str | None) -> ProviderCart:
         handle = response.headers.get("Cart-Token") or sent

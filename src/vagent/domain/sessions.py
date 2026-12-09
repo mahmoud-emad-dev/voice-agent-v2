@@ -98,6 +98,11 @@ class Session(BaseModel):
     recommendation: RecommendationSet | None = None
 
     @property
+    def message_count(self) -> int:
+        """Messages of the conversation so far, those folded into its summary included."""
+        return (self.summary.covers_messages if self.summary else 0) + len(self.messages)
+
+    @property
     def key(self) -> SessionKey:
         scope = Scope(tenant_id=self.tenant_id, site_id=self.site_id, visitor_id=self.visitor_id)
         return SessionKey(scope=scope, session_id=self.session_id)

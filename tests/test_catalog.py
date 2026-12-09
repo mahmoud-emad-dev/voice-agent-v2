@@ -167,6 +167,32 @@ def test_fixture_knows_shoppers_words_for_categories_and_unsold_brands() -> None
     assert "Lenovo" in service().catalog.other_brands
 
 
+def test_a_synchronized_shops_default_listing_leads_with_its_featured_products() -> None:
+    # "phones" led with Xiaomi. The sync's rank was an index in name
+    # order, and the default listing put the highest first: reverse alphabetical.
+    def phone(sku: str, name: str, featured: bool = False) -> SyncedProduct:
+        return SyncedProduct(
+            external_id=sku, sku=sku, slug=sku.lower(), name=name, kind="simple", active=True,
+            categories=("smartphones",), brands=(), price=1000, regular_price=1000,
+            stock_quantity=3, modified="2026-11-01T10:00:00", featured=featured,
+        )  # fmt: skip
+
+    snapshot = CatalogSnapshot(
+        version=1,
+        products=[
+            phone("P-1", "Xiaomi Redmi 15"),
+            phone("P-2", "Apple iPhone 17"),
+            phone("P-3", "Samsung Galaxy S26 Ultra", featured=True),
+        ],
+        categories=[
+            SyncedCategory(external_id="9", slug="smartphones", name="Smartphones", parent=None)
+        ],
+    )
+    catalog = CatalogService(build_catalog(snapshot, load_sites()["demo-electronics"]))
+    listing = catalog.search(ProductQuery(category="smartphones"))
+    assert [p.id for p in listing.products] == ["P-3", "P-2", "P-1"]
+
+
 def test_a_synchronized_catalog_takes_the_sites_vocabulary() -> None:
     """A shop's own names are English only; the site's vocabulary gives the Arabic names,
     the Arabic spellings of brands and what the shop does not sell."""

@@ -23,11 +23,15 @@ function hosted(url) {
 }
 
 let map;
+/** The shop's media map, read once. Same-origin credentials: a shop behind a sign-in gate
+ * (an access proxy in front of a staging store) answers a cookieless read with a redirect to
+ * its login, and every picture would be dropped. A failed read is not kept: the next card
+ * tries again. */
 function mediaMap() {
-  map ??= fetch(new URL("data/index.json", document.baseURI), { credentials: "omit" })
-    .then((r) => (r.ok ? r.json() : []))
+  map ??= fetch(new URL("data/index.json", document.baseURI), { credentials: "same-origin" })
+    .then((r) => { if (!r.ok) throw new Error(`media map ${r.status}`); return r.json(); })
     .then((d) => new Map((Array.isArray(d) ? d : d.products || []).map((p) => [p.sku, p])))
-    .catch(() => new Map());
+    .catch(() => { map = undefined; return new Map(); });
   return map;
 }
 

@@ -210,6 +210,12 @@ async def test_review_names_exactly_what_still_keeps_the_order_from_being_placed
         "first_name": "Sara", "last_name": "A", "email": "s@example.com", "phone": "0500000000",
         "address_1": "King Fahd Rd", "city": "Riyadh", "country": "SA",
     }  # fmt: skip
+    # The store needs a postcode (Saudi addresses, WooCommerce's default): still details.
+    assert (await call(tools(shop, checkout), "review_order", {}))["missing"] == [
+        "details",
+        "payment",
+    ]
+    shop.address["postcode"] = "12211"
     # Details and delivery done: only the payment is asked for, never the details again.
     assert (await call(tools(shop, checkout), "review_order", {}))["missing"] == ["payment"]
     checkout.note_payment("cart-token-1", "cod")

@@ -9,13 +9,23 @@ import { formatMoney } from "./render.js";
 const COPY = {
   en: {
     title: "Checkout", close: "Close checkout", native: "Use the shop's checkout",
-    steps: ["Cart", "Details", "Delivery", "Payment", "Review"],
-    back: "Back", next: "Continue", edit: "Edit", remove: "Remove", less: "Less", more: "More",
+    subtitle: (shop) => [shop, "A few simple steps, with your assistant beside you"].filter(Boolean).join(" · "),
+    secure: "Secure payment by the shop",
+    steps: ["Items", "Delivery", "Payment", "Confirm"],
+    stepSub: [(n) => (n === 1 ? "1 item" : `${n} items`), "Who and where", "How you pay", "Place it"],
+    nextTo: ["", "Continue to delivery", "Continue to payment", "Continue to confirm"],
+    back: "Back", edit: "Edit", remove: "Remove", less: "Less", more: "More",
     coupon: "Promo code", apply: "Apply", removeCoupon: "Remove code", empty: "Your cart is empty.",
-    items: "Items", discount: "Discount", shipping: "Delivery", tax: "Tax", total: "Total", free: "Free",
+    itemsTitle: "Your items", itemsNote: "Check quantities and options before we go on", each: (p) => `${p} each`,
+    whoWhere: "Who and where?", delivery: "Delivery", payHow: "How will you pay?",
+    reviewTitle: "Review your order", reviewNote: "You can change anything", shipTo: "Ship to",
+    summary: "Order summary", items: "Items", discount: "Discount", shipping: "Delivery", tax: "Tax", total: "Total", free: "Free",
+    ask: "Have a question? Ask the assistant by voice or text", askExamples: "“Which delivery is fastest?” · “Is there a promo code?”",
+    recommended: "Recommended",
     fields: { first_name: "First name", last_name: "Last name", email: "Email", phone: "Phone",
-              address_1: "Address", city: "City", postcode: "Postcode" },
+              address_1: "District and street", city: "City", postcode: "Postcode" },
     required: "Required", badEmail: "Enter a valid email", noRates: "Delivery is calculated when your address is complete.",
+    chooseRate: "Choose a delivery option to continue.",
     pay: { cod: "Cash on delivery", cheque: "Cheque", bacs: "Bank transfer" },
     payNote: { cod: "Pay when your order arrives.", cheque: "Pay by cheque after ordering.", bacs: "Transfer the total after ordering." },
     place: "Place order", placing: "Placing your order…", loading: "Loading…",
@@ -23,18 +33,28 @@ const COPY = {
     busy: "Your order is already being placed.", unknown: "We could not confirm your order. Check your email before trying again.",
     failed: "That did not work. Please try again.", couponBad: "This code cannot be used on your cart.",
     done: "Thank you! Your order is placed.", orderNo: (n) => `Order #${n}`, nextSteps: "A confirmation is on its way to your email.",
-    deliverTo: "Deliver to", payWith: "Payment", keepShopping: "Continue shopping",
+    payWith: "Payment", keepShopping: "Continue shopping",
     choosePayment: "Choose a payment method to continue.",
   },
   ar: {
-    title: "إتمام الطلب", close: "إغلاق", native: "استخدم صفحة الدفع في المتجر",
-    steps: ["السلة", "البيانات", "التوصيل", "الدفع", "المراجعة"],
-    back: "رجوع", next: "متابعة", edit: "تعديل", remove: "إزالة", less: "أقل", more: "أكثر",
+    title: "إتمام الطلب", close: "إغلاق", native: "صفحة الدفع في المتجر",
+    subtitle: (shop) => [shop, "خطوات بسيطة ومساعدك معاك"].filter(Boolean).join(" · "),
+    secure: "دفع آمن من المتجر",
+    steps: ["المنتجات", "الشحن", "الدفع", "التأكيد"],
+    stepSub: [(n) => (n === 1 ? "قطعة واحدة" : n === 2 ? "قطعتين" : n <= 10 ? `${n} قطع` : `${n} قطعة`), "لمين وفين", "طريقة الدفع", "اطلب"],
+    nextTo: ["", "متابعة للشحن", "متابعة للدفع", "متابعة للتأكيد"],
+    back: "رجوع", edit: "تعديل", remove: "إزالة", less: "أقل", more: "أكثر",
     coupon: "كود الخصم", apply: "تطبيق", removeCoupon: "إزالة الكود", empty: "سلتك فارغة.",
-    items: "المنتجات", discount: "الخصم", shipping: "التوصيل", tax: "الضريبة", total: "الإجمالي", free: "مجاني",
+    itemsTitle: "منتجاتك", itemsNote: "راجع الكميات والألوان قبل ما نكمل", each: (p) => `${p} للقطعة`,
+    whoWhere: "لمين وفين؟", delivery: "التوصيل", payHow: "هتدفع إزاي؟",
+    reviewTitle: "راجع طلبك", reviewNote: "كل حاجة تقدر تعدلها", shipTo: "الشحن إلى",
+    summary: "ملخص الطلب", items: "المنتجات", discount: "الخصم", shipping: "التوصيل", tax: "الضريبة", total: "الإجمالي", free: "مجاني",
+    ask: "عندك سؤال؟ اسأل المساعد بصوتك أو بالكتابة", askExamples: "«أي توصيل أسرع؟» · «فيه كود خصم؟»",
+    recommended: "موصى به",
     fields: { first_name: "الاسم الأول", last_name: "اسم العائلة", email: "البريد الإلكتروني", phone: "الجوال",
-              address_1: "العنوان", city: "المدينة", postcode: "الرمز البريدي" },
+              address_1: "الحي والشارع", city: "المدينة", postcode: "الرمز البريدي" },
     required: "مطلوب", badEmail: "أدخل بريدًا إلكترونيًا صحيحًا", noRates: "تُحسب رسوم التوصيل بعد اكتمال العنوان.",
+    chooseRate: "اختر طريقة التوصيل للمتابعة.",
     pay: { cod: "الدفع عند الاستلام", cheque: "شيك", bacs: "تحويل بنكي" },
     payNote: { cod: "ادفع عند وصول طلبك.", cheque: "ادفع بشيك بعد الطلب.", bacs: "حوّل المبلغ بعد الطلب." },
     place: "تأكيد الطلب", placing: "جارٍ تأكيد طلبك…", loading: "جارٍ التحميل…",
@@ -42,12 +62,19 @@ const COPY = {
     busy: "طلبك قيد التأكيد الآن.", unknown: "تعذر التأكد من طلبك. راجع بريدك قبل المحاولة مرة أخرى.",
     failed: "لم ينجح ذلك. حاول مرة أخرى.", couponBad: "لا يمكن استخدام هذا الكود على سلتك.",
     done: "شكرًا لك! تم تأكيد طلبك.", orderNo: (n) => `طلب رقم ${n}`, nextSteps: "ستصلك رسالة التأكيد على بريدك.",
-    deliverTo: "التوصيل إلى", payWith: "الدفع", keepShopping: "متابعة التسوق",
+    payWith: "الدفع", keepShopping: "متابعة التسوق",
     choosePayment: "اختر طريقة الدفع للمتابعة.",
   },
 };
-const FIELDS = ["first_name", "last_name", "email", "phone", "address_1", "city", "postcode"];
+const FIELDS = ["first_name", "last_name", "phone", "email", "city", "address_1", "postcode"];
 const OPTIONAL = new Set(["postcode"]);
+const AUTOCOMPLETE = { first_name: "given-name", last_name: "family-name", email: "email", phone: "tel",
+                       address_1: "street-address", city: "address-level2", postcode: "postal-code" };
+const PAY_ICON = { cod: "💵", bacs: "🏦", cheque: "🧾" };
+const LAST = 3; // the review: four steps, 0..3
+// The step names the backend uses (the agent's state contract), by index; "placed" is the thank-you.
+export const STEP_IDS = ["cart", "shipping", "payment", "review"];
+const TOUCH_MS = 2000; // how long the assistant's touch stays visible
 const KEY = "kitra-checkout"; // step and payment choice, so a reload resumes where it was
 
 const el = (tag, cls, text) => {
@@ -63,19 +90,58 @@ const button = (cls, text, onClick, label) => {
   b.addEventListener("click", onClick);
   return b;
 };
+const picture = (line, cls) => {
+  // The shop's own picture first; one that fails to load is dropped, never shown broken.
+  const box = el("span", cls);
+  const img = el("img");
+  img.loading = "lazy";
+  box.append(img);
+  productImage(img, { sku: line.sku || line.product_id, colours: Object.values(line.options || {}), fallback: line.image, alt: line.name });
+  return box;
+};
+
+/** What changed between two views, as the keys the render marks (`line:<key>`, `field:<name>`,
+ * `rate:<id>`, `coupon:<code>`): a change the visitor did not make here is shown briefly. */
+export function changedKeys(before, after) {
+  const keys = new Set();
+  if (!before || !after) return keys;
+  const old = new Map(before.lines.map((l) => [l.key, l]));
+  for (const l of after.lines) {
+    const o = old.get(l.key);
+    if (!o || o.quantity !== l.quantity || JSON.stringify(o.options) !== JSON.stringify(l.options)) keys.add(`line:${l.key}`);
+  }
+  for (const f of FIELDS) if ((before.address[f] || "") !== (after.address[f] || "")) keys.add(`field:${f}`);
+  const rate = (v) => v.shipping_rates.find((r) => r.selected)?.rate_id;
+  if (rate(after) && rate(after) !== rate(before)) keys.add(`rate:${rate(after)}`);
+  const codes = new Set(before.coupons.map((c) => c.code));
+  for (const c of after.coupons) if (!codes.has(c.code)) keys.add(`coupon:${c.code}`);
+  return keys;
+}
 
 export class GuidedCheckout {
   /** A view of its own beside the assistant, never inside the workspace. */
-  constructor(root, { api, language, changed, openNative }) {
-    Object.assign(this, { root, api, language, changed, openNative });
+  constructor(root, { api, language, changed, openNative, shopName, ask }) {
+    Object.assign(this, { root, api, language, changed, openNative, shopName, ask });
     this.dialog = el("dialog", "va-checkout");
     this.dialog.setAttribute("aria-labelledby", "va-checkout-title");
     this.dialog.addEventListener("cancel", (e) => { e.preventDefault(); this.close(); });
+    // It opens non-modal (show()), and Esc sends "cancel" only to a modal dialog: Esc inside it,
+    // or on the page's body when focus fell there (a step re-rendered under it), closes it here,
+    // but never while the order is being placed.
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented || !this.dialog.open || this.busy === this.t.placing) return;
+      if (!e.composedPath().includes(this.dialog) && e.target !== document.body) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.close();
+    });
     root.append(this.dialog);
     const saved = JSON.parse(sessionStorage.getItem(KEY) || "{}");
-    this.step = saved.step || 0;
+    this.step = Math.min(saved.step || 0, LAST);
     this.payment = saved.payment || "";
     this.message = "";
+    this.draft = {}; // what the visitor typed and has not saved yet: it survives a redraw
+    this.touched = new Map(); // key -> when the assistant (or the shop) changed it
     this.events = { started: 0, actions: 0 };
   }
 
@@ -87,6 +153,7 @@ export class GuidedCheckout {
   async show(step, orderId) {
     const siteHead = document.querySelector("header, .site-header, #masthead")?.getBoundingClientRect();
     this.dialog.style.setProperty("--va-site-top", `${siteHead && siteHead.bottom > 0 ? Math.round(siteHead.bottom) : 0}px`);
+    const wasOpen = this.dialog.open && !!this.view;
     if (!this.dialog.open) this.mount(); // non-modal: the assistant stays usable beside it
     if (step === "placed") { // a spoken confirmation the shop accepted: the same thank-you
       Object.assign(this, { order: { order_id: orderId, lines: this.view?.lines || [] }, step: 0, armed: false, busy: "", message: "" });
@@ -99,24 +166,88 @@ export class GuidedCheckout {
     this.order = null;
     this.busy = this.t.loading;
     this.render();
+    const before = this.view;
+    // A reload resumes past the steps already valid; read before load() saves this visit's state.
+    const resuming = !this.resumed && this.step === 0 && !!sessionStorage.getItem(KEY);
     await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }));
+    if (wasOpen) this.touch(changedKeys(before, this.view)); // the assistant changed it while open
     // Resume: skip steps already valid (details complete, a delivery option chosen).
-    if (!this.resumed && this.step === 0 && sessionStorage.getItem(KEY)) this.step = this.firstOpenStep();
+    if (resuming) this.step = this.firstOpenStep();
     this.resumed = true;
     this.armed = false;
     if (step === "cart") {
       this.step = 0;
       shopCartChanged(); // the shop's own cart drawer
       this.changed?.();
-    } else if (step === "review") {
-      this.step = this.firstOpenStep();
-      this.armed = this.step === 4;
+    } else if (step === "review" || STEP_IDS.includes(step)) {
+      // "review": as far as it is complete; another step name: that step, never past a gap.
+      const target = step === "review" ? this.firstOpenStep() : Math.min(STEP_IDS.indexOf(step), this.firstOpenStep());
+      // The assistant moves the visitor on: Continue shows a short press first.
+      if (wasOpen && target > this.step) await this.pressContinue();
+      this.step = target;
+      this.armed = step === "review" && this.step === LAST;
       // The agent asked to place it but no payment is chosen (its review says missing:
       // payment): the same hint as Continue gives, on the choices.
-      if (this.step === 3) return this.askPayment();
+      if (step === "review" && this.step === 2) return this.askPayment();
     }
     this.render();
+    this.changed?.();
     if (this.armed) this.dialog.querySelector(".va-place")?.focus();
+  }
+
+  /** The cart changed outside this view (the shop's own page, the assistant): read it again and
+   * mark what changed. Calls that arrive while one runs are folded into one more read. */
+  async sync() {
+    if (!this.open || this.order || !this.view) return;
+    if (this.syncing || this.busy) { this.syncAgain = true; return; }
+    this.syncing = true;
+    try {
+      do {
+        this.syncAgain = false;
+        const r = await this.api.checkout("/view", { payment_method: this.payment || "" });
+        if (!r.ok || !this.open || r.data.revision === this.revision) continue;
+        const keys = changedKeys(this.view, r.data.view);
+        this.adopt(r.data);
+        if (!this.view.lines.length) this.step = 0;
+        this.touch(keys);
+        this.render();
+      } while (this.syncAgain && this.open);
+    } finally {
+      this.syncing = false;
+    }
+  }
+
+  /** Mark what the visitor did not change here: a soft tint that fades (widget CSS). */
+  touch(keys) {
+    const now = performance.now();
+    for (const k of keys) {
+      this.touched.set(k, now);
+      if (k.startsWith("field:")) delete this.draft[k.slice(6)]; // the new value wins over an old draft
+    }
+    if (!keys.size) return;
+    clearTimeout(this.touchTimer);
+    this.touchTimer = setTimeout(() => {
+      this.touched.clear();
+      for (const n of this.dialog.querySelectorAll(".va-touched")) n.classList.remove("va-touched");
+    }, TOUCH_MS);
+  }
+
+  /** Give `node` the assistant's touch if `key` changed a moment ago (the fade continues
+   * where it was across a redraw). */
+  mark(node, key) {
+    const at = this.touched.get(key);
+    if (at == null) return node;
+    node.classList.add("va-touched");
+    node.style.setProperty("--va-touch-delay", `${-Math.round(performance.now() - at)}ms`);
+    return node;
+  }
+
+  /** The assistant moves on for the visitor: Continue glows as pressed for a moment. */
+  async pressContinue() {
+    const next = this.dialog.querySelector(".va-next");
+    if (!next) return;
+    next.classList.add("va-pressed");
+    await new Promise((resolve) => setTimeout(resolve, matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 450));
   }
 
   /** No payment chosen at the payment step: say so beside the choices and focus the first. */
@@ -139,8 +270,8 @@ export class GuidedCheckout {
     const v = this.view;
     if (!v?.lines.length) return 0;
     if (!this.complete(v.address)) return 1;
-    if (v.needs_shipping && !v.shipping_rates.some((r) => r.selected)) return 2;
-    return this.payment && v.payment_methods.includes(this.payment) ? 4 : 3;
+    if (v.needs_shipping && !v.shipping_rates.some((r) => r.selected)) return 1;
+    return this.payment && v.payment_methods.includes(this.payment) ? LAST : 2;
   }
 
   complete(a) { return FIELDS.every((f) => OPTIONAL.has(f) || (a[f] || "").trim()) && /.+@.+\..+/.test(a.email); }
@@ -151,14 +282,14 @@ export class GuidedCheckout {
     const r = await call;
     this.busy = "";
     if (r.ok) {
-      this.view = r.data.view;
-      this.revision = r.data.revision;
+      this.adopt(r.data);
       this.message = "";
     } else {
       this.message = failText || this.t.failed;
     }
     this.save();
     this.render();
+    if (this.syncAgain) queueMicrotask(() => this.sync()); // a change from outside arrived meanwhile
     return r.ok;
   }
 
@@ -172,14 +303,68 @@ export class GuidedCheckout {
     }
   }
 
+  /** The backend's answer becomes the view; a payment it noted (the assistant chose it) wins. */
+  adopt(data) {
+    this.view = data.view;
+    this.revision = data.revision;
+    if (typeof data.payment_method === "string" && data.payment_method && data.view.payment_methods.includes(data.payment_method)) {
+      this.payment = data.payment_method;
+    }
+  }
+
+  /** What the backend reads in the page state: open, the step's name, and what is still
+   * missing (field names only, never values). */
+  state() {
+    if (!this.open) return { open: false, step: null, missing: [] };
+    if (this.order) return { open: true, step: "placed", missing: [] };
+    const v = this.view;
+    const missing = [];
+    if (v?.lines.length) {
+      for (const f of FIELDS) if (!OPTIONAL.has(f) && !(v.address[f] || "").trim()) missing.push(f);
+      if (v.needs_postcode && !(v.address.postcode || "").trim()) missing.push("postcode");
+      if (v.needs_shipping && !v.shipping_rates.some((r) => r.selected)) missing.push("rate");
+      if (!this.payment || !v.payment_methods.includes(this.payment)) missing.push("payment");
+    }
+    return { open: true, step: STEP_IDS[this.step], missing };
+  }
+
+  /** The assistant changed the checkout on the backend (`checkout_updated`): read the newest
+   * state (never the command's own payload), move to `step` when given, and mark what changed. */
+  async updated({ changed = [], step } = {}) {
+    if (!this.open || this.order) return { status: "skipped", detail: "checkout not open" };
+    const before = this.view;
+    const ok = await this.load(this.api.checkout("/view", { payment_method: this.payment || "" }));
+    if (!ok) return { status: "failed", detail: "checkout view unreadable" };
+    const keys = changedKeys(before, this.view);
+    for (const c of Array.isArray(changed) ? changed : []) {
+      if (c === "rate") keys.add(`rate:${this.view.shipping_rates.find((r) => r.selected)?.rate_id}`);
+      else if (c === "payment") keys.add(`pay:${this.payment}`);
+      else if (c === "coupon") this.view.coupons.forEach((x) => keys.add(`coupon:${x.code}`));
+      else if (typeof c === "string") keys.add(c);
+    }
+    this.touch(keys);
+    const target = STEP_IDS.indexOf(step);
+    if (target >= 0 && target !== this.step) {
+      if (target > this.step) await this.pressContinue();
+      this.go(target);
+    } else {
+      this.render();
+    }
+    this.changed?.();
+    return { status: "done", detail: `checkout re-read at ${STEP_IDS[this.step]}` };
+  }
+
   save() { sessionStorage.setItem(KEY, JSON.stringify({ step: this.step, payment: this.payment })); }
 
   go(step) {
-    this.step = Math.max(0, Math.min(4, step));
+    this.step = Math.max(0, Math.min(LAST, step));
     this.message = "";
     this.payHint = false;
+    this.rateHint = false;
     this.save();
     this.render();
+    this.dialog.querySelector(".va-checkout-main")?.scrollTo?.({ top: 0 });
+    this.changed?.(); // the page state names the step
   }
 
   money(amount) {
@@ -187,186 +372,301 @@ export class GuidedCheckout {
     return formatMoney(amount, currency);
   }
 
+  count() { return (this.view?.lines || []).reduce((n, l) => n + l.quantity, 0); }
+
   render() {
     const t = this.t;
     const d = this.dialog;
+    // A redraw keeps the field the visitor is typing in, and where.
+    const focused = d.querySelector("input:focus");
+    const caret = focused && { name: focused.name, start: focused.selectionStart, end: focused.selectionEnd };
     d.dir = this.language() === "ar" ? "rtl" : "ltr";
     d.replaceChildren();
-    const head = el("header", "va-checkout-head");
-    const title = el("h2", null, t.title);
-    title.id = "va-checkout-title";
-    head.append(title, button("va-checkout-x", "×", () => this.close(), t.close));
-    d.append(head);
+    d.append(this.renderHead());
     if (this.order) return this.renderDone(d);
-    const progress = el("ol", "va-checkout-steps");
-    t.steps.forEach((name, i) => {
-      const li = el("li", i === this.step ? "current" : i < this.step ? "done" : "", name);
-      if (i < this.step) li.append(button("va-link", t.edit, () => this.go(i)));
-      if (i === this.step) li.setAttribute("aria-current", "step");
-      progress.append(li);
-    });
-    d.append(progress);
     const body = el("div", "va-checkout-body");
+    const main = el("div", "va-checkout-main");
+    body.append(main);
     d.append(body);
     if (!this.view) {
-      body.append(el("p", "va-checkout-note", this.busy || this.message || t.loading));
+      main.append(el("p", "va-checkout-note", this.busy || this.message || t.loading));
       return;
     }
-    [this.renderCart, this.renderDetails, this.renderDelivery, this.renderPayment, this.renderReview][this.step].call(this, body);
+    [this.renderCart, this.renderShipping, this.renderPayment, this.renderReview][this.step].call(this, main);
     if (this.message) {
       const alert = el("p", "va-checkout-error", this.message);
       alert.setAttribute("role", "alert");
-      body.append(alert);
+      main.append(alert);
     }
-    d.append(this.renderSummary());
-    const foot = el("footer", "va-checkout-foot");
-    foot.append(button("va-link", t.native, () => { this.close(); this.openNative?.(); }));
-    if (this.step > 0) foot.append(button("va-secondary", t.back, () => this.go(this.step - 1)));
-    if (this.step < 4) {
-      const next = button("va-primary", t.next, () => this.continue());
-      next.disabled = !this.view.lines.length || !!this.busy;
-      foot.append(next);
-    }
-    d.append(foot);
+    body.append(this.renderSide());
+    d.append(this.renderFoot());
     if (this.busy) d.setAttribute("aria-busy", "true");
+    else d.removeAttribute("aria-busy");
+    if (caret) {
+      const input = d.querySelector(`input[name="${caret.name}"]`);
+      input?.focus({ preventScroll: true });
+      try { input?.setSelectionRange(caret.start, caret.end); } catch { /* type=email has no selection */ }
+    }
   }
 
-  renderCart(body) {
+  renderHead() {
     const t = this.t;
-    if (!this.view.lines.length) return body.append(el("p", "va-checkout-note", t.empty));
+    const head = el("div", "va-checkout-head"); // not a <header>: the looks style the chat's header
+    const title = el("div", "va-checkout-title");
+    const words = el("div");
+    const h2 = el("h2", null, t.title);
+    h2.id = "va-checkout-title";
+    words.append(h2, el("small", null, t.subtitle(this.shopName?.())));
+    title.append(el("span", "va-checkout-mark"), words);
+    head.append(el("p", "va-checkout-secure", t.secure), title, button("va-checkout-x", "×", () => this.close(), t.close));
+    if (this.order) return head;
+    const steps = el("ol", "va-checkout-steps");
+    steps.style.setProperty("--va-progress", String(this.step / LAST));
+    const subs = [t.stepSub[0](this.count()), t.stepSub[1], this.payment ? t.pay[this.payment] || this.payment : t.stepSub[2], t.stepSub[3]];
+    t.steps.forEach((name, i) => {
+      const li = el("li", i === this.step ? "current" : i < this.step ? "done" : "");
+      // A step already done is a way back to it.
+      const dot = i < this.step ? button("va-step-dot", "✓", () => this.go(i), `${t.edit}: ${name}`) : el("span", "va-step-dot", String(i + 1));
+      li.append(dot, el("span", "va-step-name", name), el("small", null, subs[i]));
+      if (i === this.step) li.setAttribute("aria-current", "step");
+      steps.append(li);
+    });
+    head.append(steps);
+    return head;
+  }
+
+  renderFoot() {
+    const t = this.t;
+    const foot = el("div", "va-checkout-foot");
+    const buttons = el("div", "va-checkout-btns");
+    if (this.step > 0) buttons.append(button("va-secondary va-back", t.back, () => this.go(this.step - 1)));
+    if (this.step < LAST) {
+      const next = button("va-primary va-next", t.nextTo[this.step + 1], () => this.continue());
+      next.disabled = !this.view.lines.length || !!this.busy;
+      buttons.append(next);
+    } else {
+      const place = button("va-primary va-place", this.busy || `${t.place} · ${this.money(this.view.totals.total)}`, () => this.place());
+      place.disabled = !!this.busy || !this.payment || !this.view.lines.length;
+      place.classList.toggle("va-armed", !!this.armed);
+      buttons.append(place);
+    }
+    foot.append(el("span", "va-checkout-spacer"), buttons, button("va-link va-native", t.native, () => { this.close(); this.openNative?.(); }));
+    return foot;
+  }
+
+  section(title, note) {
+    const h = el("h3", "va-checkout-sec", title);
+    if (note) h.append(el("span", null, note));
+    return h;
+  }
+
+  renderCart(main) {
+    const t = this.t;
+    main.append(this.section(t.itemsTitle, t.itemsNote));
+    if (!this.view.lines.length) return main.append(el("p", "va-checkout-note va-card", t.empty));
     const list = el("ul", "va-checkout-lines");
     for (const line of this.view.lines) {
-      const li = el("li", "va-line");
+      const li = this.mark(el("li", "va-line va-card"), `line:${line.key}`);
       li.dataset.key = line.key;
-      { // the shop's own picture first; one that fails to load is dropped, never shown broken
-        const img = el("img"); img.loading = "lazy"; li.append(img);
-        productImage(img, { sku: line.product_id, colours: Object.values(line.options || {}), fallback: line.image, alt: line.name }); }
       const info = el("div", "va-line-info");
       info.append(el("strong", null, line.name));
-      const opts = Object.values(line.options).join(" · ");
-      if (opts) info.append(el("small", null, opts));
-      info.append(el("small", null, this.money(line.unit_price)));
+      const options = Object.values(line.options || {});
+      if (options.length) {
+        const chips = el("div", "va-chips");
+        for (const o of options) chips.append(el("span", "va-chip", o));
+        info.append(chips);
+      }
+      info.append(el("small", null, t.each(this.money(line.unit_price))));
+      const side = el("div", "va-line-side");
       const step = el("div", "va-stepper");
       const minus = button("va-step", "−", () => this.edit({ op: "set_quantity", value: line.key, quantity: line.quantity - 1 }), t.less);
       minus.disabled = line.quantity <= 1;
-      const qty = el("output", null, String(line.quantity));
-      step.append(minus, qty, button("va-step", "+", () => this.edit({ op: "set_quantity", value: line.key, quantity: line.quantity + 1 }), t.more));
-      li.append(info, step, el("span", "va-line-total", this.money(line.line_total)),
-                button("va-remove", "×", () => this.edit({ op: "remove", value: line.key }), `${t.remove} ${line.name}`));
+      step.append(minus, el("output", null, String(line.quantity)),
+                  button("va-step", "+", () => this.edit({ op: "set_quantity", value: line.key, quantity: line.quantity + 1 }), t.more));
+      side.append(el("span", "va-line-total", this.money(line.line_total)), step,
+                  button("va-remove", t.remove, () => this.edit({ op: "remove", value: line.key }), `${t.remove} ${line.name}`));
+      li.append(picture(line, "va-line-pic"), info, side);
       list.append(li);
     }
-    body.append(list);
+    main.append(list);
+  }
+
+  renderCoupon() {
+    const t = this.t;
+    const card = el("div", "va-card va-coupon-card");
     const form = el("form", "va-coupon");
     const input = el("input");
     input.name = "coupon";
     input.placeholder = t.coupon;
     input.setAttribute("aria-label", t.coupon);
-    const apply = el("button", "va-secondary", t.apply);
-    form.append(input, apply);
+    form.append(input, el("button", "va-secondary", t.apply));
     form.addEventListener("submit", (e) => {
       e.preventDefault();
       if (input.value.trim()) this.edit({ op: "apply_coupon", value: input.value.trim() });
     });
-    body.append(form);
+    card.append(form);
     for (const c of this.view.coupons) {
-      const chip = el("p", "va-coupon-chip", `${c.code.toUpperCase()} −${this.money(c.discount)}`);
+      const chip = this.mark(el("p", "va-coupon-chip", `${c.code.toUpperCase()} −${this.money(c.discount)}`), `coupon:${c.code}`);
       chip.append(button("va-link", t.removeCoupon, () => this.edit({ op: "remove_coupon", value: c.code })));
-      body.append(chip);
+      card.append(chip);
     }
+    return card;
   }
 
-  renderDetails(body) {
+  /** Who and where, then how it travels: one step (the rates follow the saved address). */
+  renderShipping(main) {
     const t = this.t;
+    const who = el("section", "va-card");
+    who.append(this.section(t.whoWhere));
     const form = el("form", "va-details");
     form.noValidate = true;
-    for (const f of FIELDS) {
-      const label = el("label", null, t.fields[f]);
-      const input = el("input");
+    form.addEventListener("submit", (e) => { e.preventDefault(); this.continue(); });
+    // The postcode only when the shop asks for one (or already holds one): many never need it.
+    const fields = FIELDS.filter((f) => f !== "postcode" || this.view.needs_postcode || this.view.address.postcode);
+    for (const f of fields) {
+      const label = el("label", `va-field-${f}`, t.fields[f]);
+      const input = this.mark(el("input"), `field:${f}`);
       input.name = f;
-      input.value = this.view.address[f] || "";
-      input.autocomplete = { first_name: "given-name", last_name: "family-name", email: "email", phone: "tel",
-                             address_1: "street-address", city: "address-level2", postcode: "postal-code" }[f];
+      input.value = this.draft[f] ?? this.view.address[f] ?? "";
+      input.autocomplete = AUTOCOMPLETE[f];
       if (f === "email") input.type = "email";
       if (f === "phone") input.type = "tel";
+      input.addEventListener("input", () => { this.draft[f] = input.value; });
       label.append(input, el("small", "va-invalid"));
       form.append(label);
     }
     this.form = form;
-    body.append(form);
-  }
-
-  renderDelivery(body) {
+    who.append(form);
+    main.append(who);
     const rates = this.view.shipping_rates;
-    if (!rates.length) return body.append(el("p", "va-checkout-note", this.t.noRates));
-    const group = el("div", "va-options");
-    group.setAttribute("role", "radiogroup");
-    for (const r of rates) {
-      const card = button(`va-option${r.selected ? " selected" : ""}`, "", () => {
-        this.events.actions += 1;
-        this.load(this.api.checkout("/details", { package_id: r.package_id, rate_id: r.rate_id, payment_method: this.payment }));
-      });
-      card.setAttribute("role", "radio");
-      card.setAttribute("aria-checked", String(r.selected));
-      card.append(el("strong", null, r.name), el("span", null, r.price ? this.money(r.price) : this.t.free));
-      group.append(card);
+    if (!this.view.needs_shipping && !rates.length) return;
+    const how = el("section", "va-card");
+    how.append(this.section(t.delivery));
+    if (!rates.length) {
+      how.append(el("p", "va-checkout-note", t.noRates));
+    } else {
+      const group = el("div", "va-options");
+      group.setAttribute("role", "radiogroup");
+      group.setAttribute("aria-label", t.delivery);
+      for (const r of rates) {
+        group.append(this.option({ selected: r.selected, icon: "🚚", name: r.name, recommended: r.recommended,
+          note: [r.delivery_time, r.description].filter(Boolean).join(" · "), // the shop's words only
+          price: r.price ? this.money(r.price) : t.free, key: `rate:${r.rate_id}`, onPick: () => {
+            this.events.actions += 1;
+            this.rateHint = false;
+            this.load(this.api.checkout("/details", { package_id: r.package_id, rate_id: r.rate_id, payment_method: this.payment }));
+          } }));
+      }
+      how.append(group);
+      if (this.rateHint) how.append(this.hint(t.chooseRate, group));
     }
-    body.append(group);
+    main.append(how);
   }
 
-  renderPayment(body) {
+  /** One radio card: the icon tile, the name (and a badge only when the shop marks one), a
+   * note, the price. */
+  option({ selected, icon, name, note, price, recommended, key, onPick }) {
+    const card = this.mark(button(`va-option${selected ? " selected" : ""}`, "", onPick), key);
+    card.setAttribute("role", "radio");
+    card.setAttribute("aria-checked", String(!!selected));
+    const words = el("span", "va-option-words");
+    const title = el("strong", null, name);
+    if (recommended) title.append(el("em", "va-badge", this.t.recommended));
+    words.append(title);
+    if (note) words.append(el("small", null, note));
+    card.append(el("span", "va-radio"), el("span", "va-option-icon", icon), words, el("span", "va-option-price", price || ""));
+    return card;
+  }
+
+  hint(text, group) {
+    const hint = el("p", "va-checkout-error va-pay-hint", text);
+    hint.id = "va-pay-hint";
+    hint.setAttribute("role", "alert");
+    group.setAttribute("aria-describedby", hint.id);
+    return hint;
+  }
+
+  renderPayment(main) {
     const t = this.t;
+    const card = el("section", "va-card");
+    card.append(this.section(t.payHow));
     const group = el("div", "va-options");
     group.setAttribute("role", "radiogroup");
+    group.setAttribute("aria-label", t.payHow);
     for (const m of this.view.payment_methods) {
-      const card = button(`va-option${m === this.payment ? " selected" : ""}`, "", async () => {
-        this.events.actions += 1;
-        this.payment = m;
-        await this.load(this.api.checkout("/view", { payment_method: m }));
-      });
-      card.dataset.method = m;
-      card.setAttribute("role", "radio");
-      card.setAttribute("aria-checked", String(m === this.payment));
-      card.append(el("strong", null, t.pay[m] || m), el("small", null, t.payNote[m] || ""));
-      group.append(card);
+      const option = this.option({ selected: m === this.payment, icon: PAY_ICON[m] || "💳", name: t.pay[m] || m,
+        note: t.payNote[m] || "", key: `pay:${m}`, onPick: async () => {
+          this.events.actions += 1;
+          this.payment = m;
+          this.payHint = false;
+          await this.load(this.api.checkout("/view", { payment_method: m }));
+        } });
+      option.dataset.method = m;
+      group.append(option);
     }
-    body.append(group);
-    if (this.payHint && !this.payment) {
-      const hint = el("p", "va-checkout-error va-pay-hint", t.choosePayment);
-      hint.id = "va-pay-hint";
-      hint.setAttribute("role", "alert");
-      group.setAttribute("aria-describedby", hint.id);
-      body.append(hint);
-    }
+    card.append(group);
+    if (this.payHint && !this.payment) card.append(this.hint(t.choosePayment, group));
+    main.append(card);
   }
 
-  renderReview(body) {
+  renderReview(main) {
     const t = this.t;
     const v = this.view;
-    const list = el("ul", "va-review");
-    for (const l of v.lines) list.append(el("li", null, `${l.quantity} × ${l.name} — ${this.money(l.line_total)}`));
-    body.append(list);
+    const card = el("section", "va-card va-review");
+    card.append(this.section(t.reviewTitle, t.reviewNote));
+    const part = (title, step, ...content) => {
+      const box = el("div", "va-review-part");
+      const h = el("h4", null, title);
+      h.append(button("va-link", t.edit, () => this.go(step), `${t.edit}: ${title}`));
+      box.append(h, ...content);
+      return box;
+    };
+    const thumbs = el("ul", "va-review-items");
+    for (const l of v.lines) {
+      const li = el("li");
+      li.append(picture(l, "va-review-pic"), el("span", null, `${l.quantity} × ${l.name}`));
+      thumbs.append(li);
+    }
+    const items = part(`${t.items} (${this.count()})`, 0, thumbs);
+    items.classList.add("va-review-wide");
     const a = v.address;
-    body.append(el("p", null, `${t.deliverTo}: ${a.first_name} ${a.last_name}, ${a.address_1}, ${a.city}`));
     const rate = v.shipping_rates.find((r) => r.selected);
-    if (rate) body.append(el("p", null, `${t.shipping}: ${rate.name}`));
-    body.append(el("p", null, `${t.payWith}: ${t.pay[this.payment] || this.payment}`));
-    const place = button("va-primary va-place", this.busy || t.place, () => this.place());
-    place.disabled = !!this.busy || !this.payment;
-    place.classList.toggle("va-armed", !!this.armed);
-    body.append(place);
+    const ship = el("p");
+    for (const row of [[`${a.first_name} ${a.last_name}`.trim(), a.phone].filter(Boolean).join(" · "),
+                       [a.city, a.address_1].filter(Boolean).join("، "), rate?.name].filter(Boolean)) {
+      ship.append(el("span", null, row));
+    }
+    const pay = el("p");
+    pay.append(el("span", null, t.pay[this.payment] || this.payment));
+    card.append(items, part(t.shipTo, 1, ship), part(t.payWith, 2, pay));
+    main.append(card);
+  }
+
+  renderSide() {
+    const t = this.t;
+    const side = el("aside", "va-checkout-side");
+    side.append(this.renderSummary());
+    if (this.step === 0 && this.view.lines.length) side.append(this.renderCoupon());
+    const ask = button("va-checkout-ask", "", () => this.ask?.());
+    ask.append(el("span", "va-checkout-mark"), el("strong", null, t.ask), el("small", null, t.askExamples));
+    side.append(ask);
+    return side;
   }
 
   renderSummary() {
     const t = this.t;
     const s = this.view.totals;
+    const card = el("section", "va-card va-summary-card");
+    card.append(this.section(t.summary));
     const dl = el("dl", "va-checkout-summary");
     const row = (k, v, cls) => { dl.append(el("dt", cls, k), el("dd", cls, v)); };
-    row(t.items, this.money(s.items));
+    row(`${t.items} (${this.count()})`, this.money(s.items));
     if (s.discount) row(t.discount, `−${this.money(s.discount)}`);
     if (s.shipping != null) row(t.shipping, s.shipping ? this.money(s.shipping) : t.free);
     if (s.tax) row(t.tax, this.money(s.tax));
     row(t.total, this.money(s.total), "total");
-    return dl;
+    card.append(dl);
+    return card;
   }
 
   /** What was ordered, so the thank-you reads like a real receipt. */
@@ -374,10 +674,7 @@ export class GuidedCheckout {
     const list = el("ul", "va-done-items");
     for (const line of this.order.lines || []) {
       const li = el("li");
-      { // the shop's own picture first; one that fails to load is dropped, never shown broken
-        const img = el("img"); img.loading = "lazy"; li.append(img);
-        productImage(img, { sku: line.product_id, colours: Object.values(line.options || {}), fallback: line.image, alt: line.name }); }
-      li.append(el("span", null, line.name), el("small", null, `× ${line.quantity}`));
+      li.append(picture(line, "va-done-pic"), el("span", null, line.name), el("small", null, `× ${line.quantity}`));
       list.append(li);
     }
     return list;
@@ -405,11 +702,18 @@ export class GuidedCheckout {
         input.nextElementSibling.textContent = bad;
         ok &&= !bad;
       }
-      if (!ok) return;
+      if (!ok) return this.form.querySelector('[aria-invalid="true"]')?.focus();
       this.events.actions += 1;
       if (!(await this.load(this.api.checkout("/details", { address, payment_method: this.payment })))) return;
+      this.draft = {};
+      const v = this.view;
+      // Delivery is part of this step: when the shop offers options, one must be chosen.
+      if (v.needs_shipping && v.shipping_rates.length && !v.shipping_rates.some((r) => r.selected)) {
+        this.rateHint = true;
+        return this.render();
+      }
     }
-    if (this.step === 3 && !this.payment) return this.askPayment();
+    if (this.step === 2 && !this.payment) return this.askPayment();
     this.go(this.step + 1);
   }
 

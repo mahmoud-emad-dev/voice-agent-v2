@@ -86,7 +86,15 @@ class CheckoutView(_Frozen):
     payment_methods: tuple[str, ...]
     address: Address
     needs_shipping: bool
+    # Whether the store requires a postcode for this address's country (its own address
+    # rules; Saudi stores do by WooCommerce's default). True when unknown: an extra field
+    # costs a line, a hidden required one refuses the order.
+    needs_postcode: bool = True
     errors: tuple[str, ...] = ()
+
+    def takes(self, address: Address) -> bool:
+        """Whether the store would accept this address for an order."""
+        return address.complete and bool(address.postcode.strip() or not self.needs_postcode)
 
     def revision(self, payment_method: str) -> str:
         """A digest of what the customer confirms; it changes with any consequential detail."""

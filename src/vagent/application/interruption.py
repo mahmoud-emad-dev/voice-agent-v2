@@ -37,7 +37,9 @@ FRAME_MS = 20
 # The agent's audio heard in a microphone frame is what was due to play up to this long
 # before or after it: the room's audio source buffers up to 1 s ahead of what plays, then
 # the network and the browser add their own (measured on staging: 1-1.5 s behind).
-ECHO_WINDOW_S = (2.0, 0.3)  # (before, after)
+# 2.0 s before held the line up long after the agent's loud words, so a visitor's normal voice
+# at the end of a reply stayed under it (17 rejected runs in 16 turns).
+ECHO_WINDOW_S = (1.2, 0.3)  # (before, after)
 
 
 # Speech over the agent long enough to take over waits this long at most for its words; then
@@ -92,6 +94,10 @@ class BargeInGate:
         self._speech = 0  # speech frames in the current run
         self._silence = 0  # silent frames since the run's last speech frame
         self.rejected = 0  # speech runs that ended before they counted as a takeover
+        self._peak = -120.0  # the loudest frame of the run not yet decided
+        self._line = 0.0  # the level it had to reach at that frame
+        # The last rejected run, for the log: (speech ms, peak dBFS, line dBFS).
+        self.last_rejected: tuple[int, float, float] | None = None
 
     def playing(self, pcm: bytes, rate: int, at: float) -> None:
         """The agent's audio as sent, due to start playing at `at` (monotonic seconds)."""
@@ -134,17 +140,20 @@ class BargeInGate:
             self._held.append(frame)
             if taken:
                 continue  # the rest of this chunk is part of the takeover
-            if level_dbfs(frame) >= level:
+            db = level_dbfs(frame)
+            if db >= level:
                 self._speech += 1
                 self._silence = 0
+                if db > self._peak:
+                    self._peak, self._line = db, level
                 if self._speech >= self._min_frames:
                     self._speech = self._silence = 0  # decided: not a rejected run
+                    self._peak = -120.0
                     taken = True
             elif self._speech:
                 self._silence += 1
                 if self._silence > self._gap_frames:
-                    self.rejected += 1
-                    self._speech = self._silence = 0
+                    self._reject()
         return taken
 
     @property
@@ -160,12 +169,28 @@ class BargeInGate:
     def held(self) -> bytes:
         return b"".join(self._held) + self._pending
 
-    def reset(self) -> None:
-        if self._speech:
-            self.rejected += 1
+    def release(self) -> bytes:
+        """The agent's audio ended while a run was still undecided: the held audio, for the
+        provider (it is the visitor's words, said over the end of a reply), not a rejection."""
+        held = self.held()
         self._held.clear()
         self._pending = b""
         self._speech = self._silence = 0
+        self._peak = -120.0
+        return held
+
+    def reset(self) -> None:
+        if self._speech:
+            self._reject()
+        self._held.clear()
+        self._pending = b""
+        self._speech = self._silence = 0
+
+    def _reject(self) -> None:
+        self.rejected += 1
+        self.last_rejected = (self._speech * FRAME_MS, round(self._peak, 1), round(self._line, 1))
+        self._speech = self._silence = 0
+        self._peak = -120.0
 
 
 def level_dbfs(frame: bytes) -> float:

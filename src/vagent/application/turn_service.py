@@ -694,7 +694,7 @@ class TurnService:
                 product_ids=tuple(product_ids),
                 turn_id=turn_id,
                 page_rev=rev,
-                at_message=message_count(session),
+                at_message=session.message_count,
             )
             return session.model_copy(update={"recommendation": made})
 
@@ -1336,13 +1336,8 @@ def _recent_set(session: Session | None) -> RecentSet | None:
     made = session.recommendation if session else None
     if session is None or made is None:
         return None
-    turns_ago = max(0, message_count(session) - made.at_message) // 2
+    turns_ago = max(0, session.message_count - made.at_message) // 2
     return RecentSet(made.product_ids, turns_ago) if turns_ago <= SALIENT_TURNS else None
-
-
-def message_count(session: Session) -> int:
-    """Messages of the conversation so far, those folded into its summary included."""
-    return (session.summary.covers_messages if session.summary else 0) + len(session.messages)
 
 
 def _ui_fields(

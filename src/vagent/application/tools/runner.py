@@ -185,7 +185,9 @@ class TurnTools:
             note = {"note": "same call as earlier in this message; this is its result"}
             return "duplicate", validated, earlier | note, (), None
         try:
-            async with asyncio.timeout(max(spec.timeout_s, self.patience_s)):
+            async with asyncio.timeout(
+                max(spec.limit_s(self.context.commerce is not None), self.patience_s)
+            ):
                 output = await spec.handler(args, self.context)
         except TimeoutError:
             return (

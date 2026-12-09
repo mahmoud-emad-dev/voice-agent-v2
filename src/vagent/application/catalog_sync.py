@@ -261,8 +261,9 @@ def build_catalog(
     colors: dict[str, Color] = {}
     products = []
     parent = {c.slug: c.parent for c in snapshot.categories}
-    for rank, record in enumerate(sorted(snapshot.products, key=lambda p: p.name)):
-        product = _product(record, rank, _deepest(record.categories, parent))
+    # In name order, a stable catalog order; ties in the default listing keep it.
+    for record in sorted(snapshot.products, key=lambda p: p.name):
+        product = _product(record, _deepest(record.categories, parent))
         for value in record.options.get("Color", ()) + record.options.get("color", ()):
             slug = option_slug(value)
             colors.setdefault(slug, Color(slug=slug, name=bilingual(value)))
@@ -314,7 +315,7 @@ def _deepest(categories: tuple[str, ...], parent: dict[str, str | None]) -> str:
     return next((c for c in categories if c not in ancestors), categories[0] if categories else "")
 
 
-def _product(p: SyncedProduct, rank: int, category: str) -> Product:
+def _product(p: SyncedProduct, category: str) -> Product:
     pid = (p.sku or f"WC-{p.external_id}").upper()
     variants = [
         Variant(
@@ -365,7 +366,10 @@ def _product(p: SyncedProduct, rank: int, category: str) -> Product:
         fixture_tags=list(p.tags),
         rating=p.rating,
         rating_count=p.rating_count,
-        rank=rank,
+        # A shop has no curated rank: the default listing follows its own featured flag
+        # and ratings. (The name-order index used here put a listing in reverse
+        # alphabetical order: a request for phones led with Xiaomi.)
+        rank=0,
         featured=p.featured,
         date=p.created,
         warranty_months=0,

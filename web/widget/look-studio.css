@@ -46,21 +46,30 @@
 :host([data-look="studio"]) .forget { display: grid; place-items: center; color: #9a9a95; }
 :host([data-look="studio"]) .forget svg { display: block; width: 16px; height: 16px; }
 :host([data-look="studio"]) .forget-text { display: none; }
-/* Identity chip, centred: the mark disc (.orb) and the name block read as one pill. */
-:host([data-look="studio"]) header .orb { position: absolute; inset-inline-start: 50%; translate: calc(-50% - 52px) 0;
-  width: 34px; height: 34px; top: 12px; border-radius: 50%; background: var(--va-ink); box-shadow: 0 0 0 5px var(--va-chip); animation: none; }
+/* Identity chip: the mark disc (.orb), the name and one connection lamp as one pill. No state
+   words here (they live under the voice visual); the status line stays for screen readers. */
+:host([data-look="studio"]) header .orb { position: relative; flex: none; margin: 0; width: 34px; height: 34px; border-radius: 50%;
+  background: var(--va-ink); box-shadow: 0 0 0 3px var(--va-chip); animation: none; z-index: 1; }
 :host([data-look="studio"]) header .orb::after { content: ""; position: absolute; inset: 0; margin: auto; width: 55%; height: 55%;
   background: var(--va-orange); -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
-:host([data-look="studio"]) header > div { flex: none; position: absolute; inset-inline-start: 50%; top: 7px; translate: -36% 0;
-  height: 44px; box-sizing: border-box; padding-inline: 32px 18px; border-radius: 40px; background: var(--va-chip);
-  display: flex; flex-direction: column; justify-content: center; z-index: 0; max-width: 220px; }
-:host([data-look="studio"]:dir(rtl)) header > div { translate: 36% 0; }
-:host([data-look="studio"]:dir(rtl)) header .orb { translate: calc(50% + 52px) 0; }
-:host([data-look="studio"]) header .orb { z-index: 1; }
-:host([data-look="studio"]) h2 { font-size: 14px; line-height: 19px; font-weight: 700; letter-spacing: -.15px; color: #fff; }
-:host([data-look="studio"]) .status-row { margin: 0; gap: 5px; }
-:host([data-look="studio"]) .status { font-size: 11.5px; line-height: 16px; color: #ddd; }
-:host([data-look="studio"]) .conn { width: 7px; height: 7px; }
+:host([data-look="studio"]) header > div { order: 1; flex: 0 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 230px;
+  height: 44px; box-sizing: border-box; margin-inline: auto; padding-inline: 5px 14px; border-radius: 40px; background: var(--va-chip); }
+:host([data-look="studio"]) h2 { min-width: 0; font-size: 14px; line-height: 19px; font-weight: 700; letter-spacing: -.15px; color: #fff; }
+:host([data-look="studio"]) .status-row { margin: 0; flex: none; }
+:host([data-look="studio"]) .status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* The lamp: lit in the view's lamp colour while connected; the shared shapes say the rest. */
+:host([data-look="studio"]) { --va-lamp: #2dd4bf; }
+:host([data-look="studio"]) .conn { width: 8px; height: 8px; }
+:host([data-look="studio"][data-conn="ready"]) .conn { background: var(--va-lamp);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--va-lamp) 18%, transparent), 0 0 9px color-mix(in srgb, var(--va-lamp) 60%, transparent); }
+/* Exactly in the header's middle (a phone keeps it in the row). It never reaches the controls on
+   either side: a longer name is cut short instead (--va-head-side: the wider side's controls). */
+@media (min-width: 641px) {
+  :host([data-look="studio"]) { --va-head-side: 140px; }
+  :host([data-look="studio"]) header > div { position: absolute; left: 50%; top: 50%; translate: -50% -50%; margin: 0;
+    max-width: min(320px, calc(100% - 2 * var(--va-head-side))); }
+  :host([data-look="studio"][data-view="expanded"]) { --va-head-side: 260px; }
+}
 :host([data-look="studio"]) .langs { order: 5; margin-inline-start: auto; border: 0; border-radius: 30px; background: #343434; padding: 3px; color: #ccc; }
 :host([data-look="studio"]) .langs button { min-width: 30px; height: 26px; border-radius: 30px; padding: 0 6px; font: 650 11px/26px var(--va-font); }
 :host([data-look="studio"]) .langs button[lang="ar"] { font-size: 14px; }
@@ -149,38 +158,100 @@
   -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
 :host([data-look="studio"]) .mic[aria-pressed="true"] { background: var(--va-orange); color: #fff; border-color: transparent; }
 
-/* ---- expanded: header on top, the voice band at the bottom above the composer -------- */
+/* ---- expanded: the agent's own space ----------------------------------------------------
+   One warm light family in clear steps: the frame, the chat sheet (rounded top) on it, white
+   cards on the sheet, and the voice console along the whole bottom edge. The console's top
+   edge runs through the disc's centre: the disc sits half above it, the wave along it, the
+   state in one pill under it, and the composer under that. */
 :host([data-look="studio"]) .stage { --va-stage-cy: 74px; }
-/* Workspace dock: a compact dark capsule — wave both sides, the // disc, mute and end, state under it. */
-:host([data-look="studio"][data-view="expanded"]) .stage { --va-stage-cy: var(--va-ws-dock-cy); order: 6; flex: none; align-self: center;
-  width: min(var(--va-ws-dock-w), calc(100% - 40px)); height: var(--va-ws-dock-h); margin: 6px auto 0; border-radius: calc(var(--va-ws-dock-h) / 2);
-  box-shadow: 0 10px 28px #15151526; animation: fade-in var(--va-ws-motion) ease; }
-:host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end), :host([data-look="studio"][data-view="expanded"]) .stage-orb::after, :host([data-look="studio"][data-view="expanded"]) .stage-orb::before { top: var(--va-stage-cy); }
-:host([data-look="studio"][data-view="expanded"]) .stage-orb::after { width: 44px; height: 44px; }
-:host([data-look="studio"][data-view="expanded"]) .stage-orb::before { width: 20px; height: 16px; }
-:host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end) { width: 32px; height: 32px; }
-:host([data-look="studio"][data-view="expanded"]) .stage .vc-mute { inset-inline-start: calc(50% - 80px); }
-:host([data-look="studio"][data-view="expanded"]) .stage .vc-end { inset-inline-end: calc(50% - 80px); }
-:host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 6px; font-size: 11.5px; color: #e9e9e5; }
-:host([data-look="studio"][data-view="expanded"]) .panel > form { width: min(var(--va-ws-column), calc(100% - 2 * var(--va-ws-pad))); box-sizing: border-box;
-  align-self: center; margin: 8px auto 12px; }
-:host([data-look="studio"][data-view="expanded"]) :is(.panel, header) { background: var(--va-canvas); }
-:host([data-look="studio"][data-view="expanded"]) header { color: var(--va-ink); border-block-end: 1px solid var(--va-hair); }
+:host([data-look="studio"]) {
+  --va-ws-w: min(88vw, 1360px); --va-ws-h: min(93vh, 980px); --va-ws-column: 1080px;
+  --va-ws-frame: #e9e9e7; --va-ws-sheet: #fafafa; --va-ws-tray: #f1f1ef; --va-ws-console: #e6e6e4; --va-ws-edge: #dcdcda;
+  --va-ws-console-cy: 60px; --va-ws-composer: 760px; }
+:host([data-look="studio"][data-view="expanded"]) :is(.panel, header) { background: var(--va-ws-frame); }
+:host([data-look="studio"][data-view="expanded"]) header { color: var(--va-ink); border: 0; }
 :host([data-look="studio"][data-view="expanded"]) :is(.close, .minimise, .expand) { color: var(--va-ink); }
 :host([data-look="studio"][data-view="expanded"]) :is(.close, .minimise, .expand, .forget):hover { background: #1515150a; }
-:host([data-look="studio"][data-view="expanded"]) header > div { background: #fff; box-shadow: 0 4px 16px #2828200d; }
-:host([data-look="studio"][data-view="expanded"]) header .orb { box-shadow: 0 0 0 5px #fff; }
-:host([data-look="studio"][data-view="expanded"]) h2 { color: var(--va-ink); }
-:host([data-look="studio"][data-view="expanded"]) .status { color: var(--va-muted); }
-:host([data-look="studio"][data-view="expanded"]) .langs { background: #eaeae7; color: #666660; }
+:host([data-look="studio"][data-view="expanded"]) .langs { background: #dddddb; color: #5f5b55; }
 :host([data-look="studio"][data-view="expanded"]) .handle { display: none; }
-:host([data-look="studio"][data-view="expanded"]) form { padding-top: 4px; }
-:host([data-look="studio"][data-view="expanded"]) .panel > form textarea { padding-block: 7px; font-size: 14px; }
+/* The chip turns white with a warm edge, the lamp orange, and the mark breathes a soft orange
+   halo: the agent is present in its own space. */
+:host([data-look="studio"][data-view="expanded"]) { --va-chip: #fff; --va-lamp: #ff7a3d; }
+:host([data-look="studio"][data-view="expanded"]) h2 { color: var(--va-ink); font-size: 15px; }
+:host([data-look="studio"][data-view="expanded"]) header > div { box-shadow: 0 0 0 1px rgb(255 89 23 / 0.18), 0 4px 18px rgb(255 89 23 / 0.13); }
+:host([data-look="studio"][data-view="expanded"]) header .orb { animation: va-halo 2.4s ease-in-out infinite;
+  box-shadow: 0 0 0 3px var(--va-chip), 0 0 0 5px rgb(255 89 23 / 0.33), 0 0 18px 4px rgb(255 89 23 / 0.42); }
+@keyframes va-halo { 50% { box-shadow: 0 0 0 3px var(--va-chip), 0 0 0 6px rgb(255 89 23 / 0.5), 0 0 26px 8px rgb(255 89 23 / 0.6); } }
+
+/* The chat sheet; while voice is on its foot runs under the console, the last line kept clear. */
+:host([data-look="studio"][data-view="expanded"]) .log { background: var(--va-ws-sheet); margin: 4px 14px 0; border-radius: 28px 28px 0 0;
+  border: 1px solid #fff; border-block-end: 0; box-shadow: 0 1px 2px #2828200d, 0 8px 24px #2828200d;
+  padding: 18px max(28px, calc((100% - var(--va-ws-column)) / 2)) 16px; }
+:host([data-look="studio"][data-view="expanded"]) .panel:has(> .stage:not([hidden])) > .log { padding-block-end: calc(var(--va-ws-console-cy) + 24px); }
+/* Voice off: the sheet is a whole card, the talk button between it and the composer. */
+:host([data-look="studio"][data-view="expanded"]) .panel:has(> .stage[hidden]) > .log { border-radius: 28px; border-block-end: 1px solid #fff; margin-block-end: 4px; }
+:host([data-look="studio"][data-view="expanded"]) .msg.assistant { background: #fff; border: 1px solid #ece9e2; border-radius: 18px;
+  padding: 12px 16px; padding-inline-start: 50px; box-shadow: 0 1px 3px #2828200a; max-width: min(900px, 100%); box-sizing: border-box; }
+:host([data-look="studio"][data-view="expanded"]) .msg.assistant::before { inset-inline-start: 12px; top: 11px; }
+:host([data-look="studio"][data-view="expanded"]) .msg.assistant::after { inset-inline-start: 19px; top: 19px; }
+
+/* The console: transparent down to the disc's centre, then its own surface with a lit edge. */
+:host([data-look="studio"][data-view="expanded"]) .stage { --va-stage-cy: var(--va-ws-console-cy); order: 6; flex: none; align-self: stretch;
+  position: relative; z-index: 3; width: auto; height: calc(var(--va-ws-console-cy) * 2 + 12px); margin: calc(-1 * var(--va-ws-console-cy)) 0 0;
+  border-radius: 0; overflow: visible; box-shadow: none; color: var(--va-ink);
+  --va-viz-agent: 232 74 10; --va-viz-visitor: 74 68 62; --va-viz-glow: 7;
+  background:
+    radial-gradient(260px 70px at 50% var(--va-ws-console-cy), rgb(255 89 23 / 0.17), transparent 70%),
+    linear-gradient(transparent calc(var(--va-ws-console-cy) - 1px), #d9d5cc calc(var(--va-ws-console-cy) - 1px) var(--va-ws-console-cy),
+      #fff var(--va-ws-console-cy) calc(var(--va-ws-console-cy) + 1px), #f3f3f1 calc(var(--va-ws-console-cy) + 1px), var(--va-ws-console)); }
+:host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end),
+:host([data-look="studio"][data-view="expanded"]) .stage-orb::after, :host([data-look="studio"][data-view="expanded"]) .stage-orb::before { top: var(--va-stage-cy); }
+:host([data-look="studio"][data-view="expanded"]) .stage-orb::after { width: 44px; height: 44px;
+  box-shadow: 0 0 0 4px #fff, 0 0 0 7px rgb(255 89 23 / 0.25), 0 0 30px 6px rgb(255 89 23 / 0.4), 0 6px 18px #28282033; }
+:host([data-look="studio"][data-view="expanded"][data-speaker="visitor"]:not([data-phase="speaking"])) .stage-orb::after {
+  box-shadow: 0 0 0 4px #fff, 0 0 0 calc(7px + var(--va-level, 0) * 12px) rgb(74 68 62 / 0.14), 0 0 24px 4px rgb(255 89 23 / 0.25), 0 6px 18px #28282033; }
+:host([data-look="studio"][data-view="expanded"]:is([data-speaker="agent"], [data-phase="speaking"])) .stage-orb::after {
+  box-shadow: 0 0 0 4px #fff, 0 0 0 calc(7px + var(--va-level, 0) * 14px) rgb(255 89 23 / 0.3), 0 0 30px 8px rgb(255 89 23 / 0.45), 0 6px 18px #28282033; }
+:host([data-look="studio"][data-view="expanded"]) .stage-orb::before { width: 20px; height: 16px; }
+:host([data-look="studio"][data-view="expanded"]) .stage :is(.vc-mute, .vc-end) { width: 44px; height: 44px; box-shadow: 0 2px 8px #2828201f; }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-mute { inset-inline-start: calc(50% - 104px); }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-end { inset-inline-end: calc(50% - 104px); background: var(--va-ink); color: #fff; }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-end:hover { background: #333; }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-mute:not([aria-pressed="true"]) { background: #fff; color: var(--va-ink); }
+:host([data-look="studio"][data-view="expanded"]) .stage .vc-mute:not([aria-pressed="true"]):hover { background: #f4f2ee; }
+:host([data-look="studio"][data-view="expanded"]) .vc-end::after { font-size: 28px; }
+/* The state: one pill under the disc, its live dot in the state's colour. */
+:host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 8px; inset-inline: 0; margin-inline: auto; width: fit-content;
+  display: flex; align-items: center; gap: 7px; padding: 4px 12px 5px; border: 1px solid #ffd2bd; border-radius: 999px;
+  background: #fff8f4; color: #b8410f; font-size: 12.5px; box-shadow: 0 1px 3px #2828200f; }
+:host([data-look="studio"][data-view="expanded"]) .stage-label:empty { display: none; }
+:host([data-look="studio"][data-view="expanded"]) .stage-label::before { content: ""; width: 7px; height: 7px; border-radius: 50%; flex: none;
+  background: var(--va-state, var(--va-orange)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--va-state, var(--va-orange)) 18%, transparent);
+  animation: va-live 1.2s ease-in-out infinite; }
+@keyframes va-live { 50% { box-shadow: 0 0 0 6px transparent; scale: 1.25; } }
+:host([data-look="studio"][data-view="expanded"]:is([data-phase="listening"], [data-phase="hearing"])) { --va-state: #e8590c; }
+:host([data-look="studio"][data-view="expanded"][data-phase="thinking"]) { --va-state: #f0a31a; }
+:host([data-look="studio"][data-view="expanded"]:is([data-phase="opening"], [data-phase="reconnecting"], [data-muted="true"])) { --va-state: #a39e96; }
+
+/* The composer: on the console, a raised white field with send inside its end. */
+:host([data-look="studio"][data-view="expanded"]) .panel > form { order: 7; position: relative; z-index: 3; align-self: stretch; width: auto;
+  --va-ws-form-top: 2px; margin: 0; padding: var(--va-ws-form-top) max(24px, calc((100% - var(--va-ws-composer)) / 2)) 20px;
+  border: 0; border-radius: 0; box-shadow: none; background: var(--va-ws-console); }
+:host([data-look="studio"][data-view="expanded"]) .panel:has(> .stage[hidden]) > form { --va-ws-form-top: 14px; border-block-start: 1px solid #fff;
+  box-shadow: 0 -1px 0 #d9d5cc; }
+:host([data-look="studio"][data-view="expanded"]) .panel > form textarea { min-height: 52px; padding: 14px 20px; padding-inline-end: 60px;
+  border: 1px solid #ddd9d1; border-radius: 999px; background: #fff; font-size: 15px; box-shadow: 0 2px 10px #2828200f; }
+:host([data-look="studio"][data-view="expanded"]) .panel > form textarea:focus-visible { border-color: #85857e; outline: none; }
+:host([data-look="studio"][data-view="expanded"]) .panel > form .send { position: absolute; top: calc(var(--va-ws-form-top) + 6px);
+  inset-inline-end: calc(max(24px, (100% - var(--va-ws-composer)) / 2) + 6px); width: 40px; height: 40px; }
+@media (prefers-reduced-motion: reduce) {
+  :host([data-look="studio"][data-view="expanded"]) :is(header .orb, .stage-label::before) { animation: none; }
+}
 
 /* ---- compact: a dark capsule — expand, controls, live bars, state, orange disc ------------ */
 :host([data-look="studio"]) .pill { padding: 0 8px; gap: 7px; border: 0; border-radius: 44px; background: var(--va-ink); color: #fff;
   -webkit-backdrop-filter: none; backdrop-filter: none; box-shadow: 0 12px 34px #0003; }
-:host([data-look="studio"]) .pill-open { order: 2; gap: 10px; }
+:host([data-look="studio"]) .pill-open { order: 2; gap: 10px; justify-content: center; } /* disc, words and bars as one group, centred */
 :host([data-look="studio"]) .pill-open:focus-visible { outline-offset: -2px; border-radius: 40px; }
 :host([data-look="studio"]) .pill :is(.vc-mute, .vc-end) { order: 1; width: 38px; height: 38px; }
 :host([data-look="studio"]) .pill .vc-end { order: 0; }
@@ -237,8 +308,6 @@
   background: #fff; color: var(--va-ink); font-weight: 700; font-size: 13px; }
 :host([data-look="studio"][data-view="expanded"]) .card button:hover { border-color: var(--va-ink); }
 :host([data-look="studio"][data-view="expanded"]) .card button.primary { background: var(--va-ink); border-color: var(--va-ink); color: #fff; }
-:host([data-look="studio"][data-view="expanded"]) .card.mini { flex-basis: 148px; }
-:host([data-look="studio"][data-view="expanded"]) .card.mini button { width: 100%; }
 :host([data-look="studio"][data-view="expanded"]) .msg.note { font-size: 12px; color: #6b6b66; }
 :host([data-look="studio"][data-view="expanded"]) .msg.note::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--va-orange); flex: none; }
 
@@ -280,9 +349,9 @@
 :host([data-look="studio"]) header .orb::after { transition: scale 90ms linear; }
 :host([data-look="studio"]:is([data-speaker="agent"], [data-phase="speaking"])) header .orb::after { scale: calc(1 + var(--va-level, 0) * 0.4); }
 :host([data-look="studio"]:is([data-speaker="agent"], [data-phase="speaking"])) header .orb {
-  box-shadow: 0 0 0 5px var(--va-chip), 0 0 0 calc(5px + var(--va-level, 0) * 5px) rgb(255 89 23 / 0.45); }
+  box-shadow: 0 0 0 3px var(--va-chip), 0 0 0 calc(3px + var(--va-level, 0) * 5px) rgb(255 89 23 / 0.45); }
 :host([data-look="studio"][data-speaker="visitor"]:not([data-phase="speaking"])) header .orb {
-  box-shadow: 0 0 0 5px var(--va-chip), 0 0 0 calc(5px + var(--va-level, 0) * 4px) rgb(255 255 255 / 0.3); }
+  box-shadow: 0 0 0 3px var(--va-chip), 0 0 0 calc(3px + var(--va-level, 0) * 4px) rgb(255 255 255 / 0.3); }
 :host([data-look="studio"][data-muted="true"]) header .orb::after { scale: 1; opacity: .5; }
 @media (prefers-reduced-motion: reduce) {
   :host([data-look="studio"]) .launcher::before, :host([data-look="studio"]) .launcher::after, :host([data-look="studio"]) header .orb::after { animation: none; transition: none; }
@@ -394,13 +463,9 @@
 :host([data-look="studio"][data-muted]:not([data-phase="speaking"])) .pill-open::before { opacity: .35; }
 @media (prefers-reduced-motion: reduce) { :host([data-look="studio"]) .pill-open::before { transition: none; } }
 
-/* ---- header: controls, then the identity chip (disc + name block) in the row, no overlap -- */
+/* ---- header: the controls in one row around the identity chip ------------------------------ */
 :host([data-look="studio"]) header { display: flex; align-items: center; padding: 0 12px; }
-:host([data-look="studio"]) header .orb { position: relative; inset: auto; top: auto; translate: none !important; flex: none; order: 0;
-  margin-inline-start: auto; margin-inline-end: -40px; }
-:host([data-look="studio"]) header > div { position: relative; inset: auto; top: auto; translate: none !important; order: 1; flex: 0 1 auto;
-  min-width: 0; max-width: 230px; padding-inline: 48px 18px; }
-:host([data-look="studio"]) header h2, :host([data-look="studio"]) .status { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:host([data-look="studio"]) header h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---- voice first: one big talk button on the dark top while voice is off ------------------ */
 .talk-cta[hidden] { display: none !important; }
@@ -415,17 +480,11 @@
 
 /* ---- expanded: nearly the whole page, docked above the launcher; products as a grid -- */
 :host([data-look="studio"]) { --va-panel-w-xl: min(1100px, calc(100vw - 48px)); }
-@media (min-width: 641px) {
-  :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: 40px; }
-  :host([data-look="studio"][data-view="expanded"]) .strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); overflow: visible; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini { flex: none; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini img { height: 140px; object-fit: contain; }
-}
 
 /* ---- polish: one talk control (the big one), quiet focus, welcome rhythm, readable type ---- */
 :host([data-look="studio"]) .welcome-talk { display: none; }
 :host([data-look="studio"]) .talk-cta { box-shadow: 0 6px 18px rgb(255 89 23 / 0.28); }
-:host([data-look="studio"][data-view="expanded"]) .talk-cta { align-self: center; width: min(420px, calc(100% - 40px)); margin: 6px auto 24px; }
+:host([data-look="studio"][data-view="expanded"]) .talk-cta { align-self: center; width: min(420px, calc(100% - 40px)); margin: 10px auto 16px; }
 :host([data-look="studio"]) .pill-open:focus-visible { outline: 1.5px solid rgb(255 255 255 / 0.45); }
 :host([data-look="studio"]) .pill-open::before { height: 30px; background-size: 4px calc(22% + var(--l) * 40%), 4px calc(22% + var(--l) * 75%),
   4px calc(22% + var(--l) * 58%), 4px calc(22% + var(--l) * 78%), 4px calc(22% + var(--l) * 48%), 4px calc(22% + var(--l) * 70%), 4px calc(22% + var(--l) * 35%); }
@@ -436,15 +495,7 @@
 :host([data-look="studio"]) .msg.assistant { font-size: 15px; line-height: 1.75; color: var(--va-ink); }
 :host([data-look="studio"]) .msg.user { font-size: 14.5px; line-height: 1.6; font-weight: 500; }
 :host([data-look="studio"]) textarea::placeholder { color: #6f6f6a; }
-:host([data-look="studio"]) .status { color: #e4e4e0; }
 @media (min-width: 641px) {
-  :host([data-look="studio"][data-view="expanded"]) .log { padding-inline: max(var(--va-ws-pad), calc((100% - var(--va-ws-column)) / 2)); padding-block: 14px 8px; }
-  :host([data-look="studio"][data-view="expanded"]) .strip { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 12px; padding: 2px; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini { padding: 10px; display: flex; flex-direction: column; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini > div { display: flex; flex-direction: column; gap: 2px; flex: 1; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions { margin-top: auto; padding-top: 8px; flex-wrap: nowrap; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions button { flex: 1; width: auto; height: 32px; padding: 0 8px; font-size: 12.5px; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini .ws-card-add { background: var(--va-ink); border-color: var(--va-ink); color: #fff; }
   :host([data-look="studio"][data-view="expanded"]) .talk-cta { width: min(360px, calc(100% - 40px)); }
   :host([data-look="studio"]) { --va-compact-h: 64px; }
 }
@@ -464,19 +515,233 @@
   :host([data-look="studio"][data-view="expanded"]) .expand:hover { border-color: var(--va-ink); background: #fff; }
   :host([data-look="studio"][data-view="expanded"]) .forget { order: -3; margin-inline-end: 6px; }
   :host([data-look="studio"][data-view="expanded"]) .mic { display: none; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini img { width: 100%; height: 132px; object-fit: contain; background: var(--va-canvas); }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions button { white-space: nowrap; }
 }
+/* ---- the side panel's products: one row of at most three smaller cards (two when there are
+   two), never a sideways scroll; a fourth or later card is left to the workspace and the page. */
+:host([data-look="studio"]:not([data-view="expanded"])) .strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px;
+  overflow: visible; padding: 0; }
+:host([data-look="studio"]:not([data-view="expanded"])) .strip:has(> .card:nth-child(2):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:host([data-look="studio"]:not([data-view="expanded"])) .strip > .card:nth-child(n + 4) { display: none; }
+:host([data-look="studio"]:not([data-view="expanded"])) .card.mini { min-width: 0; margin: 0; padding: 8px; }
+:host([data-look="studio"]:not([data-view="expanded"])) .card.mini img { width: 100%; height: 64px; object-fit: contain; background: #fff; }
+:host([data-look="studio"]:not([data-view="expanded"])) .card.mini strong { font-size: 12px; line-height: 1.3; }
+:host([data-look="studio"]:not([data-view="expanded"])) .card.mini .price { font-size: 12px; }
+:host([data-look="studio"]:not([data-view="expanded"])) .card.mini button { height: 26px; padding: 0 8px; font-size: 11.5px; }
+/* ---- expanded products: a tray of white cards, at most three a row, never a sideways scroll.
+   The count sets the columns: 1 -> one card, 2 or 4 -> two, 3, 5 or 6 -> three. */
 @media (min-width: 641px) {
-  :host([data-look="studio"][data-view="expanded"]) .strip { width: 100%; box-sizing: border-box; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
-  /* Cards a reasonable size, so the conversation stays in sight beside them. */
-  :host([data-look="studio"][data-view="expanded"]) .card.mini { padding: 8px; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini img { height: 96px; }
+  :host([data-look="studio"][data-view="expanded"]) .strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+    overflow: visible; width: 100%; max-width: 900px; box-sizing: border-box; padding: 12px; border: 1px solid #e6e2da; border-radius: 20px;
+    background: var(--va-ws-tray); }
+  :host([data-look="studio"][data-view="expanded"]) .strip:has(> .card:nth-child(2):last-child),
+  :host([data-look="studio"][data-view="expanded"]) .strip:has(> .card:nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); max-width: 620px; }
+  :host([data-look="studio"][data-view="expanded"]) .strip:has(> .card:only-child) { grid-template-columns: 1fr; max-width: 300px; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini { flex: none; display: flex; flex-direction: column; margin: 0; padding: 8px; border-radius: 14px;
+    box-shadow: 0 1px 2px #2828200f, 0 4px 14px #28282012; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini img { width: 100%; height: 104px; object-fit: contain; background: #fff; mix-blend-mode: normal; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini > div { display: flex; flex-direction: column; gap: 2px; flex: 1; }
   :host([data-look="studio"][data-view="expanded"]) .card.mini strong { font-size: 13.5px; }
-  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions button { height: 30px; font-size: 12px; }
-  :host([data-look="studio"][data-view="expanded"]) .stage-label { inset-block-end: 4px; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions { margin-top: auto; padding-top: 8px; flex-wrap: nowrap; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini .card-actions button { flex: 1; width: auto; height: 30px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+  :host([data-look="studio"][data-view="expanded"]) .card.mini .ws-card-add { background: var(--va-ink); border-color: var(--va-ink); color: #fff; }
 }
 /* The chat composer's form look stays on the composer, not on the checkout's own forms. */
 :host([data-look="studio"]) :is(.va-checkout, .va-comparison) form { order: 0; margin: 12px 0 4px; padding: 0; background: none; border: 0;
   border-radius: 0; box-shadow: none; width: auto; }
 :host([data-look="studio"]) .va-checkout form.va-details { display: grid; } /* its two columns, not the composer's row */
+
+/* ---- the guided checkout: a light header with the steps, a warm tray of white cards with the
+   order beside it, a white footer with Back and Continue in the middle. ---- */
+:host([data-look="studio"]) dialog.va-checkout {
+  --co-ink: #282820; --co-mute: #77726a; --co-frame: #ece9e2; --co-tray: #f3f1ec; --co-line: #e4e0d8; --co-soft: #fff8f4; --co-ok: #2e9e6b;
+  background: var(--co-frame); color: var(--co-ink); border-radius: 30px; font: 14px/1.5 var(--va-font);
+  box-shadow: 0 40px 90px #28282045, 0 0 0 1px #ffffff90 inset; }
+:host([data-look="studio"]) dialog.va-checkout[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+@media (min-width: 601px) {
+  /* Bigger than before, still beside the assistant (the room --va-beside leaves), never over it. */
+  :host([data-look="studio"]) dialog.va-checkout, :host([data-look="studio"]) dialog.va-checkout[dir="rtl"] {
+    width: min(1260px, calc(100vw - 2 * var(--va-co-gap) - var(--va-beside, 0px)));
+    height: min(850px, calc(100dvh - var(--va-site-top, 0px) - 2 * var(--va-co-gap))); min-height: 0; max-height: none; }
+}
+/* header: one light piece; the title in the middle, the secure note and the X at its two ends */
+:host([data-look="studio"]) .va-checkout-head { position: relative; display: block; padding: 18px 28px 0;
+  background: linear-gradient(#fdfcfa, #f7f5f0); border-block-end: 1px solid var(--co-line); }
+:host([data-look="studio"]) .va-checkout-title { justify-content: center; gap: 12px; padding-inline: 190px; }
+:host([data-look="studio"]) .va-checkout-mark { display: block; position: relative; flex: none; width: 38px; height: 38px; border-radius: 12px;
+  background: var(--co-ink); box-shadow: 0 0 18px #ff591740; }
+:host([data-look="studio"]) .va-checkout-mark::after { content: ""; position: absolute; inset: 0; margin: auto; width: 46%; height: 40%;
+  background: var(--va-orange); -webkit-mask: var(--va-mark) center / contain no-repeat; mask: var(--va-mark) center / contain no-repeat; }
+:host([data-look="studio"]) .va-checkout-head h2 { font-size: 21px; font-weight: 800; line-height: 1.3; color: var(--co-ink); }
+:host([data-look="studio"]) .va-checkout-title small { margin-top: 2px; font-size: 12px; font-weight: 500; color: var(--co-mute); }
+:host([data-look="studio"]) .va-checkout .va-checkout-x { position: absolute; top: 18px; inset-inline-end: 24px; width: 40px; height: 40px;
+  border: 1px solid var(--co-line) !important; background: #fff !important; color: var(--co-ink) !important; font-size: 22px; font-weight: 300;
+  box-shadow: 0 2px 6px #2828200f; }
+:host([data-look="studio"]) .va-checkout .va-checkout-x:hover { border-color: var(--co-ink) !important; }
+:host([data-look="studio"]) .va-checkout-secure { position: absolute; top: 28px; inset-inline-start: 28px; margin: 0; display: flex; align-items: center;
+  gap: 6px; font-size: 12.5px; color: var(--co-mute); }
+:host([data-look="studio"]) .va-checkout-secure::before { content: ""; width: 11px; height: 13px; background: var(--co-ok);
+  -webkit-mask: var(--co-lock) center / contain no-repeat; mask: var(--co-lock) center / contain no-repeat; }
+:host([data-look="studio"]) dialog.va-checkout { --co-lock: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 11 13'%3E%3Cpath d='M2.5 5V3.5a3 3 0 0 1 6 0V5H10a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H1a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm1.5 0h3V3.5a1.5 1.5 0 0 0-3 0z'/%3E%3C/svg%3E"); }
+/* steps: four numbers on a track whose fill follows the progress */
+:host([data-look="studio"]) .va-checkout-steps { position: relative; display: grid; grid-template-columns: repeat(4, 1fr); gap: 0; max-width: 820px;
+  margin: 18px auto 0; padding: 0 0 16px; font-size: 13.5px; font-weight: 600; color: var(--co-mute); }
+:host([data-look="studio"]) .va-checkout-steps::before, :host([data-look="studio"]) .va-checkout-steps::after { content: ""; position: absolute;
+  top: 17px; inset-inline-start: 12.5%; height: 4px; border-radius: 4px; width: 75%; background: #e2ddd3; }
+:host([data-look="studio"]) .va-checkout-steps::after { width: calc(75% * var(--va-progress, 0)); background: linear-gradient(90deg, var(--co-ink), var(--va-orange));
+  box-shadow: 0 0 12px #ff591766; transition: width .5s ease; }
+:host([data-look="studio"]) dialog.va-checkout[dir="rtl"] .va-checkout-steps::after { background: linear-gradient(270deg, var(--co-ink), var(--va-orange)); }
+:host([data-look="studio"]) .va-checkout-steps li { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center;
+  padding: 0; border: 0; text-align: center; }
+:host([data-look="studio"]) .va-checkout .va-checkout-steps .va-step-dot { display: grid; place-items: center; box-sizing: border-box; width: 38px; height: 38px;
+  margin: 0 0 8px; padding: 0; border-radius: 50%; border: 2px solid #ddd8ce; background: #fff; color: var(--co-mute); font: 800 15px/1 var(--va-font);
+  transition: background .3s, border-color .3s, box-shadow .3s; }
+:host([data-look="studio"]) .va-checkout-steps li.done { color: var(--co-ink); }
+:host([data-look="studio"]) .va-checkout .va-checkout-steps li.done .va-step-dot { order: 0; background: var(--co-ink); border-color: var(--co-ink); color: #fff; }
+:host([data-look="studio"]) .va-checkout .va-checkout-steps li.done .va-step-dot:hover { box-shadow: 0 0 0 5px #28282018; }
+:host([data-look="studio"]) .va-checkout-steps li.current { color: var(--va-orange); font-weight: 700; }
+:host([data-look="studio"]) .va-checkout .va-checkout-steps li.current .va-step-dot { background: var(--va-orange); border-color: var(--va-orange); color: #fff;
+  box-shadow: 0 0 0 6px #ff591726, 0 6px 16px #ff591755; }
+:host([data-look="studio"]) .va-checkout-steps small { margin-top: 2px; font-size: 11.5px; font-weight: 500; color: var(--co-mute); }
+/* body: the work on the tray (it scrolls), the order beside it */
+:host([data-look="studio"]) .va-checkout-body { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 20px; padding: 22px 28px 0;
+  overflow: hidden; background: var(--co-frame); }
+:host([data-look="studio"]) :is(.va-checkout-main, .va-checkout-side) { display: flex; flex-direction: column; gap: 14px; min-height: 0;
+  overflow: auto; padding: 2px 4px 24px; margin-inline: -4px; }
+:host([data-look="studio"]) .va-checkout-main { -webkit-mask: linear-gradient(#000 calc(100% - 28px), transparent); mask: linear-gradient(#000 calc(100% - 28px), transparent); }
+:host([data-look="studio"]) .va-card { background: #fff; border: 1px solid #fff; border-radius: 20px; padding: 16px 18px;
+  box-shadow: 0 1px 2px #2828200d, 0 6px 20px #2828200b; }
+:host([data-look="studio"]) .va-checkout-sec { display: flex; align-items: baseline; gap: 8px; margin: 0 0 12px; font-size: 15px; font-weight: 800; }
+:host([data-look="studio"]) .va-checkout-main > .va-checkout-sec { margin: 0 4px; }
+:host([data-look="studio"]) .va-checkout-sec span { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--co-mute); }
+:host([data-look="studio"]) .va-checkout-sec span::before { content: "· "; }
+/* cart lines: big cards, the picture on a tray, the quantity as a pill */
+:host([data-look="studio"]) .va-checkout-lines { display: grid; gap: 14px; }
+:host([data-look="studio"]) .va-line { grid-template-columns: 104px minmax(0, 1fr) auto; gap: 16px; padding: 16px 18px; border: 1px solid #fff; }
+:host([data-look="studio"]) .va-line-pic { width: 104px; height: 104px; box-sizing: border-box; padding: 8px; border-radius: 16px; background: var(--co-tray); }
+:host([data-look="studio"]) .va-line-pic img { mix-blend-mode: multiply; }
+:host([data-look="studio"]) .va-line-info strong { font-size: 16.5px; font-weight: 800; line-height: 1.35; }
+:host([data-look="studio"]) .va-chips { gap: 6px; margin: 6px 0 8px; }
+:host([data-look="studio"]) .va-chip { padding: 3px 10px; font-size: 12px; background: var(--co-tray); color: #555048; }
+:host([data-look="studio"]) .va-line-info small { font-size: 13px; color: var(--co-mute); }
+:host([data-look="studio"]) .va-line-side { gap: 10px; }
+:host([data-look="studio"]) .va-line-total { font-size: 18px; font-weight: 800; }
+:host([data-look="studio"]) .va-stepper { gap: 4px; padding: 3px; border: 0; border-radius: 99px; background: var(--co-tray); }
+:host([data-look="studio"]) .va-checkout .va-step { width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%;
+  background: #fff; font-size: 17px; box-shadow: 0 1px 3px #2828201f; }
+:host([data-look="studio"]) .va-checkout .va-step:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--co-ink); }
+:host([data-look="studio"]) .va-stepper output { width: 34px; font-size: 15px; font-weight: 700; }
+:host([data-look="studio"]) .va-checkout .va-remove { font-size: 12.5px; color: var(--co-mute); text-underline-offset: 3px; }
+/* fields */
+:host([data-look="studio"]) .va-checkout form.va-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 16px; margin: 0; }
+:host([data-look="studio"]) .va-details label { gap: 6px; font-size: 13px; font-weight: 700; color: #3d3a35; }
+:host([data-look="studio"]) .va-checkout input { height: 48px; box-sizing: border-box; padding: 0 14px; border: 1.5px solid var(--co-line); border-radius: 14px;
+  background: #f8f7f4; color: var(--co-ink); font: 500 15px var(--va-font); transition: border-color .2s, box-shadow .2s, background .2s; }
+:host([data-look="studio"]) .va-details input { flex: none; width: 100%; min-width: 0; }
+:host([data-look="studio"]) .va-details .va-field-address_1 { grid-column: auto; } /* city and street side by side */
+:host([data-look="studio"]) .va-checkout input:focus { border-color: var(--co-ink); background: #fff; box-shadow: 0 0 0 4px #28282014; }
+:host([data-look="studio"]) .va-checkout input::placeholder { color: #aaa49a; }
+:host([data-look="studio"]) .va-invalid { font-size: 12px; font-weight: 600; min-height: 0; }
+:host([data-look="studio"]) .va-invalid:empty { display: none; }
+/* options: radio cards with an icon tile; the chosen one orange */
+:host([data-look="studio"]) .va-options { gap: 10px; }
+:host([data-look="studio"]) .va-checkout .va-option { width: 100%; grid-template-columns: 26px 44px minmax(0, 1fr) auto; gap: 14px; padding: 14px 16px;
+  border: 1.5px solid var(--co-line); border-radius: 16px; background: #fff; transition: border-color .2s, background .2s, box-shadow .2s; }
+:host([data-look="studio"]) .va-checkout .va-option:hover { border-color: #cfc9bd; }
+:host([data-look="studio"]) .va-checkout .va-option.selected { border-color: var(--va-orange); background: var(--co-soft); box-shadow: 0 0 0 4px #ff591718; }
+:host([data-look="studio"]) .va-radio { width: 22px; height: 22px; border: 2px solid #cfc9bd; }
+:host([data-look="studio"]) .va-option.selected .va-radio { border: 7px solid var(--va-orange); }
+:host([data-look="studio"]) .va-option-icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; background: var(--co-tray); font-size: 20px; }
+:host([data-look="studio"]) .va-option-words strong { font-size: 15px; font-weight: 800; }
+:host([data-look="studio"]) .va-option-words small { margin-top: 2px; font-size: 12.5px; color: var(--co-mute); }
+:host([data-look="studio"]) .va-option-price { font-size: 15px; font-weight: 800; }
+:host([data-look="studio"]) .va-badge { font-style: normal; color: #fff; background: var(--co-ok); vertical-align: 2px; }
+/* review: what, where, how, each with its edit link */
+:host([data-look="studio"]) .va-review { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+:host([data-look="studio"]) .va-review > .va-checkout-sec, :host([data-look="studio"]) .va-review-wide { grid-column: 1 / -1; margin-bottom: 0; }
+:host([data-look="studio"]) .va-review-part h4 { align-items: center; margin: 0 0 6px; font-size: 12.5px; font-weight: 700; color: var(--co-mute); }
+:host([data-look="studio"]) .va-review-part h4 .va-link { color: var(--va-orange) !important; font-weight: 700; padding: 0 !important; }
+:host([data-look="studio"]) .va-review-part p { font-size: 14.5px; line-height: 1.7; }
+:host([data-look="studio"]) .va-review-items { gap: 10px; }
+:host([data-look="studio"]) .va-review-items li { position: relative; }
+:host([data-look="studio"]) .va-review-pic { width: 64px; height: 64px; box-sizing: border-box; padding: 5px; border-radius: 14px; background: var(--co-tray); }
+:host([data-look="studio"]) .va-review-pic img { mix-blend-mode: multiply; }
+:host([data-look="studio"]) .va-review-items li > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* the side: the order, a code on the first step, and the way to ask */
+:host([data-look="studio"]) .va-summary-card { padding: 16px 18px; border-radius: 20px; background: #fff; }
+:host([data-look="studio"]) .va-checkout-summary { gap: 10px; font-size: 14px; }
+:host([data-look="studio"]) .va-checkout-summary dt { color: var(--co-mute); }
+:host([data-look="studio"]) .va-checkout-summary dd { font-weight: 600; }
+:host([data-look="studio"]) .va-checkout-summary .total { margin-top: 2px; padding-top: 12px; border-top: 1.5px dashed var(--co-line); font-size: 20px; font-weight: 800; color: var(--co-ink); }
+:host([data-look="studio"]) .va-checkout form.va-coupon { display: flex; gap: 8px; margin: 0; }
+:host([data-look="studio"]) .va-coupon input { height: 44px; border-style: dashed; border-color: #d6d0c4; border-radius: 12px; background: #fff; font-size: 13.5px; }
+:host([data-look="studio"]) .va-coupon .va-secondary { height: 44px; padding: 0 18px; border: 0; border-radius: 12px; background: var(--co-tray); font-weight: 700; font-size: 13px; }
+:host([data-look="studio"]) .va-coupon-chip { border-radius: 12px; background: #e7f5ee; color: var(--co-ok); font-weight: 700; }
+:host([data-look="studio"]) .va-checkout .va-checkout-ask { display: grid; grid-template-columns: auto 1fr; gap: 0 8px; padding: 14px 16px; border: 0;
+  border-radius: 18px; background: var(--co-ink); color: #fff; font-size: 13px; line-height: 1.7; text-align: start; }
+:host([data-look="studio"]) .va-checkout .va-checkout-ask:hover { background: #33332a; }
+:host([data-look="studio"]) .va-checkout-ask .va-checkout-mark { grid-row: span 2; width: 16px; height: 22px; background: none; box-shadow: none; }
+:host([data-look="studio"]) .va-checkout-ask .va-checkout-mark::after { width: 100%; height: 12px; margin-top: 5px; background: #ff7a3d; }
+:host([data-look="studio"]) .va-checkout-ask strong { font-weight: 500; }
+:host([data-look="studio"]) .va-checkout-ask small { color: #ffffffb0; font-size: 12.5px; }
+:host([data-look="studio"]) .va-checkout-error { margin: 0; border-radius: 14px; padding: 10px 14px; font-weight: 600; }
+:host([data-look="studio"]) .va-card .va-checkout-error { margin-top: 10px; }
+:host([data-look="studio"]) .va-checkout-note { margin: 0; color: var(--co-mute); }
+/* footer: white; Back and Continue in the middle, the shop's own page at the end */
+:host([data-look="studio"]) .va-checkout-foot { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 14px; padding: 18px 28px;
+  background: #fff; border-block-start: 1px solid var(--co-line); box-shadow: 0 -8px 24px #2828200a; }
+:host([data-look="studio"]) .va-checkout-spacer { display: block; }
+:host([data-look="studio"]) .va-checkout-btns { order: 0; margin: 0; gap: 12px; align-items: center; }
+:host([data-look="studio"]) .va-checkout .va-back { padding: 15px 26px; border: 1.5px solid var(--co-line); border-radius: 99px; background: #fff; font-weight: 700; font-size: 14.5px; }
+:host([data-look="studio"]) .va-checkout .va-back:hover { border-color: var(--co-ink); }
+:host([data-look="studio"]) .va-checkout :is(.va-next, .va-place) { display: inline-flex; align-items: center; gap: 10px; padding: 16px 44px; border: 0;
+  border-radius: 99px; background: var(--va-orange); color: #fff; font-size: 16px; font-weight: 800; box-shadow: 0 8px 22px #ff591755;
+  transition: box-shadow .25s, transform .15s, background .2s; }
+:host([data-look="studio"]) .va-checkout :is(.va-next, .va-place):hover:not(:disabled) { background: #f04e0e; }
+:host([data-look="studio"]) .va-checkout :is(.va-next, .va-place)::after { content: "→"; font-weight: 700; }
+:host([data-look="studio"]) dialog.va-checkout[dir="rtl"] :is(.va-next, .va-place)::after { content: "←"; }
+:host([data-look="studio"]) .va-checkout .va-place { padding: 16px 40px; font-size: 17px; }
+:host([data-look="studio"]) .va-checkout .va-next.va-pressed { box-shadow: 0 0 0 5px #ff591730, 0 8px 22px #ff591766; }
+:host([data-look="studio"]) .va-checkout .va-native { justify-self: end; font-size: 12.5px; color: var(--co-mute) !important; text-decoration: underline; text-underline-offset: 3px; }
+:host([data-look="studio"]) .va-checkout .va-native:hover { color: var(--co-ink) !important; }
+/* the assistant's touch, quiet: a soft orange tint where it just changed something, fading */
+:host([data-look="studio"]) .va-checkout .va-touched { animation-name: co-touch; }
+:host([data-look="studio"]) .va-line.va-touched .va-stepper { animation: co-touch-qty 2s ease-out var(--va-touch-delay, 0ms) both; }
+@keyframes co-touch { from { background-color: #fff6f1; border-color: #ffc9b0; } }
+@keyframes co-touch-qty { from { background-color: #ffeadf; } }
+/* the thank-you */
+:host([data-look="studio"]) .va-checkout-head:not(:has(.va-checkout-steps)) { padding-bottom: 18px; }
+:host([data-look="studio"]) .va-checkout-done { align-self: center; justify-self: center; width: min(520px, calc(100% - 32px)); box-sizing: border-box;
+  padding: 36px 28px; border-radius: 24px; background: #fff; box-shadow: 0 1px 2px #2828200d, 0 6px 20px #2828200b; }
+:host([data-look="studio"]) .va-checkout-done h3 { font-size: 22px; font-weight: 800; }
+:host([data-look="studio"]) .va-done-mark { width: 64px; height: 64px; background: #e7f5ee; color: var(--co-ok); font-size: 30px; }
+:host([data-look="studio"]) .va-checkout-done .va-primary { margin-top: 8px; padding: 14px 32px; border: 0; border-radius: 99px; background: var(--va-orange); font-weight: 800; }
+@media (prefers-reduced-motion: reduce) {
+  :host([data-look="studio"]) .va-checkout .va-touched { animation: none; background-color: #fff6f1; border-color: #ffc9b0; }
+  :host([data-look="studio"]) .va-line.va-touched .va-stepper { animation: none; background-color: #ffeadf; }
+  :host([data-look="studio"]) .va-checkout-steps::after { transition: none; }
+}
+/* phone: the whole screen, one column, the buttons along the bottom */
+@media (max-width: 600px) {
+  :host([data-look="studio"]) dialog.va-checkout { inset: 0; width: 100vw; height: 100dvh; max-height: none; border-radius: 0; }
+  :host([data-look="studio"]) .va-checkout-head { padding: 12px 16px 0; }
+  :host([data-look="studio"]) .va-checkout-secure { display: none; }
+  :host([data-look="studio"]) .va-checkout-title { justify-content: flex-start; padding-inline: 0 52px; }
+  :host([data-look="studio"]) .va-checkout .va-checkout-x { top: 12px; inset-inline-end: 14px; }
+  :host([data-look="studio"]) .va-checkout-steps { margin-top: 12px; padding-bottom: 10px; font-size: 12px; }
+  :host([data-look="studio"]) .va-checkout .va-checkout-steps .va-step-dot { width: 30px; height: 30px; margin-bottom: 4px; font-size: 13px; }
+  :host([data-look="studio"]) .va-checkout-steps::before, :host([data-look="studio"]) .va-checkout-steps::after { top: 13px; }
+  :host([data-look="studio"]) .va-checkout-steps small { display: none; }
+  :host([data-look="studio"]) .va-checkout-body { display: flex; flex-direction: column; overflow: auto; padding: 14px 14px 0; gap: 14px; }
+  :host([data-look="studio"]) :is(.va-checkout-main, .va-checkout-side) { flex: none; overflow: visible; padding-bottom: 0; -webkit-mask: none; mask: none; }
+  :host([data-look="studio"]) .va-checkout-side { padding-bottom: 16px; }
+  :host([data-look="studio"]) .va-line { grid-template-columns: 76px minmax(0, 1fr); gap: 12px; padding: 12px; }
+  :host([data-look="studio"]) .va-line-pic { width: 76px; height: 76px; }
+  :host([data-look="studio"]) .va-line-side { grid-column: 1 / -1; flex-direction: row; align-items: center; justify-content: space-between; }
+  :host([data-look="studio"]) .va-checkout form.va-details, :host([data-look="studio"]) .va-review { grid-template-columns: minmax(0, 1fr); }
+  :host([data-look="studio"]) .va-checkout .va-option { grid-template-columns: 22px 40px minmax(0, 1fr) auto; gap: 10px; padding: 12px; }
+  :host([data-look="studio"]) .va-checkout-foot { grid-template-columns: 1fr; gap: 8px; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); }
+  :host([data-look="studio"]) .va-checkout-spacer { display: none; }
+  :host([data-look="studio"]) .va-checkout-btns { width: 100%; }
+  :host([data-look="studio"]) .va-checkout :is(.va-next, .va-place) { flex: 1; justify-content: center; padding: 15px 20px; }
+  :host([data-look="studio"]) .va-checkout .va-native { justify-self: center; }
+}

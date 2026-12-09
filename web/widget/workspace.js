@@ -241,9 +241,22 @@ export class Workspace {
       if (ok) {
         window.jQuery?.(document.body).trigger("wc_fragment_refresh");
         this.w.cartChanged?.();
+        if (!note) this.markAdded(add);
       }
     });
     return add;
+  }
+
+  /** A card's Add that reached the shop's cart says so in place and offers the shop's own
+   * cart, as the offer card does; pressing it again would add a second one by surprise. */
+  markAdded(add) {
+    add.textContent = `✓ ${this.t.added}`;
+    add.disabled = true;
+    add.classList.add("is-added");
+    const view = el("button", "va-cart-open", this.w.t.viewCart);
+    view.type = "button";
+    view.addEventListener("click", () => this.w.effects.openHostCart("drawer"));
+    add.after(view);
   }
 
   // ---- pointing at products inside the workspace ---------------------------------------
@@ -262,9 +275,13 @@ export class Workspace {
 
   /** highlight_products while the workspace covers the page: every card of the set gets its
    * ordinal (recommendation order), then each is focused in turn. Products without a card in
-   * the workspace are reported missing, never framed on the page behind it. */
-  highlight(ids = []) {
-    this.clear();
+   * the workspace are reported missing, never framed on the page behind it. A later set of the
+   * same turn (the server resends the reply's named products each time it names one more)
+   * continues from the first card not focused yet; once the set is over, every card of it stays
+   * marked (keep) until the next turn's first highlight. */
+  highlight(ids = [], turn = null) {
+    const before = turn != null && this.set?.turn === turn ? this.set.shown : new Set();
+    this.clear(); // in one task with the marks below: nothing flickers
     const epoch = this.focusEpoch;
     const targets = [], missing = [];
     ids.slice(0, 8).forEach((id, i) => {
@@ -273,24 +290,55 @@ export class Workspace {
       else missing.push(id);
     });
     if (!targets.length) return { status: "failed", detail: "no card in the workspace", shown: [], missing: missing.slice(0, 20) };
+    const shown = new Set([...before].filter((id) => targets.some((t) => t.id === id)));
+    this.set = { turn, shown, targets };
     for (const t of targets) if (targets.length > 1) t.card.dataset.ordinal = String(t.n);
     const step = (i) => {
       if (epoch !== this.focusEpoch) return;
+      if (i >= targets.length) return this.keep();
       for (const t of targets) t.card.classList.toggle("ws-focus", t === targets[i]);
+      for (const t of targets) t.card.classList.toggle("ws-kept", t !== targets[i] && shown.has(t.id));
+      shown.add(targets[i].id);
       this.scrollTo(targets[i].card);
-      if (i + 1 < targets.length) this.focusTimer = setTimeout(() => step(i + 1), DWELL_MS);
+      // The last one is held as long, then the set is kept (a single card keeps its focus).
+      if (targets.length > 1) this.focusTimer = setTimeout(() => step(i + 1), DWELL_MS);
     };
-    step(0);
+    const next = targets.findIndex((t) => !shown.has(t.id));
+    if (next >= 0) step(next);
+    else {
+      // Nothing new: the cards keep the look they had.
+      for (const t of targets) t.card.classList.add(targets.length > 1 ? "ws-kept" : "ws-focus");
+    }
     return { status: missing.length ? "partial" : "done", detail: "workspace cards",
              shown: targets.map((t) => t.id), missing: missing.slice(0, 20) };
+  }
+
+  /** The set is over (or a new turn began): every card of it that was focused stays marked,
+   * with its ordinal; the focus ring goes. A single card keeps its focus. */
+  keep() {
+    const set = this.set;
+    if (!set || set.targets.length < 2) return;
+    this.focusEpoch += 1;
+    clearTimeout(this.focusTimer);
+    for (const t of set.targets) {
+      t.card.classList.remove("ws-focus");
+      t.card.classList.toggle("ws-kept", set.shown.has(t.id));
+      if (!set.shown.has(t.id)) delete t.card.dataset.ordinal;
+    }
+  }
+
+  /** The products the kept set marks. */
+  keptIds() {
+    return this.set ? [...this.set.shown] : [];
   }
 
   /** Stops a focus sequence and removes the marks (a new turn, an interruption, a mode change). */
   clear() {
     this.focusEpoch += 1;
     clearTimeout(this.focusTimer);
-    for (const card of this.w.ui.log.querySelectorAll(".card.ws-focus, .card[data-ordinal]")) {
-      card.classList.remove("ws-focus");
+    this.set = null;
+    for (const card of this.w.ui.log.querySelectorAll(".card.ws-focus, .card.ws-kept, .card[data-ordinal]")) {
+      card.classList.remove("ws-focus", "ws-kept");
       delete card.dataset.ordinal;
     }
   }

@@ -95,6 +95,7 @@ export class AgentApi {
     this.views = Array.isArray(issued.views) && issued.views.length ? issued.views : null; // null: all
     // "host": the shop's own cart and checkout pages; the guided checkout never opens.
     this.checkoutMode = issued.checkout === "host" ? "host" : "guided";
+    this.pageCheckout = issued.page_checkout === true; // the server reads the checkout's state
     this.language = ["ar", "en"].includes(issued.language) ? issued.language : null; // the widget's default
     this.theme = issued.theme && typeof issued.theme === "object" ? issued.theme : null;
     this.returning = issued.returning === true;

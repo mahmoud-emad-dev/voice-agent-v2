@@ -101,7 +101,7 @@ from vagent.domain.delegation import DelegatedResult, VoiceExecutionMode
 from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionMessage
 from vagent.domain.sites import VoiceProfile
-from vagent.domain.turns import MAX_CONTENT_CHARS, TurnRequest
+from vagent.domain.turns import MAX_CONTENT_CHARS, TurnRequest, UIAck
 from vagent.domain.ui_commands import UICommand
 from vagent.observability.measurement import (
     ToolCallRecord,
@@ -118,7 +118,7 @@ logger = structlog.stdlib.get_logger("vagent.voice")
 # Shorter waits stay silent, as a person would. The model may say a brief "one moment"
 # before it calls a tool (voice prompt); facts only come after the result. The silence
 # each visitor heard is recorded per turn (tool_silence_ms) to tune this number.
-WAIT_CUE_MS = 900
+WAIT_CUE_MS = 2500
 
 EndReason = Literal[
     "visitor",
@@ -191,6 +191,8 @@ _DONE = {
     "being_sent_to_the_shop": "it is being sent to the shop and only the shop can change it",
     "added_to_the_cart": "it is in the cart and they can remove it there themselves",
 }
+# Page command outcomes that mean it did not happen on the visitor's screen.
+_NOT_DONE = frozenset({"failed", "stale", "rejected"})
 FILLERS = {"ar": "لحظة، أتأكد لك.", "en": "One moment, checking that."}
 
 
@@ -286,6 +288,7 @@ class _Turn:
     tool_called: float | None = None  # the turn's first tool call
     audio_after_tool: float | None = None
     last_heard: float | None = None
+    first_heard: float | None = None
     audio_out_bytes: int = 0
     interrupted: bool = False
     # App-owned barge-in only: bytes of the reply's audio played before the visitor took over.
@@ -441,6 +444,7 @@ class VoiceSession:
         # Everything delegated work gave the model to speak from, to check what it says.
         self._given: list[Any] = []
         self._told: dict[str, dict[str, Any]] = {}  # answered cards, by id: their outcome
+        self._refused: set[tuple[str, int]] = set()  # page commands told as not done
         self._said: list[str] = []  # the visitor's finished turns, for the same check
         self.connection_id = uuid.uuid4().hex[:16]
         self.shop_cart = request.shop_cart
@@ -499,6 +503,7 @@ class VoiceSession:
             "stored": 0,
             "interruptions": 0,
             "barge_ins_rejected": 0,
+            "barge_ins_forwarded": 0,
             "backchannels": 0,
             "side_stt_s": 0.0,
             "cancelled_calls": 0,
@@ -601,11 +606,26 @@ class VoiceSession:
                 pcm = self._words_decide("take_over")  # no words yet: never uninterruptible
             else:
                 pcm = bytes(len(pcm))
+        elif self._gate is not None and self._gate.hearing and not self._agent_audible():
+            # The agent's audio ended with speech over its end still undecided: those are the
+            # visitor's words, and the provider gets them (dropping them made people repeat).
+            pcm = self._gate.release() + pcm
+            self.stats["barge_ins_forwarded"] += 1
+            logger.info("voice.barge_in.forwarded_at_end", bytes=len(pcm))
         elif self._gate is not None and self._agent_audible():
             # Held back: only a takeover reaches the provider (application/interruption.py).
             # The provider still gets the same length of silence: its stream must never stop
             # (a gap in the microphone stream left the next turn unanswered in P8).
             accepted = self._gate.push(pcm, time.monotonic())
+            if self._gate.rejected > self.stats["barge_ins_rejected"]:
+                ms, peak, line = self._gate.last_rejected or (0, 0.0, 0.0)
+                logger.info(
+                    "voice.barge_in.rejected",
+                    speech_ms=ms,
+                    peak_dbfs=peak,
+                    line_dbfs=line,
+                    audible_s=round(self._audible_s(), 2),
+                )
             self.stats["barge_ins_rejected"] = self._gate.rejected
             if self._profile.pause_on_speech and not accepted:
                 if self._paused_at is None:
@@ -651,6 +671,25 @@ class VoiceSession:
             return
         self._told[card_id] = outcome
         self._track(self._tell(outcome))
+
+    async def ui_failed(self, acks: Sequence[UIAck]) -> None:
+        """The page did not carry out commands the agent asked for (failed: the shop's own
+        dialog was open; stale: the page had moved; rejected: invalid). Quick view and other
+        page changes run after the reply is heard, so the reply already said they were on
+        screen: the model is told at once, once per command, to put that right."""
+        failed = [a for a in acks if a.status in _NOT_DONE and (a.type, a.seq) not in self._refused]
+        if not failed or self._conn is None:
+            return
+        self._refused.update((a.type, a.seq) for a in failed)
+        what = "; ".join(f"{a.type} ({a.detail or 'refused by the page'})" for a in failed[:5])
+        with contextlib.suppress(ModelError):
+            await self._conn.send_note(
+                "[From the website, not the visitor: these page actions did not happen: "
+                f"{what}. Never say they opened or were done: they are not on their screen. "
+                "Say in one short sentence that it could not be done, and offer to try again; "
+                "if the shop's own window (like the bag) was in the way, ask them to close it "
+                "first.]"
+            )
 
     async def _tell(self, outcome: dict[str, Any]) -> None:
         # At once, even over the agent's own words: what it says about the card is out of date
@@ -837,6 +876,7 @@ class VoiceSession:
             current = self._current()  # a turn of their own, or words added to the one begun
             current.heard.append(text)
             current.last_heard = time.monotonic()
+            current.first_heard = current.first_heard or current.last_heard
             await self._client.message("heard", text=text)
         with contextlib.suppress(ModelError):
             await conn.send_note(text)
@@ -1062,6 +1102,7 @@ class VoiceSession:
                         turn = self._current()
                         turn.heard.append(text)
                         turn.last_heard = time.monotonic()
+                        turn.first_heard = turn.first_heard or turn.last_heard
                     if self._delegations is not None:
                         # Their words may end the wait for work an earlier turn asked for.
                         if self._next_heard:
@@ -1483,6 +1524,8 @@ class VoiceSession:
                 interrupted=turn.interrupted,
                 stored=stored,
                 heard_chars=len(turn.user_text),
+                heard_pieces=len(turn.heard),
+                heard_span_ms=_ms(turn.first_heard, turn.last_heard),
                 said_chars=len(turn.reply_text),
                 last_heard_to_first_audio_ms=_ms(turn.last_heard, turn.first_audio),
                 turn_ms=_ms(turn.started, time.monotonic()) or 0.0,

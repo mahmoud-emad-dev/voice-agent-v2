@@ -34,8 +34,11 @@ const TURNS_KEPT = 24; // how many turns' "heard" state is remembered (late ui m
 
 // Per Live model, measured: 3.8 plays 1.05x faster and
 // sends its text ahead of its audio; 4 Live plays as sent and sends its text after it.
+// `lead`: seconds queued before a reply starts. 3.8 sends its audio closer to real time, and
+// 1.05x playback eats the rest of the margin: with the default 0.3 s it ran dry mid-reply in
+// 16 of 34 turns, against 2 of 92 on 4 Live.
 const MODEL_VOICE = {
-  "gemini-3.8-live": { speed: 1.05, paceCaptions: true },
+  "gemini-3.8-live": { speed: 1.05, paceCaptions: true, lead: 0.6 },
   "gemini-4-live": { speed: 1 },
 };
 const CHARS_PER_S = 14; // a first guess at spoken Arabic's pace, until a reply has measured it
@@ -79,6 +82,7 @@ export class VoiceLink {
     this.replies = new Map();
     this.clockEvents = [];
     this.timedReplies = false;
+    this.typed = false; // the server takes typed words into this conversation (its "ready" says)
   }
 
   /** Resolves when the visitor starts hearing this turn: "heard", "ended" (it had no audio) or
@@ -135,6 +139,15 @@ export class VoiceLink {
     this.send({ type: "stop" });
     this.closedReason = "visitor";
     this.shutdown("visitor");
+  }
+
+  /** Typed words into the live conversation, answered like spoken ones; voice stays on. Only
+   * when the server announced it takes them: it cuts a reply being spoken the way speech does
+   * ("interrupted") and sends the words back as "heard", so they show once, in order. */
+  type(text) {
+    if (!this.typed || this.socket?.readyState !== WebSocket.OPEN) return false;
+    this.send({ type: "text", text });
+    return true;
   }
 
   mute(muted) {
@@ -232,13 +245,14 @@ export class VoiceLink {
         this.inputRate = msg.input_rate;
         this.outputRate = msg.output_rate;
         this.waitCueMs = msg.wait_cue_ms ?? 900;
+        this.typed = msg.typed === true;
         // Per connection (a fallback model opens a new one), by the model it runs: the speed its
         // voice plays at, pitch kept (the player stretches it), and whether its words arrive
         // long before its audio (3.8 Live: a whole reply's text in about 2 s) and are paced to
         // the audio instead of shown at once. No model named: as sent, anchored where they
         // arrive (as before).
         const voice = MODEL_VOICE[String(msg.model || "").replace(/^models\//, "")] || {};
-        this.player?.port.postMessage({ type: "speed", speed: voice.speed ?? 1 });
+        this.player?.port.postMessage({ type: "speed", speed: voice.speed ?? 1, lead: voice.lead });
         this.paceCaptions = voice.paceCaptions === true;
         // The native session advertises the tool-wait cue; cascade does not.
         this.timedReplies = !!this.socket && msg.wait_cue_ms != null;
@@ -748,11 +762,15 @@ export class VoiceLink {
 
   // ---- spoken wait -----------------------------------------------------------------------
 
+  /** The cue is for a tool that is still running: one that finished (in a few hundred ms,
+   * the usual case) ends it, even while the model has not spoken yet. Before, a cue started
+   * `waitCueMs` after any tool began and rang until the reply's audio came, so nearly every
+   * tool turn rang while the visitor was waiting. Several tools may run at once. */
   toolProgress(msg) {
+    this.running = Math.max(0, (this.running || 0) + (msg.status === "started" ? 1 : -1));
     if (msg.status === "started") {
-      clearTimeout(this.cueTimer);
-      this.cueTimer = setTimeout(() => this.startCue(), this.waitCueMs);
-    }
+      if (!this.cueTimer && !this.cueEvery) this.cueTimer = setTimeout(() => this.startCue(), this.waitCueMs);
+    } else if (!this.running) this.endCue();
   }
 
   /** A tool is taking a while: show it and play a quiet tone now and then. No words. */
@@ -780,6 +798,7 @@ export class VoiceLink {
     clearTimeout(this.cueTimer);
     clearInterval(this.cueEvery);
     this.cueTimer = this.cueEvery = null;
+    this.running = 0; // a turn that ended or spoke: no tool of it is waited on any more
     if (this.state === "checking") this.setState("listening");
   }
 }

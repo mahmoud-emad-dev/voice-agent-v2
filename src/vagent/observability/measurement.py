@@ -295,6 +295,10 @@ class VoiceTurnRecord(BaseModel):
     interrupted: bool
     stored: bool
     heard_chars: int
+    # How the provider delivered the visitor's words: in how many pieces, and from the first
+    # piece to the last (one piece, 0 ms: all at once after they stopped, no live words).
+    heard_pieces: int = 0
+    heard_span_ms: float | None = None
     said_chars: int
     last_heard_to_first_audio_ms: float | None
     turn_ms: float
@@ -437,6 +441,7 @@ class VoiceSessionRecord(BaseModel):
         "stored",
         "interruptions",
         "barge_ins_rejected",
+        "barge_ins_forwarded",
         "backchannels",
         "side_stt_s",
         "cancelled_calls",
@@ -478,6 +483,8 @@ class VoiceSessionRecord(BaseModel):
     interruptions: int
     # App-owned barge-in: speech over the agent that was too short to take over.
     barge_ins_rejected: int = 0
+    # Undecided speech at the end of the agent's audio, given to the provider, not dropped.
+    barge_ins_forwarded: int = 0
     # Word evidence (barge_in_words): held speech its words showed to be a backchannel, and
     # the seconds of held speech sent to the side speech-to-text.
     backchannels: int = 0

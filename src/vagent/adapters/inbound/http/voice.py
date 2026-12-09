@@ -59,7 +59,7 @@ from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope
 from vagent.domain.sites import Site, VoiceProfile
-from vagent.domain.turns import TurnRequest
+from vagent.domain.turns import TurnRequest, UIAck
 from vagent.observability.measurement import VoiceClientMetric
 
 logger = structlog.stdlib.get_logger("vagent.voice")
@@ -495,6 +495,14 @@ async def _pump(
             card, card_id = item.get("card"), item.get("id")
             if card in ("return", "cart") and isinstance(card_id, str) and len(card_id) <= 64:
                 await voice.card_decided(card, card_id)
+        elif kind == "ui_failed" and isinstance(voice, VoiceSession):
+            # The page refused commands of this call: the model must not keep saying they
+            # appeared. The visitor's own browser speaks only of its own page.
+            try:
+                acks = [UIAck.model_validate(a) for a in item.get("acks", [])[:5]]
+            except ValidationError, TypeError:
+                continue
+            await voice.ui_failed(acks)
         elif kind == "text" and isinstance(item.get("text"), str):
             # Typed while voice is on (the widget sends it only after "ready" said typed).
             await voice.typed(item["text"][:MAX_TYPED_CHARS])
