@@ -262,3 +262,21 @@ async def test_between_equal_lenses_the_makers_top_phone_leads() -> None:
     middle, top = PHONES[0], PHONES[-1]
     catalog = service(page(middle, lenses), page(top, lenses, ("Chip", "Snapdragon 8 Elite")))
     assert [p.id for p in (await find(catalog, query="camera")).products[:2]] == [top, middle]
+
+
+async def test_a_scent_they_turned_down_is_left_out_beside_a_need_they_have() -> None:
+    oud, clean = PHONES[0], PHONES[1]
+    catalog = service(
+        page(oud, ("Base notes", "Oud, Vanilla")), page(clean, ("Base notes", "Vanilla"))
+    )
+    found = await find(catalog, message="ابي عطر فانيلا بدون عود", query="فانيلا", limit=99)
+    assert found.products[0].id == clean and oud not in {p.id for p in found.products}
+
+
+async def test_cheapest_first_for_a_use_keeps_the_use() -> None:
+    catalog = service(
+        *(page(p, ("Camera", "50MP main, 5x telephoto")) for p in (PHONES[2], PHONES[-1]))
+    )
+    found = await find(catalog, "رخيص للتصوير", query="camera", sort="price_asc")
+    assert found.needs and {"camera", "low_price"} <= set(found.needs.needs)
+    assert {p.id for p in found.products[:2]} == {PHONES[2], PHONES[-1]}

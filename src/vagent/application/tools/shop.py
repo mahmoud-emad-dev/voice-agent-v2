@@ -50,7 +50,7 @@ from vagent.application.services.catalog import (
     normalize,
 )
 from vagent.application.services.discovery import Discovery, discover, read_request
-from vagent.application.services.needs import Fit, NeedRanking
+from vagent.application.services.needs import Fit, NeedRanking, needs_in
 from vagent.application.services.product_notes import ProductNotes, product_notes
 from vagent.application.store_profile import says
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
@@ -99,8 +99,10 @@ class SearchProductsArgs(_Args):
         max_length=100,
         description=(
             "Other words about the product: type, model name or feature, e.g. "
-            '"noise cancelling", "iPhone 15", "mechanical keyboard". Leave out words '
-            "already given as category, brand, color, price or use."
+            '"noise cancelling", "iPhone 15", "mechanical keyboard". Always with what they want '
+            "it for, even said earlier: after 'to photograph my children', 'my limit is 4000' is "
+            'query "camera", max_price 4000. Leave out words already given as category, brand, '
+            "color, price or use."
         ),
     )
     category: str | None = Field(
@@ -156,12 +158,14 @@ class SearchProductsArgs(_Args):
         json_schema_extra={"vocab": "sort"},
     )
     limit: int = Field(default=5, ge=1, le=10, description="Products to return.")
+    # Optional, the model never sent it, and "just tell me the cheapest" moved the page.
     show_on_page: bool | None = Field(
         default=None,
+        json_schema_extra={"ask": True},
         description=(
-            "false when you only need the facts: to answer a question, check something, or ask "
-            "a better question. Their page then stays as it is unless you recommend one of the "
-            "results. Leave it out when they are choosing or asked to see products."
+            "true: they are choosing or asked to see products, so their page lists the results. "
+            "false: you only need facts (a price, whether something is sold, a check, a better "
+            "question); their page stays unless you recommend one of the results."
         ),
     )
 
@@ -187,7 +191,7 @@ class ProductBrief(BaseModel):
     # The store specialists' choice, from published reviews: what it is best for and why.
     pick: str | None = None
     evidence: str | None = None  # whose word the pick's reason is
-    trade_off: str | None = None
+    gives_up: str | None = None
     not_for: str | None = None
     needs: str | None = None  # what it only works with
     goes_with: list[str] | None = None  # names of products bought with it
@@ -228,6 +232,8 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         limit=args.limit,
     )
     request = _with_turn_budget(read_request(request, ctx.message, catalog), ctx)
+    if not request.category and not request.brand:
+        request = replace(request, category=_section_said(request.query, ctx, catalog))
     found = await discover(
         request,
         catalog,
@@ -286,6 +292,26 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
 _BEST = {normalize(w) for w in ("best", "top", "good", "great", "أفضل", "أحسن", "ممتاز", "زين")}
 
 
+def _section_said(query: str | None, ctx: ToolContext, catalog: CatalogService) -> str | None:
+    """The one section the visitor's words name, for a search that names none: "a perfume for
+    work" searched as nothing, or as "daily", went over the whole shop and found diffusers and
+    a bag. Only when the query is no more than a use our picks know: "case" beside "phone" is
+    not a search of phones."""
+    said = normalize(ctx.message).split()
+    slugs = {catalog.category_slug(w) or catalog.category_slug(w.removeprefix("ال")) for w in said}
+    if len(slugs := slugs - {None}) != 1:
+        return None
+    section = slugs.pop()
+    uses = {
+        word
+        for pick in (ctx.picks.pick if ctx.picks else ())
+        if (p := catalog.find(pick.product)) and section and catalog.in_category(p, section)
+        for word in pick.uses
+    }
+    words = normalize(query or "").split()
+    return section if all(any(says(w, use) for use in uses) for w in words) else None
+
+
 def _picks(found: Discovery, catalog: CatalogService, ctx: ToolContext) -> dict[str, Pick]:
     """The specialists' picks for this search, by product, in the order they are offered: those
     for the use the visitor named, else the general ones. Only of the kind asked for (or the
@@ -310,6 +336,10 @@ def _picks(found: Discovery, catalog: CatalogService, ctx: ToolContext) -> dict[
     # "A cheap phone for games" is for games first: cheap alone also names slow phones.
     chosen = [pick for pick in chosen if pick.type not in TIERS] or chosen
     needs = set(found.needs.needs if found.needs else ())
+    if not chosen:  # said in a form no pick lists («يصور زين» for a camera): the need read from it
+        asked = {n.name for n in needs_in(f"{ctx.message} {q.query or ''}")}
+        uses = asked - {"low_price", "top_model"}
+        chosen = [pick for pick in fitting if uses & {n.name for n in needs_in(_use_text(pick))}]
     if chosen and "low_price" in needs:
         chosen.sort(key=lambda pick: catalog.get(pick.product).price)
     # A need the facts speak for and no pick covers keeps their order: general picks put the
@@ -325,6 +355,10 @@ def _picks(found: Discovery, catalog: CatalogService, ctx: ToolContext) -> dict[
     for pick in chosen:
         first.setdefault(pick.product, pick)
     return first
+
+
+def _use_text(pick: Pick) -> str:
+    return " ".join(pick.uses).replace("*", "")
 
 
 def _picks_first(
@@ -356,7 +390,7 @@ def _goes_with(product_id: str, ctx: ToolContext) -> list[str] | None:
 def _picks_note(note: str | None) -> str:
     first = (
         "those with 'pick' come first: candidates for what each says, not a ranking. Choose by "
-        "what this visitor needs and can spend"
+        "what this visitor needs and can spend, and say the price of each one you name"
     )
     return f"{first}; the others: {note}" if note else first
 
@@ -371,7 +405,7 @@ def _with_pick(
         update={
             "pick": f"{pick.best}: {pick.why}",
             "evidence": pick.evidence,
-            "trade_off": pick.trade_off,
+            "gives_up": pick.trade_off,
             "not_for": pick.not_for,
             "needs": pick.needs,
             "goes_with": others or None,
@@ -648,6 +682,8 @@ class ProductDetails(BaseModel):
     in_box: list[str] | None = None
     works_with: list[str] | None = None
     goes_with: list[str] | None = None  # what the store's specialists pair with it
+    gives_up: str | None = None  # the specialists' word on what it gives up, and for whom
+    not_for: str | None = None
     specs_source: str | None = None
     # Attributed review research on this product against a close alternative: opinion and
     # test results with their source, never specifications of the product.
@@ -670,6 +706,7 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             raise CatalogError("no_longer_sold", "the shop no longer sells this product")
         p, verified = checked.products[0], checked.verified
     notes = product_notes(raw, ctx.lang, catalog) or ProductNotes()
+    pick = next((k for k in (ctx.picks.pick if ctx.picks else ()) if k.product == p.id), None)
     specs = notes.specs | p.specs  # the commerce record wins a label both name
     return ToolOutput(
         ProductDetails(
@@ -705,6 +742,8 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             in_box=notes.in_box or None,
             works_with=notes.works_with or None,
             goes_with=_goes_with(p.id, ctx),
+            gives_up=pick.trade_off if pick else None,
+            not_for=pick.not_for if pick else None,
             specs_source=notes.specs_source,
             reviews=_reviews(p, ctx),
         ),
@@ -876,7 +915,8 @@ class ProposalResult(BaseModel):
     replaces_earlier_offer: bool | None = None
     ask: str | None = None
     note: str = (
-        "NOT added to the cart yet. Your reply is only the `ask` question with the price, once, "
+        "NOT added to the cart yet. Your reply is only the `ask` question with the price as "
+        "unit_price_in_words gives it, once, "
         'and does not begin with "I added" (أضفت); when they say yes '
         "in their next turn call confirm_add_to_cart. They can also press Add on the card. "
         "Never say it was added before a result says added_to_cart: true."

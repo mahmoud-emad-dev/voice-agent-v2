@@ -105,7 +105,34 @@ async def test_a_use_comes_before_a_level_and_cheap_puts_its_cheaper_pick_first(
         "games for less: A reviewer said so.",
         "strong for games: A reviewer said so.",
     ]
-    assert second["trade_off"] == "heavy"
+    assert second["gives_up"] == "heavy"
     assert "pick" in (await search("a cheap phone"))[0]
     ruled_out = (await search("a cheap phone, camera first"))[0]
     assert not ruled_out.get("pick", "").startswith("cheap")
+
+
+async def test_a_search_without_a_section_stays_in_the_one_the_visitor_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ "A perfume for work", searched as nothing or as "daily", found a bag and diffusers."""
+    monkeypatch.setitem(globals(), "BOOK", LEVELS)
+    phones = {p.id for p in PHONES}
+    everything = {"category": None}
+    assert {p["id"] for p in await search("a smartphone", **everything)} <= phones
+    assert {p["id"] for p in await search("smartphones", query="games", **everything)} <= phones
+    beside = await search("a case, I have smartphones", query="case", **everything)
+    assert not {p["id"] for p in beside} <= phones
+
+
+async def test_a_use_said_in_words_no_pick_lists_still_brings_its_picks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    book = PickBook(pick=[use(DEAR.id, "camera", ["كاميرا*", "camera*"], trade_off="heavy")])
+    monkeypatch.setitem(globals(), "BOOK", book)
+    first = (await search("ابي جوال يصور زين"))[0]
+    assert (first["id"], first["pick"]) == (DEAR.id, "camera: A reviewer said so.")
+    ctx = ToolContext(
+        site_id="demo-electronics", session=session(), lang="en", catalog=CATALOG, picks=book
+    )
+    tools = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    assert (await call(tools, "get_product", {"product_id": DEAR.id}))["gives_up"] == "heavy"

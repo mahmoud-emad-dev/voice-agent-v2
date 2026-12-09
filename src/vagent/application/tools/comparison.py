@@ -1,7 +1,8 @@
 """Semantic comparison tools: resolve facts once and emit only verified targets."""
 
 import re
-from typing import Any, Self
+from collections.abc import Sequence
+from typing import Any, Literal, Self
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -11,11 +12,13 @@ from vagent.application.page_context import SALIENT_TURNS
 from vagent.application.retrieval.query import ProductFilters
 from vagent.application.services.catalog import CatalogError
 from vagent.application.services.comparison import criterion_key, resolve_comparison
+from vagent.application.tools.price_words import price_words
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
 from vagent.domain.comparison import (
     Comparison,
     ComparisonFilter,
     ComparisonFocus,
+    ComparisonProduct,
     ComparisonTarget,
     Presentation,
 )
@@ -48,7 +51,22 @@ class ReviewNotes(BaseModel):
 
 class CompareResult(Comparison):
     review: ReviewNotes | None = None
+    # Each price and the difference, worked out here: a model told the lower price as if it
+    # were the difference ("3,699 less").
+    price_words: str | None = None
     note: str | None = None
+
+
+def _price_words(products: Sequence[ComparisonProduct], lang: Literal["ar", "en"]) -> str | None:
+    if len(products) != 2 or any(p.price is None for p in products):
+        return None
+    low, high = sorted(products, key=lambda p: p.price or 0)
+    said = "; ".join(f"{p.name} costs {price_words(p.price or 0, lang)}" for p in products)
+    if low.price == high.price:
+        return f"{said}: the same price"
+    return (
+        f"{said}: {low.name} is {price_words((high.price or 0) - (low.price or 0), lang)} cheaper"
+    )
 
 
 class _Unclear(Exception):
@@ -220,9 +238,13 @@ async def compare_products(args: CompareProductsArgs, ctx: ToolContext) -> ToolO
             "it use next_comparison_criterion or previous_comparison_criterion; to close it "
             "close_comparison."
         )
-        result = CompareResult(**comparison.model_dump(), review=notes, note=note)
+        words = _price_words(comparison.products, ctx.lang)
+        result = CompareResult(
+            **comparison.model_dump(), review=notes, price_words=words, note=note
+        )
         return ToolOutput(result, (ComparisonShown(comparison=comparison),))
-    result = CompareResult(**comparison.model_dump(), review=notes)
+    words = _price_words(comparison.products, ctx.lang)
+    result = CompareResult(**comparison.model_dump(), review=notes, price_words=words)
     return ToolOutput(result, (ComparisonShown(comparison=comparison),))
 
 

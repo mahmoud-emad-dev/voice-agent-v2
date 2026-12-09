@@ -28,7 +28,7 @@ logger = structlog.stdlib.get_logger("vagent.store_profile")
 
 # A profile holds who the store is, its expertise, how it sells and its manner (at 500 it
 # was only a list of rules); a guide, how to advise on one subject.
-MAX_PROFILE_TOKENS = 1600
+MAX_PROFILE_TOKENS = 2000
 MAX_GUIDE_TOKENS = 1500
 # Sections listed by name; a store with more says how many are left out.
 MAX_DEPARTMENTS = 16

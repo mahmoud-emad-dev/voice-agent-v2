@@ -219,9 +219,11 @@ def _validate(sections: Sequence[ContextSection]) -> None:
     kinds = [s.kind for s in sections]
     if kinds.count("user_input") != 1 or "system_policy" not in kinds:
         raise ValueError("a context needs policy and exactly one user input")
-    repeated = {k for k in kinds if k != "system_policy" and kinds.count(k) > 1}
+    # Two guides may serve one message: the subject (laptops) and the skill (a price objection).
+    several = ("system_policy", "store_guide")
+    repeated = {k for k in kinds if k not in several and kinds.count(k) > 1}
     if repeated:
-        raise ValueError(f"only policy may have several sections: {sorted(repeated)}")
+        raise ValueError(f"only policy and guides may have several sections: {sorted(repeated)}")
     for section in sections:
         if section.messages and section.kind != "recent_turns":
             raise ValueError(f"{section.kind} carries text, not messages")

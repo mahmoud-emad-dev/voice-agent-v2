@@ -185,3 +185,15 @@ def test_arabic_costs_more_tokens_per_character_than_english() -> None:
     # The estimate is calibrated per script (see the module); Arabic text is denser in tokens.
     assert estimate_tokens("\u0627" * 240) == 100  # alef
     assert estimate_tokens("a" * 240) == 60
+
+
+def test_a_skill_guide_and_a_subject_guide_go_in_together() -> None:
+    """ "Why this laptop?" needs both; two guides once failed the whole turn."""
+    sections = [
+        ContextSection("system_policy", "policy", "p", "Be honest."),
+        ContextSection("store_guide", "correction", "guide:shop/correction", "Check it again."),
+        ContextSection("store_guide", "laptops", "guide:shop/laptops", "Judge by weight."),
+        ContextSection("user_input", "input", "request", "Why this one?"),
+    ]
+    context = assemble(sections, ROOMY)
+    assert "Check it again." in context.system and "Judge by weight." in context.system

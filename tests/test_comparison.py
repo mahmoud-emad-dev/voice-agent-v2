@@ -12,6 +12,7 @@ from vagent.application.interaction import InteractionDispatcher
 from vagent.application.ports import ToolCall
 from vagent.application.services.comparison import resolve_comparison
 from vagent.application.tools.comparison import COMPARISON_TOOLS
+from vagent.application.tools.price_words import price_words
 from vagent.application.tools.runner import ToolRunner
 from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
@@ -59,6 +60,8 @@ async def test_sony_vs_bose_keeps_both_exact_skus_in_order_on_every_layer() -> N
     result = await call(t, "compare_products", args)
     assert result["product_ids"] == [SONY, BOSE]
     assert [p["product_id"] for p in result["products"]] == [SONY, BOSE]
+    sony, bose = (p["price"] for p in result["products"])
+    assert f"is {price_words(abs(sony - bose), 'en')} cheaper" in result["price_words"]
     (command,) = InteractionDispatcher(catalog=CATALOG, currency="SAR", page=None).on_events(
         t.executions[-1].events
     )

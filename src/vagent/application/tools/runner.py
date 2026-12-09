@@ -32,6 +32,7 @@ from vagent.application.context import estimate_tokens
 from vagent.application.ports import ToolCall, ToolDeclaration, ToolReply
 from vagent.application.services.catalog import CatalogError
 from vagent.application.tools.context import ContextKind
+from vagent.application.tools.price_words import with_price_words
 from vagent.application.tools.spec import SiteData, ToolContext, ToolRegistry, ToolSpec
 from vagent.application.tools.surface import CompactSurface
 from vagent.domain.events import DomainEvent
@@ -251,6 +252,7 @@ class TurnTools:
                 None,
             )
         content = output.result.model_dump(mode="json", exclude_none=True)
+        content = with_price_words(content, self.context.lang)
         self._done[call.id] = self._done[key] = content
         return "ok", validated, content, output.events, output.trace
 

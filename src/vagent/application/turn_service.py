@@ -64,7 +64,13 @@ from vagent.application.ports import (
     UnknownSession,
     WorkflowPort,
 )
-from vagent.application.prompts import Fragment, Overlay, PromptRegistry, render_language
+from vagent.application.prompts import (
+    Fragment,
+    Overlay,
+    PromptRegistry,
+    in_other_language,
+    render_language,
+)
 from vagent.application.retrieval.service import SiteRetrieval
 from vagent.application.routing import Route, Router
 from vagent.application.services.catalog import CatalogService
@@ -1287,9 +1293,7 @@ class TurnService:
                 "system_policy",
                 "language",
                 f"site:{site.site_id}|lang={chosen}",
-                render_language(
-                    site, chosen, "" if request.message == VOICE_INPUT else request.message
-                ),
+                render_language(site, chosen, _names_the_switch(session, request, chosen)),
             )
         )
         guide = self._guides.get(site.site_id)
@@ -1541,6 +1545,13 @@ def command_ids(command: UICommand) -> list[str]:
 # How many of the visitor's earlier messages can still say what is being discussed.
 _TOPIC_MESSAGES = 4
 _POINTS = re.compile(r"(?<!\w)(?:هذا|هذي|هذه|هالجهاز|this|it)(?!\w)", re.IGNORECASE)
+
+
+def _names_the_switch(session: Session, request: TurnRequest, chosen: Literal["ar", "en"]) -> str:
+    """The message, when it is the conversation's first in the other language: told once where
+    the language is changed, a visitor is not told again with every message."""
+    told = any(m.role == "user" and in_other_language(m.content, chosen) for m in session.messages)
+    return "" if told or request.message == VOICE_INPUT else request.message
 
 
 def _chosen_guides(

@@ -15,7 +15,13 @@ from vagent.application.services.catalog import CatalogService
 from vagent.application.tools.quick_view import QUICK_VIEW_TOOLS
 from vagent.application.tools.runner import ToolLoopLimit, ToolRunner, TurnTools
 from vagent.application.tools.shop import SHOP_TOOLS, SearchProductsArgs, site_vocab
-from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
+from vagent.application.tools.spec import (
+    ToolContext,
+    ToolOutput,
+    ToolRegistry,
+    ToolSpec,
+    flat_schema,
+)
 from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.cart import Cart, CartLine
 from vagent.domain.catalog import PolicyBook
@@ -67,7 +73,7 @@ def test_declarations_are_flat_with_site_enums() -> None:
     search = decls["search_products"]
 
     assert set(decls) == {"search_products", "get_product", "get_policy", "get_cart", "open_page"}
-    assert "required" not in search  # every search field is optional
+    assert search["required"] == ["show_on_page"]  # every search field is optional
     assert "laptops" in search["properties"]["category"]["enum"]
     assert search["properties"]["sort"]["enum"][:2] == ["featured", "price_asc"]
     assert search["properties"]["limit"] == {
@@ -149,7 +155,9 @@ async def test_search_returns_compact_products_and_the_filters_applied() -> None
     }  # fmt: skip
     prices = [p["price"] for p in content["products"]]
     assert prices == sorted(prices) and all(p <= 2500 for p in prices)
-    assert set(content["products"][0]) <= {"id", "name", "price", "was", "colors", "key", "stock"}
+    assert set(content["products"][0]) <= {
+        "id", "name", "price", "price_in_words", "was", "colors", "key", "stock"
+    }  # fmt: skip
     assert t.executions[0].status == "ok"
     assert t.executions[0].args == {
         "category": "smartphones",
@@ -239,9 +247,18 @@ async def test_get_policy_and_cart() -> None:
     assert "299" in policy["summary"] and policy["sections"]
     assert unknown["error"] == "unknown_topic"
     assert cart == {
-        "items": [{"product_id": "NB-PH-001", "name": "Galaxy", "quantity": 2, "unit_price": 10.0}],
+        "items": [
+            {
+                "product_id": "NB-PH-001",
+                "name": "Galaxy",
+                "quantity": 2,
+                "unit_price": 10.0,
+                "unit_price_in_words": "ten",
+            }
+        ],
         "count": 2,
         "subtotal": 20.0,
+        "subtotal_in_words": "twenty",
     }
 
 
@@ -329,6 +346,7 @@ async def test_a_proposal_says_plainly_that_nothing_was_added() -> None:
     assert offer["added_to_cart"] is False
     assert offer["note"].startswith("NOT added to the cart")
     assert offer["ask"].startswith("أضيف لك") and offer["name"] in offer["ask"]
+    assert offer["unit_price_in_words"] and "unit_price_in_words" in offer["note"]
     stored = await store.get(sess.key.scope, sess.session_id)
     assert stored is not None and stored.cart.count == 0
 
@@ -489,3 +507,9 @@ def test_sorting_by_rating_is_offered_only_where_products_are_rated(count: int) 
     offered = site_vocab(shop, POLICIES)["sort"]
     assert ("rating" in offered) is (count > 0)
     assert "price_asc" in offered
+
+
+def test_a_search_always_asks_the_model_whether_the_page_should_list_it() -> None:
+    schema = flat_schema(SearchProductsArgs, {})
+    assert schema["required"] == ["show_on_page"]
+    assert SearchProductsArgs(query="car charger").show_on_page is None  # still a valid call

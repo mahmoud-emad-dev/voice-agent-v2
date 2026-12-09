@@ -39,6 +39,11 @@ _BESIDE = re.compile(
     # "من" only after a comparative: "ارخص من", not "عندكم من سوني"
     r"|(?:ارخص|اغلي|افضل|احسن|اصغر|اكبر|اخف|اقوي|اقل|اكثر|اعلي)(?: \w+)? من)\b"
 )
+# "Too expensive, anything cheaper?" about a camera phone was answered with the shop's cheapest.
+_CHEAPEST = (
+    "the cheapest here, judged for no use: if the visitor has a use or a feature in mind, "
+    "search again with it as the query and a max_price below the product they found dear"
+)
 _UNRATED = (
     "no product here has a customer rating, so this is not a rating order: say there are no "
     "ratings yet, and call nothing top-rated, best-selling or popular"
@@ -109,6 +114,11 @@ async def discover(
     )
     if unrated:  # an order by ratings nobody gave was told to visitors as "top-rated"
         request = replace(request, sort=None)
+    asked = {need.name for need in needs_in(request.query or "")}
+    if request.sort == "price_asc" and asked - {"low_price"}:
+        # "gaming", cheapest first, matched nothing as words and the model went on to the shop's
+        # cheapest phones: the use decides, and among products made for it the cheaper lead.
+        request = replace(request, sort=None, query=f"{request.query} cheap")
     whole = replace(request, limit=_ALL)
     if request.sort is None and (fitted := _fitting(whole, message, catalog)):
         found = fitted
@@ -133,6 +143,8 @@ async def discover(
     more = left and end < max(found.total, len(found.products))
     if unrated:
         found = replace(found, note="; ".join(filter(None, [_UNRATED, found.note])))
+    if request.sort == "price_asc" and not request.query and found.total > request.limit:
+        found = replace(found, note="; ".join(filter(None, [_CHEAPEST, found.note])))
     return replace(
         found,
         query=replace(found.query, limit=request.limit),
@@ -172,6 +184,8 @@ def _start(cursor: str | None, catalog: CatalogService) -> int:
 def _fitting(request: ProductQuery, message: str, catalog: CatalogService) -> Discovery | None:
     """A category's products by how far published facts speak for what the visitor needs; None
     when no need is stated, a product is named, or no product has evidence."""
+    if not request.category and catalog.named_in(request.query or ""):
+        return None  # a name with a scent in it is that product
     category = request.category or _kind_needed(request.query or "", catalog)
     if not category:
         return None
@@ -199,6 +213,9 @@ def _fitting(request: ProductQuery, message: str, catalog: CatalogService) -> Di
     if not needs:
         return _avoiding(request, refused | refused_in(request.query or ""), catalog)
     allowed = catalog.search(replace(request, query=None))
+    if refused:  # "a perfume for men, no oud" was answered with an oud one that is for men
+        kept, _ = without(refused, allowed.products, catalog)
+        allowed = replace(allowed, products=kept, total=len(kept))
     here = {p.id for p in allowed.products}
     # "MacBook Pro" in chargers names what it is for; a product of this listing is the answer.
     if request.query and any(p.id in here for p in catalog.search_named(request.query, here)):

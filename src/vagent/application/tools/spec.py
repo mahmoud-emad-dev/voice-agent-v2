@@ -216,7 +216,8 @@ _JSON_TYPES: dict[type, str] = {str: "string", int: "integer", float: "number", 
 def flat_schema(model: type[BaseModel], vocab: Mapping[str, Sequence[str]]) -> dict[str, Any]:
     """A flat JSON Schema object for a model of scalar fields.
 
-    `json_schema_extra={"vocab": key}` on a field makes it an enum of `vocab[key]`.
+    `json_schema_extra={"vocab": key}` on a field makes it an enum of `vocab[key]`; `{"ask":
+    True}` asks the model for it in every call, though a call without it is still valid.
     Field descriptions and numeric bounds are kept; everything else Pydantic would emit
     (titles, null unions, $defs) is left out, because every provider reads this subset.
     """
@@ -247,7 +248,7 @@ def flat_schema(model: type[BaseModel], vocab: Mapping[str, Sequence[str]]) -> d
                 if getattr(meta, attr, None) is not None:
                     prop[schema_key] = getattr(meta, attr)
         properties[name] = prop
-        if info.is_required():
+        if info.is_required() or extra.get("ask"):
             required.append(name)
     schema: dict[str, Any] = {"type": "object", "properties": properties}
     if required:

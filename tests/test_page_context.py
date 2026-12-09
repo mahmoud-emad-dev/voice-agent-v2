@@ -172,6 +172,18 @@ async def test_the_widgets_language_decides_every_replys_language() -> None:
     assert "ع / EN" in systems[0]
     assert "chose Arabic" in systems[1] and "If they write or speak English" in systems[1]
 
+    # A second English message is not answered with the way to switch again.
+    await turns.handle(
+        TurnRequest(
+            site_id="demo-electronics",
+            session_id=first.session_id,
+            message="do you have headphones?",
+            page=arabic.model_copy(update={"rev": 3}),
+        )
+    )
+    assert "This message is in English" in systems[1]
+    assert "This message is in" not in model.calls[2][0]
+
 
 def test_the_products_in_view_are_named_apart_from_the_listing() -> None:
     page = PageState(
