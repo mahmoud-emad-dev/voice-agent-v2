@@ -5,8 +5,8 @@ Only the visitor's next turn can answer it, and only when that turn is a confirm
 nothing else: an explicit one ("confirm the order", "أكد الطلب", "اطلب") or a bare yes. A
 question, a change, a negation, any other word, low speech-recognition confidence or a late
 answer is not a confirmation: no order, the question is asked again. The model's own text
-never counts; it only relays the visitor's turn to this check. A cart offer, which is easily
-undone, allows one thing more: a question mark speech recognition put after the yes.
+never counts; it only relays the visitor's turn to this check. A cart offer is easily undone,
+so its answer is read more freely (see "The cart" below).
 """
 
 import re
@@ -35,7 +35,13 @@ _FILLER = {
     *("لو", "سمحت", "من", "فضلك", "شكرا", "خلاص", "و"),
 }
 _VERBS = {"confirm", "confirmed", "place", "اكد", "اكدي", "اكده", "اطلب", "اطلبه", "اطلبي"}
-_VERBS |= {"ثبت", "ثبته"}
+_VERBS |= {"ثبت", "ثبته", "اكدها", "اكدلي", "اعتمد", "اعتمده", "موافق"}
+# How live transcripts write a spoken "أكّد" ("تأكد"). Alone it may mean "make sure", so it
+# confirms only beside a yes or the word "order".
+_HEARD_AS_CONFIRM = {"تاكد", "تاكيد"}
+_CONFIRM |= _VERBS | _HEARD_AS_CONFIRM
+# Agreement that confirms nothing by itself, only beside a word that does.
+_BESIDE_CONFIRM = {"اه", "ماشي", "زين", "اوك"}  # noqa: RUF001
 
 
 def _words(text: str) -> list[str]:
@@ -45,48 +51,129 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[\w']+", text)
 
 
-# Adding an offered product to the cart (a reversible effect): "add it", "ضيفه للسلة".
-_ADD = {
-    *("add", "to", "in", "cart", "bag", "basket"),
-    *("ضيف", "ضيفه", "ضيفها", "ضيفو", "اضيف", "اضيفه", "اضف", "اضفه", "اضفها", "حط", "حطه"),
-    *("حطها", "السله", "للسله", "بالسله", "في", "عربه", "العربه", "للعربه"),
-    # Speaking to a woman, and how live transcripts spell a spoken "أضفه" ("أضافه").
-    *("ضيفي", "ضيفيه", "ضيفيها", "حطي", "حطيه", "حطيها", "اضافه", "اضافها"),
+# ---- The cart: a reversible effect, so the turn is understood more freely ----------------
+#
+# The model reads the meaning and asks for the add; this check then looks for what a yes
+# cannot carry. Telling us to add ("ضيفها") is not asking whether we will ("أضيفها؟").
+_CART_YES = _YES | {"اه", "اوك", "زين", "ماشي", "موافق", "absolutely", "alright"}  # noqa: RUF001
+# Beside a word that says to add these agree too; alone they may end the talk ("خلاص").
+_AGREES = _CART_YES | {"خلاص", "go", "ليت", "ياليت", "ياريت", "ابيك"}
+_TELLS = {
+    *("add", "put", "ضيف", "ضيفو", "ضيفي", "اضف", "حط", "حطي"),
+    *("ضيفه", "ضيفها", "ضيفهم", "ضيفيه", "ضيفيها", "اضفه", "اضفها", "اضفهم"),
+    *("حطه", "حطها", "حطهم", "حطيه", "حطيها"),
 }
-_ADD_VERBS = {"add", *(w for w in _ADD if w.startswith(("ض", "اض", "حط")))}
-# A plain yes, without the words that also open a question ("ok?", "تمام؟").
-_LEADING_YES = {"yes", "yeah", "yep", "yup", "نعم", "ايوه", "ايوا", "اي", "ايه"}
+# "I add it", "you add it", and how live transcripts spell a spoken "أضفه" ("أضافه").
+_SAYS_ADD = {
+    *("اضيف", "اضيفه", "اضيفها", "اضافه", "اضافها", "تضيف", "تضيفه", "تضيفها", "تحطه", "تحطها"),
+}
+_CART_FILLER = {
+    *_FILLER,
+    *(
+        "to",
+        "in",
+        "into",
+        "cart",
+        "bag",
+        "basket",
+        "this",
+        "one",
+        "them",
+        "both",
+        "just",
+        "me",
+        "for",
+    ),
+    *("السله", "للسله", "بالسله", "سله", "في", "الي", "عربه", "العربه", "للعربه", "بالعربه", "لي"),
+    *("والله", "الله", "يا", "اخوي", "حبيبي", "هذا", "هذي", "هذه", "الحين", "معليش"),
+}
+# A refusal, a doubt, a change or another question: never a yes, whatever stands beside it.
+_NOT_A_YES = {
+    *("no", "not", "don't", "dont", "never", "but", "instead", "wait", "later", "maybe", "or"),
+    *("how", "what", "why", "which", "when", "where", "should", "can", "could", "tomorrow"),
+    *("other", "another", "second", "first", "two", "three", "four", "five", "without"),
+    *("لا", "ما", "مو", "مب", "مش", "بدون", "بس", "لكن", "غير", "غيره", "غيرها", "بدل", "لو"),
+    *("لحظه", "يمكن", "مدري", "بعدين", "بكره", "استني", "انتظر", "اصبر", "ولا", "او", "اذا"),
+    *("كم", "بكم", "وش", "ايش", "ليش", "ليه", "كيف", "وين", "فين", "هل", "متي", "تقصد", "قصدك"),
+    *("ثاني", "الثاني", "الثانيه", "الاول", "الاولي", "الثالث", "حبتين", "اثنين", "ثنتين"),
+    *("ثلاثه", "ثلاث", "اربعه", "اربع", "خمسه", "خمس", "عشره"),
+}
+_MAX_OTHER_WORDS = 2
 
 
-def _without_misheard_mark(text: str) -> str:
-    """Speech recognition writes a rising "ايه، ضيفها" as "ايه؟ ضيفها.": one mark right after a
-    leading yes that an add verb follows at once is dropped. Any other mark still stands."""
-    before, mark, after = re.sub("؟", "?", text).partition("?")
-    yes, rest = _words(before), _words(after)
-    misheard = mark and len(yes) == 1 and yes[0] in _LEADING_YES and rest[:1]
-    return f"{before} {after}" if misheard and rest[0] in _ADD_VERBS else text
+def _cart_answer(text: str, name: str, fixed: bool) -> Verdict:
+    """The visitor's turn as an answer to "shall I add it to your cart?". `name`: the offered
+    product's, whose words may be said. `fixed`: it has no options, so a word we do not know
+    cannot be a change of colour or size."""
+    words = _words(text)
+    # "لو سمحت" is a courtesy; any other "لو" is a condition.
+    polite = {"لو"} if "سمحت" in words else set()
+    if not words or len(words) > 12 or any(w in _NOT_A_YES - polite for w in words):
+        return "unclear"
+    agrees = any(w in _AGREES for w in words)
+    tells = any(w in _TELLS for w in words)
+    known = _AGREES | _TELLS | _SAYS_ADD | _CART_FILLER
+    known |= {w for w in _words(name) if not w.isdigit()}
+    other = [w for w in words if w not in known]
+    if "?" in text or "؟" in text:
+        # Speech recognition puts a mark on a rising yes ("ايه، ضيفها؟"): the words decide.
+        # A yes that tells us to add is one; "أضيفها؟" and "ايه؟" are what they look like.
+        return "explicit" if agrees and tells and not other else "unclear"
+    if tells or (agrees and any(w in _SAYS_ADD for w in words)):
+        # Said about the offer itself ("ضيفها", "add it"), a stray word more changes nothing.
+        about_it = any(w in _TELLS and w.endswith(("ه", "ها", "هم")) for w in words)  # noqa: RUF001
+        about_it = about_it or "it" in words
+        spare = _MAX_OTHER_WORDS if fixed and agrees and about_it else 0
+        if len(other) <= spare and not any(any(c.isdigit() for c in w) for w in other):
+            return "explicit"
+        return "unclear"
+    plain = [w for w in words if w not in {"go", "ahead", "والله", "please"}]
+    if len(words) <= 4 and all(w in _CART_YES for w in plain):
+        return "bare_yes" if plain or {"go", "ahead"} <= set(words) else "unclear"
+    return "unclear"
 
 
 def classify(
-    text: str, asr_confidence: float | None = None, *, offer: Literal["order", "cart"] = "order"
+    text: str,
+    asr_confidence: float | None = None,
+    *,
+    offer: Literal["order", "cart"] = "order",
+    name: str = "",
+    fixed: bool = False,
 ) -> Verdict:
     """What the visitor's turn is, as an answer to the order question (or, `offer="cart"`,
-    to "shall I add it to your cart?")."""
+    to "shall I add it to your cart?": see _cart_answer for `name` and `fixed`)."""
     if asr_confidence is not None and asr_confidence < MIN_ASR_CONFIDENCE:
         return "unclear"
-    if offer == "cart":  # reversible; an order keeps the strict rule
-        text = _without_misheard_mark(text)
+    if offer == "cart":
+        return _cart_answer(text, name, fixed)
     if "?" in text or "؟" in text:
         return "unclear"
     words = _words(text)
-    known = _YES | _FILLER | (_ADD if offer == "cart" else _CONFIRM)
+    known = _YES | _FILLER | _CONFIRM | _BESIDE_CONFIRM
     if not words or len(words) > 8 or any(w not in known for w in words):
         return "unclear"
-    if any(w in (_ADD_VERBS if offer == "cart" else _VERBS) for w in words):
+    if any(w in _VERBS for w in words):
+        return "explicit"
+    agrees = any(w in _YES | _BESIDE_CONFIRM or w == "الطلب" for w in words)
+    if agrees and any(w in _HEARD_AS_CONFIRM for w in words):
         return "explicit"
     if all(w in _YES for w in words) and len(words) <= 3:
         return "bare_yes"
     return "unclear"
+
+
+_CALLS_IT_OFF = {"cancel", "stop", "enough", "الغ", "الغي", "الغيه", "الغاء", "كنسل", "وقف", "توقف"}
+
+
+def misheard(text: str) -> bool:
+    """A word or two that make no sense as an answer ("deact"): no question, refusal, doubt or
+    change in it, so the question itself is asked once more, not the whole order."""
+    words = _words(text)
+    if not 0 < len(words) <= 3 or "?" in text or "؟" in text:
+        return False
+    understood = _NOT_A_YES | _CALLS_IT_OFF | _FILLER
+    return not any(w in understood or any(c.isdigit() for c in w) for w in words)
 
 
 class ReadOut(BaseModel):
@@ -104,6 +191,8 @@ class ReadOut(BaseModel):
     # too, so those turns are not "something else said in between".
     asked_again_in: tuple[str, ...] = ()
     key: str  # the idempotency key of this confirmation (a repeat places nothing new)
+    # This same order was read out moments ago: ask again, without its items and total.
+    heard: bool = False
 
 
 Refusal = Literal["no_question", "same_turn", "not_next_turn", "late", "unclear", "changed"]
@@ -141,6 +230,8 @@ def check_reply(
     later_visitor_turns: list[str],
     offer: Literal["order", "cart"] = "order",
     asked_again_in: tuple[str, ...] = (),
+    name: str = "",
+    fixed: bool = False,
 ) -> Refusal | None:
     """None when `words` answer yes to the question asked at `asked_at` in the visitor turn
     `asked_in` (check_answer); a cart offer uses the same rule with its own words."""
@@ -150,6 +241,6 @@ def check_reply(
         return "not_next_turn"
     if words == asked_in and not later_visitor_turns:
         return "same_turn"
-    if classify(words, asr_confidence, offer=offer) == "unclear":
+    if classify(words, asr_confidence, offer=offer, name=name, fixed=fixed) == "unclear":
         return "unclear"
     return None

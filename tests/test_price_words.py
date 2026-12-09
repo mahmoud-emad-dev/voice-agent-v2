@@ -26,3 +26,5 @@ def test_every_money_field_gets_its_words_and_a_count_does_not() -> None:
     assert "total_in_words" not in search
     order = with_price_words({"total": 69.0, "currency": "SAR", "delivery": None}, "en")
     assert order["total_in_words"] == "sixty-nine"
+    placed = with_price_words({"order_id": "1870"}, "ar")
+    assert placed["order_id_in_words"] == "ألف وثمانمية وسبعين"

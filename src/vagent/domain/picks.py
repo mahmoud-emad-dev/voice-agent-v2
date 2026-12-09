@@ -15,6 +15,8 @@ PickType = Literal[
     "general", "value", "budget", "mid_range", "premium", "flagship",
     # who or what it is for
     "workload", "use_case", "ecosystem", "taste", "occasion", "gift", "first_time", "layering",
+    # the store's own list (most requested, new, featured), for a visitor who asks for it
+    "collection",
 ]  # fmt: skip
 TIERS: frozenset[PickType] = frozenset(
     {"general", "value", "budget", "mid_range", "premium", "flagship"}

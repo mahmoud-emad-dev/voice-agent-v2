@@ -500,6 +500,17 @@ async def test_the_fallback_model_opens_after_two_failed_opens_and_nothing_runs_
     assert (session.fallback, session.model_id, session.voice) == (1, "gemini-4-live", "Puck")
 
 
+async def test_the_widget_is_told_how_much_quieter_a_phone_plays_the_voice() -> None:
+    for profile, expected in (
+        (PROFILE, 0.0),
+        (PROFILE.model_copy(update={"phone_gain_db": -3.0}), -3.0),
+    ):
+        w = World(profile=profile)
+        await w.start()
+        assert w.browser.of("ready")[-1]["phone_gain_db"] == expected
+        await w.stop()
+
+
 async def test_one_failed_open_or_no_fallback_keeps_the_model() -> None:
     w = World(profile=FALLBACK)
     w.port.refuse(ModelError("unavailable", "503"))

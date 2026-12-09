@@ -1,6 +1,7 @@
 """Needs: products ordered by what is published about them, page by page, nothing invented."""
 
 import re
+from dataclasses import replace
 
 import pytest
 
@@ -280,3 +281,32 @@ async def test_cheapest_first_for_a_use_keeps_the_use() -> None:
     found = await find(catalog, "رخيص للتصوير", query="camera", sort="price_asc")
     assert found.needs and {"camera", "low_price"} <= set(found.needs.needs)
     assert {p.id for p in found.products[:2]} == {PHONES[2], PHONES[-1]}
+
+
+async def test_the_cheapest_of_a_scent_has_it_and_can_be_bought() -> None:
+    """ "The cheapest oud perfume" was a sold-out one, then a product of another scent."""
+    cheap, *others = CatalogService(CATALOG).search(replace(ALL_PHONES, sort="price_asc")).products
+    names = {others[0].id: "Oud One", others[1].id: "Oud Two", others[2].id: "Oud Three"}
+    products = tuple(
+        p.model_copy(
+            update={"name": Localized(en=names.get(p.id, p.name.en), ar=p.name.ar)}
+            | ({"stock_status": "outofstock", "in_stock": False} if p.id == others[0].id else {})
+        )
+        for p in CATALOG.products
+    )
+    catalog = CatalogService(CATALOG.model_copy(update={"products": products}))
+    found = await find(catalog, "how much is the cheapest oud phone?", sort="price_asc")
+    assert [p.id for p in found.products] == [others[1].id, others[2].id, others[0].id]
+    plain = await find(catalog, "the cheapest phone", sort="price_asc")
+    assert plain.products[0].id == cheap.id
+    assert others[0].id not in {p.id for p in plain.products}
+
+
+def test_the_brand_of_what_the_visitor_owns_is_no_filter() -> None:
+    catalog = CatalogService(CATALOG)
+    brand = catalog.get(PHONES[0]).brand
+    asked = ProductQuery(category="smartphones")
+    assert read_request(asked, f"show me {brand} phones", catalog).brand == brand
+    assert read_request(asked, f"I have a {brand}, which one next?", catalog).brand is None
+    hub = ProductQuery(category="chargers", query="fast apple")
+    assert read_request(hub, "I have an iPhone, which charger?", catalog).brand is None

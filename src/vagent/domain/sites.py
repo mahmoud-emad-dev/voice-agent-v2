@@ -81,6 +81,9 @@ class VoiceProfile(BaseModel):
     fallback: VoiceFallback | None = None
     # How to speak, added to the site's prompt for the voice channel only.
     style: str = Field(default="", max_length=1200)
+    # Phones only: how much quieter the widget plays the voice, in dB (0: as sent). The
+    # voice, its speed and every other device stay as they are.
+    phone_gain_db: float = Field(default=0.0, ge=-12.0, le=0.0)
     # One voice connection lasts at most this long; then the visitor continues in text or
     # starts voice again.
     max_session_s: int = Field(default=600, ge=60, le=900)

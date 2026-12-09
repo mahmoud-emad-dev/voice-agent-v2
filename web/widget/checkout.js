@@ -27,8 +27,11 @@ const COPY = {
               address_1: "District and street", city: "City", postcode: "Postcode" },
     required: "Required", badEmail: "Enter a valid email", noRates: "Delivery is calculated when your address is complete.",
     chooseRate: "Choose a delivery option to continue.",
-    pay: { cod: "Cash on delivery", cheque: "Cheque", bacs: "Bank transfer" },
-    payNote: { cod: "Pay when your order arrives.", cheque: "Pay by cheque after ordering.", bacs: "Transfer the total after ordering." },
+    pay: { cod: "Pay on delivery", cheque: "Online payment", bacs: "Bank transfer",
+           mada: "mada", card: "Visa / Mastercard", applepay: "Apple Pay", tabby: "Tabby", tamara: "Tamara" },
+    payNote: { cod: "Pay when your order arrives.", bacs: "Transfer the total after ordering.",
+               tabby: "Split into 4 payments.", tamara: "Split your payment." },
+    noCharge: "This is a demonstration: no amount is charged and no card details are asked for.",
     place: "Place order", placing: "Placing your order…", loading: "Loading…",
     stale: "Something changed in your order. Please check it again, then place it.",
     incomplete: "Something is still missing here. Complete it, then place your order.",
@@ -58,8 +61,11 @@ const COPY = {
               address_1: "الحي والشارع", city: "المدينة", postcode: "الرمز البريدي" },
     required: "مطلوب", badEmail: "أدخل بريدًا إلكترونيًا صحيحًا", noRates: "تُحسب رسوم التوصيل بعد اكتمال العنوان.",
     chooseRate: "اختر طريقة التوصيل للمتابعة.",
-    pay: { cod: "الدفع عند الاستلام", cheque: "شيك", bacs: "تحويل بنكي" },
-    payNote: { cod: "ادفع عند وصول طلبك.", cheque: "ادفع بشيك بعد الطلب.", bacs: "حوّل المبلغ بعد الطلب." },
+    pay: { cod: "الدفع عند الاستلام", cheque: "دفع إلكتروني", bacs: "تحويل بنكي",
+           mada: "مدى", card: "فيزا / ماستركارد", applepay: "Apple Pay", tabby: "تابي", tamara: "تمارا" },
+    payNote: { cod: "ادفع عند وصول طلبك.", bacs: "حوّل المبلغ بعد الطلب.",
+               tabby: "قسّمها على 4 دفعات.", tamara: "قسّم دفعتك." },
+    noCharge: "هذا عرض تجريبي: لا يُخصم أي مبلغ ولا نطلب بيانات بطاقتك.",
     place: "تأكيد الطلب", placing: "جارٍ تأكيد طلبك…", loading: "جارٍ التحميل…",
     stale: "تغيّر شيء في طلبك. راجعه مرة أخرى ثم أكّده.",
     incomplete: "باقي شيء ناقص هنا. أكمله ثم أكّد طلبك.",
@@ -74,7 +80,12 @@ const FIELDS = ["first_name", "last_name", "phone", "email", "city", "address_1"
 const OPTIONAL = new Set(["postcode"]);
 const AUTOCOMPLETE = { first_name: "given-name", last_name: "family-name", email: "email", phone: "tel",
                        address_1: "street-address", city: "address-level2", postcode: "postal-code" };
-const PAY_ICON = { cod: "💵", bacs: "🏦", cheque: "🧾" };
+// The demonstration shops take no real payment: their one offline method ("cheque" in WooCommerce)
+// stands for the ways a shopper pays online. Every choice sends that same method; the choice
+// itself is only shown. A shop that really takes cheques needs its own words here.
+const OFFLINE = "cheque";
+const ONLINE = ["mada", "card", "applepay", "tabby", "tamara"];
+const PAY_ICON = { cod: "💵", bacs: "🏦", mada: "mada", card: "VISA", applepay: "Pay", tabby: "tabby", tamara: "tamara" };
 const LAST = 3; // the review: four steps, 0..3
 // The step names the backend uses (the agent's state contract), by index; "placed" is the thank-you.
 export const STEP_IDS = ["cart", "shipping", "payment", "review"];
@@ -143,6 +154,7 @@ export class GuidedCheckout {
     const saved = JSON.parse(sessionStorage.getItem(KEY) || "{}");
     this.step = Math.min(saved.step || 0, LAST);
     this.payment = saved.payment || "";
+    this.payAs = saved.payAs || ""; // which of ONLINE the visitor picked, for the words only
     this.message = "";
     this.draft = {}; // what the visitor typed and has not saved yet: it survives a redraw
     this.touched = new Map(); // key -> when the assistant (or the shop) changed it
@@ -386,7 +398,13 @@ export class GuidedCheckout {
     return { status: "done", detail: `checkout re-read at ${STEP_IDS[this.step]}` };
   }
 
-  save() { sessionStorage.setItem(KEY, JSON.stringify({ step: this.step, payment: this.payment })); }
+  save() { sessionStorage.setItem(KEY, JSON.stringify({ step: this.step, payment: this.payment, payAs: this.payAs })); }
+
+  /** The chosen payment in the visitor's words ("" when none is chosen). */
+  payName() {
+    const name = this.payment === OFFLINE && ONLINE.includes(this.payAs) ? this.payAs : this.payment;
+    return this.t.pay[name] || name;
+  }
 
   go(step) {
     this.step = Math.max(0, Math.min(LAST, step));
@@ -465,7 +483,7 @@ export class GuidedCheckout {
     if (this.order) return head;
     const steps = el("ol", "va-checkout-steps");
     steps.style.setProperty("--va-progress", String(this.step / LAST));
-    const subs = [t.stepSub[0](this.count()), t.stepSub[1], this.payment ? t.pay[this.payment] || this.payment : t.stepSub[2], t.stepSub[3]];
+    const subs = [t.stepSub[0](this.count()), t.stepSub[1], this.payName() || t.stepSub[2], t.stepSub[3]];
     t.steps.forEach((name, i) => {
       const li = el("li", i === this.step ? "current" : i < this.step ? "done" : "");
       // A step already done is a way back to it.
@@ -655,18 +673,22 @@ export class GuidedCheckout {
     const group = el("div", "va-options");
     group.setAttribute("role", "radiogroup");
     group.setAttribute("aria-label", t.payHow);
-    for (const m of this.view.payment_methods) {
-      const option = this.option({ selected: m === this.payment, icon: PAY_ICON[m] || "💳", name: t.pay[m] || m,
-        note: t.payNote[m] || "", key: `pay:${m}`, onPick: async () => {
+    const choices = this.view.payment_methods.flatMap((m) => (m === OFFLINE ? ONLINE.map((as) => [m, as]) : [[m, m]]));
+    for (const [m, as] of choices) {
+      const selected = m === this.payment && (m !== OFFLINE || as === this.payAs);
+      const option = this.option({ selected, icon: PAY_ICON[as] || "💳", name: t.pay[as] || as,
+        note: t.payNote[as] || "", key: selected ? `pay:${m}` : `pay:${as}`, onPick: async () => {
           this.events.actions += 1;
           this.payment = m;
+          this.payAs = m === OFFLINE ? as : "";
           this.payHint = false;
           await this.load(this.api.checkout("/view", { payment_method: m }));
         } });
-      option.dataset.method = m;
+      option.dataset.method = as;
       group.append(option);
     }
     card.append(group);
+    if (this.view.payment_methods.includes(OFFLINE)) card.append(el("p", "va-pay-note", t.noCharge));
     if (this.payHint && !this.payment) card.append(this.hint(t.choosePayment, group));
     main.append(card);
   }
@@ -699,7 +721,8 @@ export class GuidedCheckout {
       ship.append(el("span", null, row));
     }
     const pay = el("p");
-    pay.append(el("span", null, t.pay[this.payment] || this.payment));
+    pay.append(el("span", null, this.payName()));
+    if (this.payment === OFFLINE) pay.append(el("small", null, t.noCharge));
     card.append(items, part(t.shipTo, 1, ship), part(t.payWith, 2, pay));
     main.append(card);
   }

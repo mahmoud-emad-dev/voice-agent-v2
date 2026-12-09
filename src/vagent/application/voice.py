@@ -961,6 +961,7 @@ class VoiceSession:
                 # The model serving this connection (the fallback's, once switched): the
                 # widget sets its playback rate per model.
                 model=self._spoken_profile(self._start).model if self._start else None,
+                phone_gain_db=self._profile.phone_gain_db,
                 typed=True,  # words typed while voice is on join this conversation
                 **self._demo_fields(),
             )
@@ -1191,7 +1192,10 @@ class VoiceSession:
                     self.stats["interruptions"] += 1
                     await self._client.message("interrupted", turn_id=turn.turn_id)
                 case GenerationDone():
-                    self._current().generation_done = time.monotonic()
+                    turn = self._current()
+                    turn.generation_done = time.monotonic()
+                    if not turn.interrupted:  # still playing, but every product is named
+                        self._show_held(turn, done=True)
                 case TurnDone():
                     done = self._turn
                     await self._finish_turn()
@@ -1446,11 +1450,11 @@ class VoiceSession:
         tools.on_started.append(started)
         tools.on_finished.append(finished)
 
-    def _show_held(self, turn: _Turn, final: bool = False) -> None:
+    def _show_held(self, turn: _Turn, final: bool = False, done: bool = False) -> None:
         """Send the listing that waited for the reply's sound or words, if one did."""
         if turn.dispatcher is not None:
             turn.dispatcher.asked = turn.user_text
-            self._send_ui(turn, turn.dispatcher.on_speech(turn.reply_text, final))
+            self._send_ui(turn, turn.dispatcher.on_speech(turn.reply_text, final, done))
 
     def _send_ui(self, turn: _Turn, commands: list[UICommand]) -> None:
         if not commands:

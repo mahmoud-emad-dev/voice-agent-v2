@@ -8,6 +8,7 @@ import pytest
 
 from vagent.application.interaction import InteractionDispatcher, mentioned
 from vagent.application.services.catalog import CatalogService
+from vagent.application.tools.price_words import price_words
 from vagent.application.tools.shop import SearchProductsArgs, SearchProductsResult, search_products
 from vagent.application.tools.spec import ToolContext
 from vagent.bootstrap import load_catalogs, load_sites
@@ -372,10 +373,9 @@ def test_cue_facts_carry_the_vocabularys_spellings(kitra: CatalogService) -> Non
     assert fuji.aliases == () and fuji.brand_aliases == ("فوجي فيلم", "فوجي")
 
 
-def test_a_looked_up_product_the_page_lacks_is_listed_and_pointed_at() -> None:
-    """The agent never talks about products the visitor cannot see. On a host
-    that lists exact sets, a product looked up off the page is listed (with the turn's
-    other looked-up ones, in order) and highlighted in every widget mode."""
+def test_reading_a_products_facts_does_not_move_the_page() -> None:
+    """ "does this phone support wireless charging?" is answered where the
+    visitor is; a product already on the page is still pointed at."""
     page = PageState(
         view="listing",
         route="#shop?brand=Apple",
@@ -383,18 +383,7 @@ def test_a_looked_up_product_the_page_lacks_is_listed_and_pointed_at() -> None:
         widget="compact",
         capabilities=HostCapabilities(exact_ids=True),
     )
-    d = dispatcher(page)
-
-    first = d.on_events([ProductViewed(product_id="NB-LP-002")])
-    second = d.on_events([ProductViewed(product_id="NB-SW-002")])
-
-    show, point = second
-    assert isinstance(first[0], ShowProducts) and first[0].product_ids == ["NB-LP-002"]
-    assert isinstance(show, ShowProducts) and show.match_policy == "exact_ids"
-    assert show.product_ids == ["NB-LP-002", "NB-SW-002"] and show.total == 2
-    assert isinstance(point, HighlightProducts) and point.product_ids == show.product_ids
-    assert d.recommended == ["NB-LP-002", "NB-SW-002"]
-    # A product already on the page is only pointed at.
+    assert dispatcher(page).on_events([ProductViewed(product_id="NB-LP-002")]) == []
     (only,) = dispatcher(page).on_events([ProductViewed(product_id="NB-PH-001")])
     assert isinstance(only, HighlightProducts)
 
@@ -610,19 +599,103 @@ def test_a_category_narrowed_by_anything_opens_at_once() -> None:
         assert [c.type for c in dispatcher().on_events([found])] == ["show_products"]
 
 
+FOUND = ["NB-PH-001", "NB-PH-002", "NB-PH-003"]
+
+
+def found_for(purpose: Literal["inform", "recommend", "show"]) -> ProductsFound:
+    return ProductsFound(search=SEARCH, product_ids=FOUND, total=3, by_query=True, purpose=purpose)
+
+
+def test_a_search_made_only_to_know_never_moves_the_page_even_when_its_product_is_named() -> None:
+    d = dispatcher(page=None)
+    assert d.on_events([found_for("inform")]) == []
+    d.on_reply(f"The cheapest is the {CATALOG.get('NB-PH-002').name.en}.", final=True)
+    assert d.commands == []
+    assert d.recommended[0] == "NB-PH-001"  # "the first one" still means something
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_the_page_lists_what_the_reply_recommends_in_its_order_and_nothing_else(live: bool) -> None:
+    d = InteractionDispatcher(CATALOG, "SAR", None, live_cues=live, speech_reported=live)
+    third, first = CATALOG.get("NB-PH-003").name.en, CATALOG.get("NB-PH-001").name.en
+    assert d.on_events([found_for("recommend"), ProductViewed(product_id="NB-PH-003")]) == []
+    say = d.on_speech if live else d.on_reply
+    assert say(f"I would take the {third}") == []  # one so far: more may follow
+    say(f"I would take the {third}, or the {first}.")
+    say(f"I would take the {third}, or the {first}. Which one?", final=True)
+    shown = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert [c.product_ids for c in shown] == [["NB-PH-003", "NB-PH-001"]]
+    assert shown[0].match_policy == "exact_ids" and d.recommended == ["NB-PH-003", "NB-PH-001"]
+
+
+def test_one_recommendation_shows_as_soon_as_the_reply_is_all_said() -> None:
+    d = InteractionDispatcher(CATALOG, "SAR", None, live_cues=True, speech_reported=True)
+    d.on_events([found_for("recommend")])
+    said = f"Take the {CATALOG.get('NB-PH-002').name.en}."
+    (show, cue) = d.on_speech(said, done=True)
+    assert isinstance(show, ShowProducts) and show.product_ids == ["NB-PH-002"]
+    assert isinstance(cue, HighlightProducts)
+    assert d.on_speech(said, final=True) == []  # not twice
+
+
 @pytest.mark.parametrize(
-    ("reply", "opens"),
-    [
-        ("Yes, we have phones under 2000.", False),
-        ("For photos or for games?", False),
-        ("I'd take the Samsung Galaxy S23 Ultra.", True),
-    ],
+    ("reply", "shown"), [("For photos or for games?", []), ("Here is what I would pick.", FOUND)]
 )
-def test_a_search_made_only_to_know_moves_the_page_when_its_product_is_recommended(
-    reply: str, opens: bool
+def test_a_recommendation_that_names_none_shows_the_search_unless_it_asks(
+    reply: str, shown: list[str]
 ) -> None:
-    d = dispatcher()
-    looked_up = whole_category().model_copy(update={"browse": False, "lookup": True})
-    assert d.on_events([looked_up]) == []
+    d = dispatcher(page=None)
+    d.on_events([found_for("recommend")])
     d.on_reply(reply, final=True)
-    assert ("show_products" in [c.type for c in d.commands]) is opens
+    assert [i for c in d.commands if isinstance(c, ShowProducts) for i in c.product_ids] == shown
+
+
+def test_a_recommendation_from_two_searches_lists_both() -> None:
+    d = dispatcher(page=None)
+    laptop = found_for("recommend").model_copy(update={"product_ids": ["NB-LP-002"], "total": 1})
+    d.on_events([found_for("recommend")])
+    d.on_events([laptop])
+    names = [CATALOG.get(i).name.en for i in ("NB-PH-001", "NB-LP-002")]
+    d.on_reply(f"The {names[0]} and the {names[1]}.", final=True)
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert show.product_ids == ["NB-PH-001", "NB-LP-002"]
+
+
+def test_a_model_spelled_the_voices_way_is_known_by_its_price() -> None:
+    d = InteractionDispatcher(CATALOG, "SAR", None, live_cues=True, speech_reported=True)
+    d.on_events([found_for("recommend")])
+    a, b = CATALOG.get("NB-PH-003"), CATALOG.get("NB-PH-001")
+    d.on_speech(
+        f"عندك فليب ثلاثة بـ{a.price:,.0f} ريال، أو إس بسعر {price_words(b.price, 'ar')} ريال؟",
+        True,
+    )
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert show.product_ids == [a.id, b.id]
+
+
+def test_a_product_known_by_its_price_keeps_its_place_before_one_known_by_name() -> None:
+    d = InteractionDispatcher(CATALOG, "SAR", None, live_cues=True, speech_reported=True)
+    d.on_events([found_for("recommend")])
+    a, b = CATALOG.get("NB-PH-003"), CATALOG.get("NB-PH-001")
+    d.on_speech(f"عندك فليب ثلاثة بـ{a.price:g} ريال، والثاني {b.name.en}")  # its price follows
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert show.product_ids == [a.id, b.id]
+
+
+def test_a_price_is_known_as_live_transcripts_spell_it() -> None:
+    d = dispatcher(page=None)
+    phone = CATALOG.get("NB-PH-003")
+    d.on_events([found_for("recommend")])
+    words = price_words(phone.price, "ar").replace("ث", "ت")  # "تلاتمية"
+    d.on_reply(f"أرشح لك فليب ثلاثة ب{words} ريال.", final=True)
+    (show,) = [c for c in d.commands if isinstance(c, ShowProducts)]
+    assert "ث" in price_words(phone.price, "ar") and show.product_ids == [phone.id]
+
+
+def test_the_visitors_own_budget_names_no_product() -> None:
+    d = dispatcher(page=None)
+    price = CATALOG.get("NB-PH-001").price
+    d.asked = f"a phone up to {price:g}"
+    d.on_events([found_for("recommend")])
+    d.on_reply(f"Under {price:g}, is it for photos or for games?", final=True)
+    assert d.commands == []

@@ -1,4 +1,4 @@
-"""Prices in words, beside the number in every tool result.
+"""Prices and order numbers in words, beside the number in every tool result.
 
 The model turned the digits it read into other words now and then: 4598 was asked about as
 "four thousand two hundred ninety-eight", 499 as 490. Given the words, it only reads them.
@@ -82,6 +82,8 @@ def with_price_words(content: Any, lang: Literal["ar", "en"]) -> Any:
         money = key in _MONEY or (key == "total" and "currency" in content)
         if money and isinstance(value, int | float):
             out[f"{key}_in_words"] = price_words(value, lang)
+        if key == "order_id" and isinstance(value, str) and value.isdigit():
+            out["order_id_in_words"] = price_words(int(value), lang)  # 1870 was said as 4870
     return out
 
 

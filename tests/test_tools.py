@@ -1,6 +1,7 @@
 """ToolRunner and the shop tools: each failure layer gets its own status, never a crash."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -26,6 +27,7 @@ from vagent.bootstrap import FIXTURE_DIR, load_catalogs, load_sites
 from vagent.domain.cart import Cart, CartLine
 from vagent.domain.catalog import PolicyBook
 from vagent.domain.checkout import PLACE_ORDER_S
+from vagent.domain.events import ProductsFound
 from vagent.domain.page import PageState
 from vagent.domain.sessions import Scope, Session
 from vagent.domain.ui_commands import UI_COMMAND_TYPES, UICommand
@@ -73,7 +75,7 @@ def test_declarations_are_flat_with_site_enums() -> None:
     search = decls["search_products"]
 
     assert set(decls) == {"search_products", "get_product", "get_policy", "get_cart", "open_page"}
-    assert search["required"] == ["show_on_page"]  # every search field is optional
+    assert search["required"] == ["purpose"]  # every search field is optional
     assert "laptops" in search["properties"]["category"]["enum"]
     assert search["properties"]["sort"]["enum"][:2] == ["featured", "price_asc"]
     assert search["properties"]["limit"] == {
@@ -306,6 +308,8 @@ async def test_round_limit_then_hard_stop() -> None:
     limited = await call(t, "get_cart", {}, "c2")
 
     assert limited["error"] == "tool_limit"
+    for again in ("c3", "c4"):  # told again, not ended: the visitor still gets an answer
+        assert (await call(t, "get_cart", {}, again))["error"] == "tool_limit"
     with pytest.raises(ToolLoopLimit):
         await call(t, "get_cart", {}, "c3")
 
@@ -346,7 +350,7 @@ async def test_a_proposal_says_plainly_that_nothing_was_added() -> None:
     assert offer["added_to_cart"] is False
     assert offer["note"].startswith("NOT added to the cart")
     assert offer["ask"].startswith("أضيف لك") and offer["name"] in offer["ask"]
-    assert offer["unit_price_in_words"] and "unit_price_in_words" in offer["note"]
+    assert offer["unit_price_in_words"]
     stored = await store.get(sess.key.scope, sess.session_id)
     assert stored is not None and stored.cart.count == 0
 
@@ -511,5 +515,21 @@ def test_sorting_by_rating_is_offered_only_where_products_are_rated(count: int) 
 
 def test_a_search_always_asks_the_model_whether_the_page_should_list_it() -> None:
     schema = flat_schema(SearchProductsArgs, {})
-    assert schema["required"] == ["show_on_page"]
-    assert SearchProductsArgs(query="car charger").show_on_page is None  # still a valid call
+    assert schema["required"] == ["purpose"]
+    assert SearchProductsArgs(query="car charger").purpose is None  # still a valid call
+
+
+@pytest.mark.parametrize(
+    ("message", "purpose"),
+    [
+        ("كم أرخص لابتوب عندكم؟ بس أبي أعرف", "inform"),
+        ("just asking, do you sell drones?", "inform"),
+        ("أبي لابتوب للهندسة", "recommend"),
+    ],
+)
+async def test_who_only_wants_to_know_keeps_their_page(message: str, purpose: str) -> None:
+    ctx = replace(tools().context, message=message)
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    await call(t, "search_products", {"category": "laptops", "purpose": "recommend"})
+    (event,) = t.executions[0].events
+    assert isinstance(event, ProductsFound) and event.purpose == purpose

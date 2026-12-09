@@ -32,7 +32,7 @@ from pydantic import BaseModel
 from vagent.domain.checkout import Address, CartOp, CheckoutView, PlacedOrder, cart_id
 from vagent.domain.commerce import CommerceError, EffectOutcomeUnknown
 from vagent.domain.sessions import Scope
-from vagent.domain.spoken_confirmation import ReadOut, check_answer
+from vagent.domain.spoken_confirmation import ReadOut, Refusal, check_answer, misheard
 
 logger = structlog.stdlib.get_logger("vagent.checkout")
 
@@ -97,6 +97,10 @@ PlaceStatus = Literal[
 ]
 
 
+# How long a summary read out still counts as heard; later the order is read in full again.
+HEARD_WITHIN = timedelta(minutes=5)
+
+
 class PlaceResult(BaseModel):
     status: PlaceStatus
     order: PlacedOrder | None = None
@@ -113,6 +117,9 @@ class CheckoutService:
         # the widget, not the shop), and the summary the agent last read out loud.
         self._payments: OrderedDict[str, str] = OrderedDict()
         self._readouts: OrderedDict[str, ReadOut] = OrderedDict()
+        # The order last read out and when, kept after its question was closed: a visitor who
+        # was misheard is asked again, not read the same summary again.
+        self._heard: OrderedDict[str, ReadOut] = OrderedDict()
         self._addresses: OrderedDict[str, tuple[Address, datetime]] = OrderedDict()
 
     def note_payment(self, handle: str, payment_method: str) -> None:
@@ -152,6 +159,12 @@ class CheckoutService:
             return None
         assert payment is not None
         revision = view.revision(payment)
+        now = datetime.now(UTC)
+        last = self._heard.get(_digest(handle))
+        heard = False
+        if last is not None and last.revision == revision and now - last.asked_at < HEARD_WITHIN:
+            # Reviewed twice in one turn, the visitor has not heard it in between.
+            heard = last.heard if last.asked_in == asked_in else True
         earlier = self._readouts.get(_digest(handle))
         if (
             earlier is not None
@@ -166,22 +179,26 @@ class CheckoutService:
             # "yes" answers it instead of being refused as not the next turn.
             again = earlier.model_copy(
                 update={
-                    "asked_at": datetime.now(UTC),
+                    "asked_at": now,
+                    "heard": heard,
                     "asked_again_in": (*earlier.asked_again_in, asked_in)[-4:],
                 }
             )
             _bounded(self._readouts, _digest(handle), again)
+            _bounded(self._heard, _digest(handle), again.model_copy(update={"asked_in": asked_in}))
             return again
         readout = ReadOut(
             revision=revision,
             payment_method=payment,
             total=view.totals.total,
             currency=view.totals.currency,
-            asked_at=datetime.now(UTC),
+            asked_at=now,
             asked_in=asked_in,
+            heard=heard,
             key=f"voice-{revision}-{secrets.token_hex(6)}",
         )
         _bounded(self._readouts, _digest(handle), readout)
+        _bounded(self._heard, _digest(handle), readout)
         return readout
 
     async def place_spoken(
@@ -193,6 +210,7 @@ class CheckoutService:
         words: str,
         asr_confidence: float | None,
         later_visitor_turns: list[str],
+        asked_again_at: datetime | None = None,
     ) -> PlaceResult:
         """Place the order the agent read out, if the visitor's next turn confirms it. A
         refusal consumes nothing but the question: the agent reads the summary again."""
@@ -203,11 +221,22 @@ class CheckoutService:
             return PlaceResult(
                 status="placed" if seen.status == "placed" else "unknown", order=seen
             )
+        if readout is not None and asked_again_at is not None:
+            readout = readout.model_copy(update={"asked_at": asked_again_at})
+        why: Refusal | Literal["misheard"] | None
         why = check_answer(readout, words, asr_confidence, datetime.now(UTC), later_visitor_turns)
         if readout is not None and why is None and self.payment(handle) != readout.payment_method:
             why = "changed"  # the payment was switched after the read-out
         if why is not None or readout is None:
-            if why not in ("no_question", "same_turn"):
+            if readout is not None and why == "unclear" and misheard(words):
+                # Asked again in this turn, about the same order: the next turn answers it.
+                again = {
+                    "asked_at": datetime.now(UTC),
+                    "asked_again_in": (*readout.asked_again_in, words)[-4:],
+                }
+                _bounded(self._readouts, cart, readout.model_copy(update=again))
+                why = "misheard"
+            elif why not in ("no_question", "same_turn"):
                 self._readouts.pop(cart, None)  # only a fresh read-out can be confirmed now
             logger.info("checkout.spoken_not_confirmed", reason=why)
             return PlaceResult(status="not_confirmed", detail=why)

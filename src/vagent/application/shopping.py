@@ -76,8 +76,10 @@ def after_turn(
             at_message=at_message,
             constraints=constraints,
         )
-        # One set per subject, the latest: an older one would only blur "the second one".
-        sets = (*(s for s in sets if s.topic_id != topic), made)[-MAX_SETS:]
+        # Two sets per subject: the latest, which "the second one" means, and the first, for
+        # "back to the first phone you said" after another was suggested for someone else.
+        first = next((s for s in sets if s.topic_id == topic), None)
+        sets = (*(s for s in sets if s.topic_id != topic or s is first), made)[-MAX_SETS:]
     discussed = state.discussed
     for pid, facts in read.items():
         entry = Discussed(

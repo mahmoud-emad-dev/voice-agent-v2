@@ -41,6 +41,8 @@ const MODEL_VOICE = {
   "gemini-3.8-live": { speed: 1.05, paceCaptions: true, lead: 0.6 },
   "gemini-4-live": { speed: 1 },
 };
+// The device, not the window's width: a narrow desktop window keeps its volume.
+const IS_PHONE = navigator.userAgentData?.mobile ?? /Android.*Mobile|iPhone|iPod/.test(navigator.userAgent);
 const CHARS_PER_S = 14; // a first guess at spoken Arabic's pace, until a reply has measured it
 const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
@@ -254,6 +256,7 @@ export class VoiceLink {
         const voice = MODEL_VOICE[String(msg.model || "").replace(/^models\//, "")] || {};
         this.player?.port.postMessage({ type: "speed", speed: voice.speed ?? 1, lead: voice.lead });
         this.paceCaptions = voice.paceCaptions === true;
+        this.setVolume(IS_PHONE ? 10 ** ((msg.phone_gain_db ?? 0) / 20) : 1);
         // The native session advertises the tool-wait cue; cascade does not.
         this.timedReplies = !!this.socket && msg.wait_cue_ms != null;
         this.reconnects = 0;
@@ -429,10 +432,12 @@ export class VoiceLink {
     this.watchMic();
     document.addEventListener("visibilitychange", this.onVisible);
     this.player = new AudioWorkletNode(this.ctx, "vagent-player", { numberOfInputs: 0, outputChannelCount: [1] });
-    // Measure the actual player output on its audible path (WebRTC sets agentRms instead).
+    // The player's own output, before the phone volume, so the orb moves the same everywhere
+    // (WebRTC sets agentRms instead).
     this.outMeter = this.ctx.createAnalyser();
     this.outMeter.fftSize = 512;
-    this.player.connect(this.outMeter).connect(this.ctx.destination);
+    this.volume = this.ctx.createGain();
+    this.player.connect(this.outMeter).connect(this.volume).connect(this.ctx.destination);
     this.micRms = 0;
     this.mic.port.onmessage = ({ data }) => this.micFrame(data);
     this.player.port.onmessage = ({ data }) => this.playerEvent(data);
@@ -502,6 +507,11 @@ export class VoiceLink {
     // faster than speech (the server closes such a connection). Old audio is useless
     // anyway: drop frames while more than about a second is waiting.
     if (socket?.readyState === WebSocket.OPEN && socket.bufferedAmount < MAX_QUEUED_BYTES) socket.send(out);
+  }
+
+  /** How loud the agent's voice plays: 1 is as sent. */
+  setVolume(gain) {
+    if (this.volume) this.volume.gain.value = gain;
   }
 
   /** Levels now (RMS): the visitor's microphone and the agent's voice. */

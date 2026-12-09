@@ -819,6 +819,18 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
 .va-checkout .va-option.selected { border-color: var(--va-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--va-accent) 25%, transparent); }
 .va-radio { width: 16px; height: 16px; border-radius: 50%; border: 2px solid #c9ced6; box-sizing: border-box; }
 .va-option.selected .va-radio { border: 5px solid var(--va-accent); }
+/* Payment: the marks share one size, whatever the look gives the other options' pictures. */
+:host([data-view]) .va-checkout .va-option[data-method] { grid-template-columns: auto 58px minmax(0, 1fr) auto; }
+:host([data-view]) .va-checkout .va-option[data-method] .va-option-icon { width: 58px; height: 34px; display: grid; place-items: center; border-radius: 8px; }
+:host([data-view]) .va-checkout .va-option:is([data-method="mada"], [data-method="card"], [data-method="applepay"], [data-method="tabby"], [data-method="tamara"]) .va-option-icon {
+  box-sizing: border-box; border: 1px solid var(--mark-line, #dfe2e7); background: var(--mark-bg, #fff); color: var(--mark-ink, #004b87);
+  font: 800 13px/1 var(--va-font); direction: ltr; }
+.va-option[data-method="card"] { --mark-ink: #1a1f71; }
+.va-option[data-method="applepay"] { --mark-ink: #fff; --mark-bg: #000; --mark-line: #000; }
+.va-option[data-method="tabby"] { --mark-ink: #10231c; --mark-bg: #3bffc1; --mark-line: #3bffc1; }
+.va-option[data-method="tamara"] { --mark-ink: #3a2340; --mark-bg: linear-gradient(90deg, #f6c39a, #e79fc4, #a9b7ef); --mark-line: #e9c4d2; }
+.va-pay-note { margin: 10px 0 0; }
+.va-pay-note, .va-review-part p small { color: #6b717b; font-size: 12.5px; font-weight: 400; }
 .va-option-words { display: flex; flex-direction: column; min-width: 0; }
 .va-option-price { font-weight: 600; }
 .va-badge { margin-inline-start: 8px; padding: 1px 8px; border-radius: 99px; font: 700 11px var(--va-font); background: #e7f5ee; color: #1d7a4a; }
@@ -1007,21 +1019,28 @@ dialog.va-checkout[dir="rtl"] { inset-inline-start: 16px; }
 }
 
 /* ---- a phone: closed, ambient, the compact bar and a full-screen assistant;
-   no standard sheet. The bar spans the screen; its × leaves (ambient with voice on), its disc is
-   the microphone, the rest of it (a tap or a swipe up) opens the full-screen assistant: the
+   no standard sheet. The bar spans the screen; a swipe down leaves (ambient with voice on),
+   its disc is the microphone, the rest of it (its arrow, a tap or a swipe up) opens the full-screen assistant: the
    expanded view, or the standard one on a site without it. */
 .pill-close { display: none; }
 @media (max-width: 640px) {
   :host { --va-compact-w: calc(var(--va-placement-w) - var(--va-compact-left) - var(--va-compact-right)); --va-compact-h: 64px; }
   .pill-close { display: grid; place-items: center; flex: none; order: 9; width: 44px; height: 44px; padding: 0; border: 0;
     border-radius: 50%; background: none; color: inherit; font: 300 28px/1 var(--va-font); cursor: pointer; }
-  .pill-close { font-size: 0; }
-  .pill-close::before { content: ""; width: 11px; height: 11px; margin-block-start: -6px; border: solid currentColor;
-    border-width: 0 2px 2px 0; rotate: 45deg; } /* a chevron down: out of the way (voice goes on) */
+  .pill-close::before { content: ""; width: 10px; height: 10px; margin-block-start: 5px; border: solid currentColor;
+    border-width: 2.4px 0 0 2.4px; border-radius: 1.5px; rotate: 45deg; animation: va-up 1.5s ease-in-out .8s 3; } /* up: it opens upward */
+  :host(:is([data-typing], [data-in-checkout])) .pill-close::before { margin-block: 0 5px; rotate: 225deg; animation: none; } /* down: put away */
+  /* Real buttons, one size, like mute and end. */
+  .pill :is(.pill-close, .pill-type) { background: color-mix(in srgb, currentColor 14%, transparent); transition: scale 140ms ease-out, background-color 140ms ease-out; }
+  .pill :is(.pill-close, .pill-type):active { scale: 0.92; background: color-mix(in srgb, currentColor 30%, transparent); }
   .pill-close:focus-visible { outline: 2px solid var(--va-ring); outline-offset: -2px; }
-  /* A small grab line: the bar swipes up into the full-screen assistant. */
-  .pill::after { content: ""; position: absolute; inset: 5px auto auto 50%; width: 32px; height: 4px; margin-inline-start: -16px;
-    border-radius: 2px; background: currentColor; opacity: 0.28; pointer-events: none; }
+  /* The grab line, bent upward: the bar swipes up into the full-screen assistant. */
+  .pill::after { content: ""; position: absolute; inset: 4px 0 auto; margin-inline: auto; width: 34px; height: 8px;
+    background: currentColor; opacity: 0.55; pointer-events: none;
+    -webkit-mask: var(--va-grab) center / contain no-repeat; mask: var(--va-grab) center / contain no-repeat;
+    --va-grab: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 34 8' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 6 17 2 32 6'/%3E%3C/svg%3E"); }
+  @keyframes va-up { 0%, 60%, 100% { translate: 0 0; } 30% { translate: 0 -4px; } }
+  @media (prefers-reduced-motion: reduce) { .pill-close::before { animation: none; } }
   :host(:not([data-view="standard"])) .minimise, .dock { display: none !important; } /* ambient is the lit launcher alone: mute and end live in the bar */
   :host(:is([data-view="expanded"], [data-view="standard"])) .panel { left: var(--va-placement-left) !important; right: auto !important;
     bottom: var(--va-kb, 0px) !important; --va-box-w: var(--va-placement-w); width: var(--va-placement-w);

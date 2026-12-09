@@ -136,3 +136,32 @@ async def test_a_use_said_in_words_no_pick_lists_still_brings_its_picks(
     )
     tools = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
     assert (await call(tools, "get_product", {"product_id": DEAR.id}))["gives_up"] == "heavy"
+
+
+async def test_the_stores_own_list_leads_only_when_asked_and_says_what_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = use(
+        CHEAP.id, "in our featured selection", ["most popular"],
+        type="collection", evidence="merchandising",
+    )  # fmt: skip
+    monkeypatch.setitem(globals(), "BOOK", PickBook(pick=[listed, pick(DEAR.id, "all", [], [])]))
+    ctx = ToolContext(
+        site_id="demo-electronics", session=session(), lang="en", catalog=CATALOG, picks=BOOK,
+        message="what is most popular here?",
+    )  # fmt: skip
+    tools = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    asked = await call(tools, "search_products", {"query": "most popular"})
+    assert asked["products"][0]["id"] == CHEAP.id and "not sales figures" in asked["note"]
+    assert asked["products"][0]["selection_kind"] == "demo_selection"
+    assert (await search("the best phone"))[0]["id"] == DEAR.id
+
+
+async def test_what_a_product_only_works_with_is_said_when_its_pick_does_not_lead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    book = PickBook(pick=[use(CHEAP.id, "games", ["game*"], needs="a USB-C port")])
+    monkeypatch.setitem(globals(), "BOOK", book)
+    listed = await search("a phone", sort="price_asc", limit=10)
+    found = next(p for p in listed if p["id"] == CHEAP.id)
+    assert "pick" not in found and found["needs"] == "a USB-C port"

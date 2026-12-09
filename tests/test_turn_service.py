@@ -480,7 +480,7 @@ async def test_tools_are_offered_only_to_a_tool_profile_on_a_site_with_data() ->
 async def test_a_model_that_never_stops_calling_tools_ends_the_turn() -> None:
     records: list[TurnRecord] = []
     cart = ToolCall("c", "get_cart", {})
-    model = FakeTextModel(scripts=[[[cart], [cart], [cart], "never"]])
+    model = FakeTextModel(scripts=[[*[[cart]] * 5, "never"]])
     service = make_service(model, records, tools=True, max_rounds=1)
 
     with pytest.raises(ModelError, match="did not stop calling tools"):
@@ -488,7 +488,7 @@ async def test_a_model_that_never_stops_calling_tools_ends_the_turn() -> None:
 
     (record,) = records
     assert record.outcome == "error" and record.error_kind == "tool_loop"
-    assert [c.status for c in record.tool_calls] == ["ok", "loop_limit"]
+    assert [c.status for c in record.tool_calls] == ["ok", *["loop_limit"] * 3]
 
 
 @pytest.mark.anyio

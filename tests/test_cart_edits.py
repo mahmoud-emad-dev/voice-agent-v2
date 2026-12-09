@@ -1,5 +1,7 @@
 """Agent cart edits and the order review: the shop's cart changes, an order never does."""
 
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -14,6 +16,7 @@ from vagent.application.tools.shop import SHOP_TOOLS
 from vagent.application.tools.spec import ToolContext
 from vagent.domain.checkout import CartOp, CheckoutView
 from vagent.domain.commerce import CommerceError, ItemRef
+from vagent.domain.sessions import SessionMessage
 from vagent.domain.ui_commands import CartUpdated, Navigate
 
 pytestmark = pytest.mark.anyio
@@ -111,7 +114,10 @@ class FakeShop:
 
 
 def tools(
-    shop: FakeShop, checkout: CheckoutService | None = None, orders: bool = True
+    shop: FakeShop,
+    checkout: CheckoutService | None = None,
+    orders: bool = True,
+    said: str = "",
 ) -> TurnTools:
     ctx = ToolContext(
         checkout=checkout,
@@ -122,6 +128,7 @@ def tools(
         catalog=_catalog(),
         commerce=shop,  # type: ignore[arg-type]
         shop_cart="cart-token-1",
+        message=said,
     )
     return ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
 
@@ -221,3 +228,79 @@ async def test_review_names_exactly_what_still_keeps_the_order_from_being_placed
     checkout.note_payment("cart-token-1", "cod")
     ready = await call(tools(shop, checkout), "review_order", {})
     assert "missing" not in ready and ready["ask"]
+    assert "5200" in ready["ask"]
+    # Misheard and asked again: a short question, without the total.
+    short = await call(tools(shop, checkout, said="deact"), "review_order", {})
+    assert short["ask"] and not any(ch.isdigit() for ch in short["ask"])
+
+
+async def test_a_misheard_answer_is_asked_about_shortly_without_the_order_again() -> None:
+    """ "تمام. تاكد." and "deact" were each answered with the whole
+    question and its total again."""
+    shop, checkout = FakeShop(), CheckoutService()
+    shop.address = {
+        "first_name": "Sara", "last_name": "A", "email": "s@example.com", "phone": "0500000000",
+        "address_1": "King Fahd Rd", "city": "Riyadh", "country": "SA", "postcode": "12211",
+    }  # fmt: skip
+    checkout.note_payment("cart-token-1", "cod")
+
+    async def say(words: str, tool: str) -> dict[str, Any]:
+        ctx = replace(tools(shop, checkout).context, message=words)
+        return await call(ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB), tool, {})
+
+    assert "5200" in (await say("finish my order", "review_order"))["ask"]
+    first = await say("deact", "confirm_order")
+    assert first["placed"] is False and first["reason"] == "misheard"
+    assert "5200" not in first["ask"] and "Do not call review_order" in first["note"]
+    # The model reviews all the same: still no total, and still the same open question.
+    again = await say("deact", "review_order")
+    assert again["ask"] == "Did you mean I should place the order?"
+    second = await say("uh", "confirm_order")
+    assert "press the button" in second["ask"]  # not the same words a third time
+
+
+class OrderingShop(FakeShop):
+    orders = 0
+
+    async def place_order(self, handle: str, address: Any, payment_method: str) -> dict[str, Any]:
+        self.orders += 1
+        return {"order_id": "101"}
+
+
+@pytest.mark.parametrize(
+    ("between", "reply", "answer", "placed"),
+    [
+        ("deact", "Sorry, shall I place the order for 5200 SAR?", "yes", True),
+        ("deact", "معذرة، ما فهمت. هل نأكد الطلب؟", "تمام. تاكد.", True),
+        ("deact", "هل ترغب في تأكيد الطلب بإجمالي 5200 ريال؟", "تمام، أكيد", True),
+        ("deact", "تبي تأكد عنوان الطلب؟", "تمام", False),
+        ("deact", "نأكد الطلب، ولا تبي تعدل شي؟", "تمام", False),
+        ("deact", "نأكد الطلب، ولا تبي تعدل شي؟", "تمام أكد", True),
+        ("is delivery free?", "It is. Shall I place the order?", "yes, confirm the order", True),
+        ("is delivery free?", "It is. Shall I place the order?", "yes", False),
+        ("make it three", "Shall I place the order?", "yes, confirm the order", False),
+        ("deact", "Do you want another colour?", "yes", False),  # another question
+    ],
+)
+async def test_an_order_question_the_agent_repeats_by_itself_can_be_answered(
+    between: str, reply: str, answer: str, placed: bool
+) -> None:
+    shop, checkout = OrderingShop(), CheckoutService()
+    shop.address = {
+        "first_name": "Sara", "last_name": "A", "email": "s@example.com", "phone": "0500000000",
+        "address_1": "King Fahd Rd", "city": "Riyadh", "country": "SA", "postcode": "12211",
+    }  # fmt: skip
+    checkout.note_payment("cart-token-1", "cod")
+    first = replace(tools(shop, checkout).context, message="finish my order")
+    await call(ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(first, VOCAB), "review_order", {})
+    now = datetime.now(UTC)
+    said = [
+        SessionMessage(role="user", content=between, at=now),
+        SessionMessage(role="assistant", content=reply, at=now),
+    ]
+    ctx = replace(
+        first, message=answer, session=first.session.model_copy(update={"messages": said})
+    )
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    assert (await call(t, "confirm_order", {}))["placed"] is placed
+    assert shop.orders == int(placed)

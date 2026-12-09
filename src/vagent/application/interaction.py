@@ -47,6 +47,7 @@ from typing import Literal
 from pydantic import TypeAdapter
 
 from vagent.application.services.catalog import CatalogService, normalize
+from vagent.application.tools.price_words import price_words
 from vagent.domain.catalog import Product
 from vagent.domain.events import (
     MAX_CUE_ALIASES,
@@ -144,17 +145,18 @@ class InteractionDispatcher:
     _browse_ids: list[str] = field(default_factory=list)
     _searched: list[str] = field(default_factory=list)  # every search result of this turn
     _recommended: list[str] = field(default_factory=list)
-    _offpage: list[str] = field(default_factory=list)  # looked up, shown as an exact listing
     _listing: ShowProducts | None = None
     _quick_view: bool = False
     _comparison: bool = False
     _cards: list[str] = field(default_factory=list)  # workspace cards sent this turn
     _held: list[UICommand] = field(default_factory=list)  # a listing not sent yet
     _broad: bool = False  # the held one is a whole category: the reply's words decide
-    _lookup: bool = False  # the held one was only looked up: shown when the reply names one
+    _choose: bool = False  # the held one is to recommend from: only what the reply names shows
+    _chosen: list[str] = field(default_factory=list)  # what of it is shown so far
     _said: str = ""  # the reply so far
     _said_before: str = ""  # what of it came before the held search
     _before: list[str] = field(default_factory=list)  # what the page lists while one is held
+    _cards_before: list[str] = field(default_factory=list)  # the same of the workspace's cards
 
     def __post_init__(self) -> None:
         # The host listing behind the workspace is not seen: nothing on it can be pointed at.
@@ -172,6 +174,12 @@ class InteractionDispatcher:
         """Commands for one tool call's events; also kept in `commands`."""
         out: list[UICommand] = []
         for event in events:
+            if isinstance(event, ProductsFound) and event.purpose == "inform":
+                self._note(event)
+                continue
+            if self._held and self._choose and isinstance(event, ProductViewed):
+                self._found.append(event.product_id)  # details of what may be recommended
+                continue
             if self._held and self._broad and isinstance(event, ProductViewed):
                 # Details read while choosing what to say: they wait for the reply's words too.
                 self._held += self._for_event(event)
@@ -181,36 +189,96 @@ class InteractionDispatcher:
                     event, CartLineProposed | QuickViewRequested | ComparisonShown
                 )
                 if shows_it or isinstance(event, ProductsFound):
+                    found = list(self._found) if self._choose else None
                     self._drop_held()
+                    if found is not None:  # the reply may recommend from both searches
+                        self._found = found
                 else:
                     out += self._release_held()
-            before = self._shown
+            before, cards = self._shown, list(self._cards)
             commands = self._for_event(event)
-            lookup = isinstance(event, ProductsFound) and event.lookup
-            broad = lookup or (isinstance(event, ProductsFound) and self._whole_category(event))
-            if broad or (isinstance(event, ProductsFound) and self._names_one_model(event)):
-                self._held, self._before = commands, before
-                self._broad, self._lookup, self._said_before = broad, lookup, self._said
+            choose = isinstance(event, ProductsFound) and self._to_choose_from(event)
+            broad = isinstance(event, ProductsFound) and self._whole_category(event)
+            if (
+                choose
+                or broad
+                or (isinstance(event, ProductsFound) and self._names_one_model(event))
+            ):
+                self._held, self._before, self._chosen = commands, before, []
+                self._cards_before = cards
+                self._broad, self._choose, self._said_before = broad, choose, self._said
             else:
                 out += commands
         self.commands += out
         self.sources += ["event"] * len(out)
         return out
 
-    def on_speech(self, said: str | None = None, final: bool = False) -> list[UICommand]:
+    def _note(self, event: ProductsFound) -> None:
+        """Products looked up only to know: nothing on the page changes, but "the first one"
+        may still mean one of them."""
+        self._searched = list(dict.fromkeys([*self._searched, *event.product_ids]))
+        self._cues.update((p.product_id, p) for p in event.products)
+        if event.product_ids:
+            self._recommended = event.product_ids[:MAX_HIGHLIGHT]
+
+    def _to_choose_from(self, event: ProductsFound) -> bool:
+        """The listing waits for the products the reply names; only where the page can list
+        exactly those, and something will report the reply's words."""
+        waits = self.speech_reported or not self.live_cues
+        exact = self._match_policy(event.model_copy(update={"by_query": True})) == "exact_ids"
+        return event.purpose == "recommend" and event.total > 0 and waits and exact
+
+    def _show_chosen(self, words: str, done: bool, final: bool) -> list[UICommand] | None:
+        """The products the reply recommends, in its order, once two are named or it is all
+        said; again with the rest at its end. None: it names none, the held listing decides."""
+        assert self.catalog is not None  # only catalog tools find products
+        found = [p for i in dict.fromkeys(self._found) if (p := self.catalog.find(i))]
+        named = _recommended_in(words, found, self.catalog, self.asked)
+        if not named:
+            return None
+        if named == self._chosen or (len(named) < 2 and not done) or (self._chosen and not final):
+            return []
+        self._held, self._chosen = [], named
+        self._cards = list(self._cards_before)
+        self._browse, self._browse_ids = False, []
+        self._shown = self._results = self._recommended = named
+        self._listing = self._show_products(
+            SearchFilters(), named, len(named), match_policy="exact_ids"
+        )
+        out: list[UICommand] = [self._listing]
+        if self.live_cues:
+            self._highlighted = named
+            out.append(self._highlight(named, "recommended"))
+        self.commands += out
+        self.sources += ["event"] * len(out)
+        return out
+
+    def on_speech(
+        self, said: str | None = None, final: bool = False, done: bool = False
+    ) -> list[UICommand]:
         """The reply is heard (or has ended, `final`): what waited is shown now. With its words
         so far (`said`), a whole category waits for the reply to name one of its products, and
-        is not shown when the reply first asks something: the visitor has not chosen yet."""
+        is not shown when the reply first asks something: the visitor has not chosen yet.
+        `done`: all its words are here, though they may still be playing."""
         if said is not None:
             self._said = said
+            if self._choose and (self._held or self._chosen):
+                words = said.removeprefix(self._said_before)
+                chosen = self._show_chosen(words, done or final, final)
+                if chosen is not None:
+                    return chosen
+                if self._chosen or not final:
+                    return []
+                if re.search("[?؟]", words) and not _SHOW.search(normalize(self.asked)):
+                    self._drop_held()
+                    return []
             if self._held and self._broad and not _SHOW.search(normalize(self.asked)):
                 words = said.removeprefix(self._said_before)
                 question = re.search("[?؟]", words)
                 if not self._names_found(words[: question.start()] if question else words):
-                    drop = question or (final and self._lookup)
-                    if drop:
+                    if question:
                         self._drop_held()
-                    if drop or not final:
+                    if question or not final:
                         return []
         held = self._release_held()
         self.commands += held
@@ -221,7 +289,10 @@ class InteractionDispatcher:
         """Highlight the verified or visible products the reply names; when it names none,
         the products this turn's search listed, in result order. Only the `final` reply
         falls back: a streamed prefix may name them later."""
-        return self.on_speech(reply, final) + self._for_reply(reply, final)
+        shown = self.on_speech(reply, final)
+        if self._held and self._choose:
+            return shown  # nothing to point at yet
+        return shown + self._for_reply(reply, final)
 
     def _names_found(self, words: str) -> bool:
         assert self.catalog is not None  # only catalog tools find products
@@ -398,7 +469,7 @@ class InteractionDispatcher:
                     self._highlighted = referenced
                     return [self._highlight(referenced, "referenced")]
                 if self.page and self.page.capabilities and self.page.capabilities.exact_ids:
-                    return self._show_offpage(pid)
+                    return []  # facts read to answer: the page moves for what is asked or advised
                 return [ShowProductPreview(**self._card(pid).model_dump())]
             case CartViewed():
                 return [OpenCart(surface=self._surface)]
@@ -517,19 +588,6 @@ class InteractionDispatcher:
         self._recommended = list(dict.fromkeys([*self._recommended, pid]))[-MAX_HIGHLIGHT:]
         return [ShowProductPreview(**self._card(pid).model_dump(), surface="workspace")]
 
-    def _show_offpage(self, pid: str) -> list[UICommand]:
-        """A product the agent looked up that the page does not show: the visitor must see
-        what is talked about, so the listing shows exactly the products looked up
-        this turn, in that order, and the reply's words point at them in turn."""
-        self._offpage = list(dict.fromkeys([*self._offpage, pid]))[-MAX_HIGHLIGHT:]
-        ids = self._offpage
-        self._shown = list(ids)
-        self._highlighted = self._recommended = list(ids)
-        return [
-            self._show_products(SearchFilters(), ids, len(ids), match_policy="exact_ids"),
-            self._highlight(ids, "referenced"),
-        ]
-
     def _show_products(
         self,
         search: SearchFilters,
@@ -633,6 +691,37 @@ def _short_names(product: Product) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _recommended_in(
+    reply: str, products: Sequence[Product], catalog: CatalogService, asked: str
+) -> list[str]:
+    """The products a reply recommends, in its order: those it names, and those whose own price
+    it says. A voice spells a model its own way ("هونر ماجيك 8 برو"), never its price."""
+    at = dict(reversed(_mentions(reply, products, catalog)))  # the first place of each
+    text = f" {_plain_numbers(reply)} "
+    visitor = f" {_plain_numbers(asked)} "
+    prices = Counter(p.price for p in products)
+    for p in products:
+        said = [
+            f"{p.price:g}",
+            *(_plain_numbers(price_words(p.price, lang)) for lang in ("ar", "en")),
+        ]
+        spots = [
+            m.start() for s in said if (m := re.search(rf"(?<!\w)[بول]?{re.escape(s)}(?!\w)", text))
+        ]
+        # A price two of them share, or the visitor's own budget, tells none of them apart.
+        if spots and prices[p.price] == 1 and not any(f" {s} " in visitor for s in said):
+            at[p.id] = min(*spots, at.get(p.id, spots[0]))
+    return sorted(at, key=lambda pid: at[pid])[:MAX_HIGHLIGHT]
+
+
+def _plain_numbers(text: str) -> str:
+    """Normalized, with "3,699" and "٣٬٦٩٩" as 3699, no mark stuck to a word, and "ثلاثمية" as
+    speech recognition also writes it ("تلاتمية")."""
+    digits = text.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩٬", "0123456789,"))
+    digits = re.sub(r"(?<=\d),(?=\d{3})", "", digits)
+    return re.sub(r"[^\w.]+|\.(?!\d)", " ", normalize(digits)).replace("ث", "ت")
+
+
 def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogService) -> list[str]:
     """Ids of the products a reply names, in reply order, at most MAX_HIGHLIGHT.
 
@@ -642,6 +731,15 @@ def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogSe
     longer one counts. Its name without the size, or without "for men / women", counts too
     when no other of `products` is called the same.
     """
+    return list(dict.fromkeys(pid for pid, _ in _mentions(reply, products, catalog)))[
+        :MAX_HIGHLIGHT
+    ]
+
+
+def _mentions(
+    reply: str, products: Sequence[Product | None], catalog: CatalogService
+) -> list[tuple[str, int]]:
+    """Each product named (`mentioned`) with its place in the reply, in reply order."""
     # normalize keeps dots for model numbers ("2.5"); a dot that ends a sentence goes.
     text = " " + re.sub(r"\.(?=\s|$)", " ", normalize(reply)) + " "
     ids = set(_ID.findall(reply.upper()))
@@ -670,4 +768,4 @@ def mentioned(reply: str, products: Sequence[Product | None], catalog: CatalogSe
                 hits.append((reply.upper().find(pid), pid, pid.lower()))
     names = [v for _, _, v in hits]
     kept = [h for h in hits if not any(h[2] != other and h[2] in other for other in names)]
-    return list(dict.fromkeys(pid for _, pid, _ in sorted(kept)))[:MAX_HIGHLIGHT]
+    return [(pid, place) for place, pid, _ in sorted(kept)]

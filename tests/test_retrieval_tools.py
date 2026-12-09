@@ -362,7 +362,7 @@ def test_a_product_named_in_full_is_found_even_outside_a_guessed_category() -> N
     )
 
     assert result["products"][0]["id"] == "NB-EB-012"
-    assert "note" not in result
+    assert result["note"] == "say the price of each product you name"
 
 
 def test_products_that_can_be_bought_now_come_before_sold_out_ones() -> None:

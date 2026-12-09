@@ -324,12 +324,29 @@ def without(
     return kept + silent, len(silent)
 
 
+def with_scents(
+    text: str, products: Iterable[Product], catalog: CatalogService
+) -> tuple[list[str], list[Product]]:
+    """The scents a text asks for, and the products whose name or published notes have them all.
+    None when it also asks for a use: there the best fit counts, not only having it."""
+    said = [n for n in needs_in(text) if n.name not in ("low_price", "for_women", "for_men")]
+    if not said or not all(_is_scent(n) for n in said):
+        return [], []
+
+    def has(need: Need, p: Product) -> bool:
+        return _names(need, normalize(f"{p.name.en} {p.name.ar}")) or bool(
+            rank([need], [p], catalog).fits
+        )
+
+    return [n.name for n in said], [p for p in products if all(has(n, p) for n in said)]
+
+
 _MEN = re.compile(r"\bmen\b|\bmens\b|رجال")
 _WOMEN = re.compile(r"\bwomen\b|\bwomens\b|\blad(?:y|ies)\b|نسائ|نساء")
 
 
 def for_someone_else(text: str, products: Iterable[Product], catalog: CatalogService) -> set[str]:
-    """The products whose name or page gives them to men only when the text asks for a woman,
+    """The products whose name, page or section gives them to men when the text asks for a woman,
     or the other way round: a gift set for a mother is not a men's care set."""
     asked = {n.name for n in needs_in(text)} & {"for_women", "for_men"}
     if len(asked) != 1:
@@ -338,7 +355,8 @@ def for_someone_else(text: str, products: Iterable[Product], catalog: CatalogSer
     out = set[str]()
     for p in products:
         page = catalog.facts.suits(p.id)
-        said = f"{p.name.en} {p.name.ar} {page.en if page else ''}"
+        filed = " ".join((p.category, *p.categories))  # "women-perfumes"
+        said = f"{p.name.en} {p.name.ar} {page.en if page else ''} {filed}"
         said = normalize(re.sub(r"['\u2019]", "", said))
         if other.search(said) and not wanted.search(said):
             out.add(p.id)

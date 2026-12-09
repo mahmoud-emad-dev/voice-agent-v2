@@ -54,6 +54,9 @@ class ProductCue(_Event):
     brand_aliases: tuple[_CueText, ...] = Field(default=(), max_length=MAX_CUE_ALIASES)
 
 
+SearchPurpose = Literal["inform", "recommend", "show"]
+
+
 class ProductsFound(_Event):
     kind: Literal["products_found"] = "products_found"
     search: SearchFilters
@@ -64,9 +67,10 @@ class ProductsFound(_Event):
     # The products were chosen by words (a query, ranked by relevance), not by the filters
     # alone: a storefront's own filters cannot be trusted to list this set.
     by_query: bool = False
-    # Looked up to answer or to ask better, not to list: the page moves only if the reply
-    # then recommends one of them.
-    lookup: bool = False
+    # Why it was searched. "inform": to answer or to ask better, the page never moves for it;
+    # "recommend": the page then lists what the reply recommends, not all that was found;
+    # "show": the visitor asked to see these.
+    purpose: SearchPurpose = "show"
 
 
 class ProductViewed(_Event):

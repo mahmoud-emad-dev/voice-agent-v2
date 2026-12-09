@@ -4,6 +4,7 @@ The tool layer declares the arguments, checks the shop's live terms and words th
 decisions are here, on the catalog snapshot alone, so every channel searches the same way.
 """
 
+import itertools
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -24,6 +25,7 @@ from vagent.application.services.needs import (
     needs_in,
     rank,
     refused_in,
+    with_scents,
     without,
 )
 from vagent.domain.catalog import Product
@@ -50,6 +52,7 @@ _UNRATED = (
 )
 # What follows comes with the thing asked for: "a tablet with a pen" asks for a tablet.
 _WITH = re.compile(r"\s(?:with|مع)\s")
+_OWNED = re.compile(r"\b(?:i have|ive got|i own|i use|my|عندي|معي|لدي|استخدم)\b")
 _JOINED = re.compile(r"\s[بل](?=[^\W\d_]{4,})")
 
 
@@ -115,6 +118,13 @@ async def discover(
     if unrated:  # an order by ratings nobody gave was told to visitors as "top-rated"
         request = replace(request, sort=None)
     asked = {need.name for need in needs_in(request.query or "")}
+    if request.sort == "price_asc" and (cheapest := _cheapest_of_scent(request, message, catalog)):
+        end = request.limit
+        return replace(
+            cheapest,
+            query=replace(cheapest.query, limit=end),
+            products=cheapest.products[:end],
+        )
     if request.sort == "price_asc" and asked - {"low_price"}:
         # "gaming", cheapest first, matched nothing as words and the model went on to the shop's
         # cheapest phones: the use decides, and among products made for it the cheaper lead.
@@ -150,6 +160,37 @@ async def discover(
         query=replace(found.query, limit=request.limit),
         products=found.products[start:end],
         next_cursor=f"{catalog.catalog.version}:{end}" if more else None,
+    )
+
+
+def _cheapest_of_scent(
+    request: ProductQuery, message: str, catalog: CatalogService
+) -> Discovery | None:
+    """ "The cheapest oud perfume": a scent is there or it is not, so only the products that
+    publish it are listed, by price. The section alone would begin with other kinds."""
+    text = f"{message} {request.query or ''}"
+    words = normalize(message).split()
+    pairs = [catalog.category_slug(f"{a} {b}") for a, b in itertools.pairwise(words)]
+    # A section of two words ("oud perfume") before the kinds its single words name.
+    kind = ",".join(dict.fromkeys(filter(None, pairs))) or ",".join(_kinds_said(message, catalog))
+    if kind and request.category:  # "oud" is also a shelf: burners are no answer to "a perfume"
+        shelf = catalog.search(replace(request, query=None, limit=_ALL)).products
+        said = catalog.search(ProductQuery(category=kind, limit=_ALL)).products
+        inside = {p.id for p in said} <= {p.id for p in shelf}
+        kind = kind if inside else f"{kind},{request.category}"
+    whole = replace(request, query=None, category=kind or request.category, limit=_ALL)
+    allowed = catalog.search(whole)
+    scents, found = with_scents(text, allowed.products, catalog)
+    others = for_someone_else(text, found, catalog)
+    found = [p for p in found if p.id not in others]
+    if not found:
+        return None
+    return Discovery(
+        query=allowed.query,
+        products=found,
+        total=len(found),
+        listing_total=allowed.total,
+        note=f"cheapest first, only products whose name or notes have {', '.join(scents)}",
     )
 
 
@@ -454,6 +495,14 @@ def _stated_constraints(
 
     if message:
         said = extract_filters(message, catalog)
+        if _OWNED.search(normalize(message)):
+            # "I have a MacBook, which hub?": Apple as a filter found no hub.
+            said = replace(said, brands=())
+            # The model's own words may carry it too ("hub 4K MacBook"), where Apple sells none.
+            if readings and request.category and (maker := one(readings[0].brands)):
+                theirs = ProductQuery(category=request.category, brand=maker, limit=1)
+                if not catalog.search(theirs).total:
+                    readings = [replace(readings[0], brands=())]
         category = request.category or first(lambda r: one(r.categories))
         if said.categories in ((), (category,)) or (category is None and one(said.categories)):
             if category is None and request.query and (inferred := one(said.categories)):

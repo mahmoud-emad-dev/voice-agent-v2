@@ -13,6 +13,7 @@ records the fragments it used, so the effective prompt can be reproduced from th
 """
 
 import hashlib
+import re
 import tomllib
 from collections.abc import Collection
 from dataclasses import dataclass
@@ -172,10 +173,22 @@ class PromptRegistry:
         ).strip()
 
 
+# Everyday English words: with none of them, Latin letters are a name ("Sony WH-1000XM6").
+_ENGLISH = {
+    *("a", "an", "and", "any", "are", "can", "do", "does", "for", "how", "i", "in", "is", "it"),
+    *("me", "my", "of", "on", "the", "this", "that", "to", "under", "what", "where", "which"),
+    *("who", "why", "with", "you", "your", "yes", "no", "hello", "hey", "hi", "thanks", "thank"),
+    *("cheap", "cheapest", "compare", "help", "looking", "need", "please", "recommend", "show"),
+    *("want", "good"),
+}
+
+
 def in_other_language(message: str, chosen: Literal["ar", "en"]) -> bool:
+    """Whether the visitor really speaks the other language: a product's name does not."""
     arabic = any("\u0600" <= ch <= "\u06ff" for ch in message)
-    latin = any(ch.isascii() and ch.isalpha() for ch in message)
-    return (arabic and not latin) if chosen == "en" else (latin and not arabic)
+    if chosen == "en":
+        return arabic and not any(ch.isascii() and ch.isalpha() for ch in message)
+    return not arabic and any(w in _ENGLISH for w in re.findall(r"[a-z]+", message.lower()))
 
 
 def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") -> str:
@@ -199,8 +212,9 @@ def render_language(site: Site, chosen: Literal["ar", "en"], message: str = "") 
     # standing rule, the model added it to most replies, spoken ones included.
     if in_other_language(message, chosen):
         lines.append(
-            f"This message is in {other}: answer it first, then end with one short sentence "
-            "saying the ع / EN button at the top of the chat changes the language."
+            f"This message is in {other}: answer it first and fully. Then one short, friendly "
+            "sentence may tell them the ع / EN button at the top of the chat changes the "
+            "language: help, not an announcement, and only this once."
         )
     if chosen == "ar" and site.dialect and site.dialect != "msa":
         lines.append(

@@ -179,7 +179,9 @@ export class Placement {
     this.track(e, this.w.ui.pill, {
       vertical: PHONE.matches,
       finish: (axis, dy, cancelled) => {
-        if (cancelled || axis !== "y" || dy >= -40) return;
+        if (cancelled || axis !== "y") return;
+        if (dy > 40 && PHONE.matches) return this.w.foldBar(); // swiped down: out of the way
+        if (dy >= -40) return;
         if (PHONE.matches) return this.w.fillScreen(true); // the bar swiped up: the full-screen assistant
         this.w.dataset.sheet = -dy > innerHeight * 0.6 ? "full" : "half";
         this.w.minimise(false);

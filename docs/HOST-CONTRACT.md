@@ -296,7 +296,8 @@ typed ones. When the voice `ready` message says `typed: true`, words typed while
 on go into the same conversation (`{"type": "text"}`) and are answered aloud; otherwise
 typing waits (stop voice to type). `ready` also names the `model` serving that connection
 (after a fallback model takes over, the next `ready` names it), so the widget can set its
-playback per model. Page commands from a
+playback per model, and `phone_gain_db` (the site's setting, 0 by default): how much quieter
+phones play the voice; other devices ignore it. Page commands from a
 spoken turn are the same as from a typed one, with one exception: `go_to_page` waits
 until voice ends (opening another page would end the conversation), so during voice the
 agent names the section aloud and the page opens when the visitor stops. A spoken add

@@ -76,6 +76,16 @@ def test_going_back_to_a_subject_brings_its_own_limits_and_products() -> None:
     assert (phones.revision, away.revision, back.revision) == (1, 2, 3)
 
 
+def test_the_first_recommendation_of_a_subject_is_kept_beside_the_latest() -> None:
+    """ "Back to the first phone you said" was answered about the one suggested for a mother."""
+    category = service().find(PHONES[0]).category  # type: ignore[union-attr]
+    ids = [p.id for p in service().catalog.products if p.category == category][:3]
+    state = ShoppingState()
+    for n, pid in enumerate(ids, 1):
+        state = turn(state, n, "a phone", search(category=category), shown=[pid])
+    assert [s.ordered_ids for s in state.recommendation_sets] == [(ids[0],), (ids[2],)]
+
+
 def test_details_read_earlier_are_kept_for_later_turns_without_what_can_change() -> None:
     result = {
         "price": 2499, "stock": "low_stock", "specs": {"Weight": "187 g", "Notes": "x" * 600},

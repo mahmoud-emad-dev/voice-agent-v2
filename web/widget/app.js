@@ -264,7 +264,7 @@ class AgentWidget extends HTMLElement {
       <button class="launcher" type="button"><span class="orb"></span>${SPARKLE_ICON}<span class="launcher-face"></span><span class="launcher-mark" aria-hidden="true"></span><span class="launcher-x" aria-hidden="true">×</span></button>
       <p class="greeting" hidden><button class="greeting-text" type="button"></button><button class="greeting-close" type="button">×</button></p>
       <div class="pill" role="group" hidden><button class="pill-open" type="button"><span class="pill-dot"></span><span class="pill-label"></span>
-        <span class="pill-caption" dir="auto"></span></button><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button><button class="pill-type" type="button">${TYPE_ICON}</button><button class="pill-close" type="button">×</button>
+        <span class="pill-caption" dir="auto"></span></button><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button><button class="pill-type" type="button">${TYPE_ICON}</button><button class="pill-close" type="button"></button>
         <form class="pill-form"><input type="text" maxlength="2000" enterkeyhint="send" autocomplete="off"><button class="pill-send" type="submit">${SEND_ICON}</button></form>
         <button class="pill-reply" type="button" dir="auto" hidden></button></div>
       <div class="dock" role="group" hidden><button class="vc-mute" type="button" data-act="mute">${MUTE_ICON}</button><button class="vc-end" type="button" data-act="end">${STOP_ICON}</button></div>
@@ -475,7 +475,7 @@ class AgentWidget extends HTMLElement {
     });
     this.ui.minimise.addEventListener("click", () => { this.autoCompacted = false; this.minimise(true); });
     // A phone has no standard view: the bar's disc is the microphone, the
-    // rest of it (or a swipe up) opens the full-screen assistant, and its × leaves (ambient with voice on).
+    // rest of it (or a swipe up) opens the full-screen assistant, and so does its arrow; a swipe down leaves (ambient with voice on).
     // Folded to the disc alone, or with no words beside it, the disc opens the assistant.
     this.ui.pillOpen.addEventListener("click", (e) => {
       if (!PHONE.matches) return this.minimise(false);
@@ -487,12 +487,11 @@ class AgentWidget extends HTMLElement {
       if (talk && says && this.api.voice) return this.toggleVoice();
       this.fillScreen(true);
     });
-    // The chevron puts the typing field away first, then the bar.
+    // The arrow points where it goes: up opens the assistant; down puts the typing field away,
+    // or over the checkout the bar itself.
     root.querySelector(".pill-close").addEventListener("click", () => {
-      if (this.typing) return this.typeInBar(false);
-      if (!this.talkingInCheckout()) return this.toggle(false);
-      this.checkoutBar = false; // back to the circle: closing the assistant would close the checkout
-      this.refresh();
+      if (this.typing || this.talkingInCheckout()) this.foldBar();
+      else this.fillScreen(true);
     });
     root.querySelector(".pill-type").addEventListener("click", () => this.typeInBar(true));
     this.ui.pillForm.addEventListener("submit", (e) => {
@@ -614,7 +613,6 @@ class AgentWidget extends HTMLElement {
     this.ui.title.textContent = this.t.title;
     this.ui.launcher.setAttribute("aria-label", this.t.open);
     this.ui.close.setAttribute("aria-label", this.t.close);
-    this.shadowRoot.querySelector(".pill-close").setAttribute("aria-label", this.t.minimise);
     this.shadowRoot.querySelector(".pill-type").setAttribute("aria-label", this.t.typeHere);
     this.shadowRoot.querySelector(".pill-send").setAttribute("aria-label", this.t.send);
     this.ui.pillInput.placeholder = this.t.typeHere;
@@ -724,6 +722,14 @@ class AgentWidget extends HTMLElement {
     this.typing = on;
     this.refresh();
     (on ? this.ui.pillInput : this.ui.pillOpen).focus();
+  }
+
+  /** One step down from the phone's bar: the typing field goes first, then the bar. */
+  foldBar() {
+    if (this.typing) return this.typeInBar(false);
+    if (!this.talkingInCheckout()) return this.toggle(false);
+    this.checkoutBar = false; // back to the circle: closing the assistant would close the checkout
+    this.refresh();
   }
 
   /** The latest reply over the bar while the visitor types there (a voice reply is heard). */
@@ -1713,6 +1719,8 @@ class AgentWidget extends HTMLElement {
     if (view !== "compact") this.typing = false;
     this.toggleAttribute("data-typing", !!this.typing);
     this.toggleAttribute("data-in-checkout", this.talkingInCheckout());
+    this.shadowRoot.querySelector(".pill-close").setAttribute("aria-label",
+      this.typing || this.talkingInCheckout() ? this.t.minimise : this.t.restore);
     this.paintBarReply();
     this.holdBack(view);
     if (view !== previous) {

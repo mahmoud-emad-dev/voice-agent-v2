@@ -50,7 +50,7 @@ from vagent.application.services.catalog import (
     normalize,
 )
 from vagent.application.services.discovery import Discovery, discover, read_request
-from vagent.application.services.needs import Fit, NeedRanking, needs_in
+from vagent.application.services.needs import Fit, NeedRanking, for_someone_else, needs_in
 from vagent.application.services.product_notes import ProductNotes, product_notes
 from vagent.application.store_profile import says
 from vagent.application.tools.spec import ToolContext, ToolOutput, ToolRegistry, ToolSpec
@@ -76,11 +76,12 @@ from vagent.domain.events import (
     ProductViewed,
     ReturnProposed,
     SearchFilters,
+    SearchPurpose,
     ShopPage,
 )
 from vagent.domain.picks import TIERS, Pick
 from vagent.domain.sessions import Scope, SessionMessage
-from vagent.domain.spoken_confirmation import check_reply, classify
+from vagent.domain.spoken_confirmation import ReadOut, check_reply, classify, misheard
 from vagent.domain.workflows import ReturnRequest
 
 Sort = Literal["featured", "price_asc", "price_desc", "rating", "newest"]
@@ -158,14 +159,14 @@ class SearchProductsArgs(_Args):
         json_schema_extra={"vocab": "sort"},
     )
     limit: int = Field(default=5, ge=1, le=10, description="Products to return.")
-    # Optional, the model never sent it, and "just tell me the cheapest" moved the page.
-    show_on_page: bool | None = Field(
+    purpose: SearchPurpose | None = Field(
         default=None,
         json_schema_extra={"ask": True},
         description=(
-            "true: they are choosing or asked to see products, so their page lists the results. "
-            "false: you only need facts (a price, whether something is sold, a check, a better "
-            "question); their page stays unless you recommend one of the results."
+            "Why you search. inform: they only want to know something (a price, whether it is "
+            "sold, a fact) or you need facts to ask better; their page stays. recommend: they "
+            "want help choosing or buying; their page then lists the products your reply names, "
+            "in that order. show: they asked to see or browse products; all results are listed."
         ),
     )
 
@@ -191,6 +192,8 @@ class ProductBrief(BaseModel):
     # The store specialists' choice, from published reviews: what it is best for and why.
     pick: str | None = None
     evidence: str | None = None  # whose word the pick's reason is
+    # Where the selection comes from: only the first may be told as the brand's own list.
+    selection_kind: Literal["official_collection", "demo_selection", "editorial"] | None = None
     gives_up: str | None = None
     not_for: str | None = None
     needs: str | None = None  # what it only works with
@@ -207,6 +210,19 @@ class SearchProductsResult(BaseModel):
     note: str | None = None
     # Commerce sites: false when the shop could not confirm prices and stock just now.
     terms_verified: bool | None = None
+
+
+# "I only want to know", "don't open the page": then nothing moves, whatever the model chose.
+_ONLY_TO_KNOW = re.compile(
+    r"\b(?:just (?:asking|curious|want to know|tell me)|only (?:asking|want (?:the |to )?"
+    r"(?:info\w*|know))|do ?n.?t (?:open|show|move)"
+    r"|بس (?:ابي|ابغي|عايز|ودي) اعرف|(?:ابي|ابغي|عايز|ودي) (?:بس اعرف|اعرف بس)"
+    r"|لا (?:تفتح|تعرض|توريني)\w*|بس (?:اسال|سؤال|استفسر)|مجرد (?:سؤال|استفسار))\b"
+)
+
+
+def _purpose(args: SearchProductsArgs, ctx: ToolContext) -> SearchPurpose:
+    return "inform" if _ONLY_TO_KNOW.search(normalize(ctx.message)) else args.purpose or "show"
 
 
 async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOutput:
@@ -269,7 +285,7 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
         len(products) if found.ranked or found.needs else total,
         browse=browse,
         by_query=bool(q.query),
-    ).model_copy(update={"lookup": args.show_on_page is False})
+    ).model_copy(update={"purpose": _purpose(args, ctx)})
     return ToolOutput(
         SearchProductsResult(
             applied=applied,
@@ -277,11 +293,14 @@ async def search_products(args: SearchProductsArgs, ctx: ToolContext) -> ToolOut
             listing_total=found.listing_total,
             returned=len(products),
             products=[
-                _with_pick(_brief(p, catalog, q, ctx.lang, found.fit(p.id)), picks, catalog)
+                _with_pick(_brief(p, catalog, q, ctx.lang, found.fit(p.id)), picks, ctx)
                 for p in products
             ],
             not_found=list(found.unsold) or None,
-            note=_with_unverified(_picks_note(found.note) if led else found.note, verified),
+            note=_with_unverified(
+                _with_prices(_picks_note(picks, found.note) if led else found.note, products),
+                verified,
+            ),
             terms_verified=verified,
         ),
         (event,),
@@ -318,10 +337,19 @@ def _picks(found: Discovery, catalog: CatalogService, ctx: ToolContext) -> dict[
     kinds the search found), and only products that pass the request's filters."""
     q = found.query
     kind = q.category or ",".join(dict.fromkeys(p.category for p in found.products))
-    if ctx.picks is None or not kind:
+    if ctx.picks is None:
         return {}
-    kinds = replace(q, category=kind)
     said = normalize(f"{ctx.message} {q.query or ''}")
+    if not q.category and any(
+        pick.type == "collection" and any(says(said, word) for word in pick.uses)
+        for pick in ctx.picks.pick
+    ):
+        kind = (
+            ""  # "what is most requested here?" asks across the shop, not in what its words found
+        )
+    elif not kind:
+        return {}
+    kinds = replace(q, category=kind or None)
     fitting = [
         pick
         for pick in ctx.picks.pick
@@ -330,6 +358,9 @@ def _picks(found: Discovery, catalog: CatalogService, ctx: ToolContext) -> dict[
         and catalog.matches(p, kinds)
         and not any(says(said, word) for word in pick.avoid)
     ]
+    # A list for both ("most requested") holds women's perfumes too: not for "a men's one".
+    others = for_someone_else(said, [catalog.get(pick.product) for pick in fitting], catalog)
+    fitting = [pick for pick in fitting if pick.product not in others]
     # More of the visitor's own words first ("woody, for work"), then the file's order.
     fit = [(sum(says(said, word) for word in pick.uses), pick) for pick in fitting]
     chosen = [pick for n, pick in sorted(fit, key=lambda f: -f[0]) if n]
@@ -387,24 +418,41 @@ def _goes_with(product_id: str, ctx: ToolContext) -> list[str] | None:
     return names[:3] or None
 
 
-def _picks_note(note: str | None) -> str:
+def _picks_note(picks: dict[str, Pick], note: str | None) -> str:
     first = (
         "those with 'pick' come first: candidates for what each says, not a ranking. Choose by "
-        "what this visitor needs and can spend, and say the price of each one you name"
+        "what this visitor needs and can spend"
     )
+    sources = {pick.evidence for pick in picks.values() if pick.type == "collection"}
+    if "store" in sources:
+        first += "; the collection is the one the store publishes: it gives no order or numbers"
+    if "merchandising" in sources:
+        first += "; the selection is the shop's own choice, not sales figures: offer it as ours"
     return f"{first}; the others: {note}" if note else first
 
 
-def _with_pick(
-    brief: ProductBrief, picks: dict[str, Pick], catalog: CatalogService
-) -> ProductBrief:
+_SELECTION = {
+    ("collection", "store"): "official_collection",
+    ("collection", "merchandising"): "demo_selection",
+}
+
+
+def _works_only_with(product_id: str, ctx: ToolContext) -> str | None:
+    """Said when its pick does not lead too: a dock was refused to a visitor whose Mac it fits."""
+    known = ctx.picks.pick if ctx.picks else ()
+    return next((p.needs for p in known if p.product == product_id and p.needs), None)
+
+
+def _with_pick(brief: ProductBrief, picks: dict[str, Pick], ctx: ToolContext) -> ProductBrief:
     if not (pick := picks.get(brief.id)):
-        return brief
+        return brief.model_copy(update={"needs": _works_only_with(brief.id, ctx)})
+    catalog = _catalog(ctx)
     others = [p.name.en for i in pick.goes_with if (p := catalog.find(i)) and p.in_stock]
     return brief.model_copy(
         update={
             "pick": f"{pick.best}: {pick.why}",
             "evidence": pick.evidence,
+            "selection_kind": _SELECTION.get((pick.type, pick.evidence), "editorial"),
             "gives_up": pick.trade_off,
             "not_for": pick.not_for,
             "needs": pick.needs,
@@ -494,6 +542,14 @@ def _in_stock_first(
     if named or q.sort not in (None, "relevance", "featured"):
         return products
     return sorted(products, key=lambda p: p.stock_status != "instock")
+
+
+def _with_prices(note: str | None, products: list[Product]) -> str | None:
+    """Said with every search: with only the last of three saying it, the reply had no price."""
+    return "; ".join(filter(None, [note, _SAY_PRICE])) if products else note
+
+
+_SAY_PRICE = "say the price of each product you name"
 
 
 def _with_unverified(note: str | None, verified: bool | None) -> str | None:
@@ -684,6 +740,7 @@ class ProductDetails(BaseModel):
     goes_with: list[str] | None = None  # what the store's specialists pair with it
     gives_up: str | None = None  # the specialists' word on what it gives up, and for whom
     not_for: str | None = None
+    needs: str | None = None  # what it only works with
     specs_source: str | None = None
     # Attributed review research on this product against a close alternative: opinion and
     # test results with their source, never specifications of the product.
@@ -744,6 +801,7 @@ async def get_product(args: GetProductArgs, ctx: ToolContext) -> ToolOutput:
             goes_with=_goes_with(p.id, ctx),
             gives_up=pick.trade_off if pick else None,
             not_for=pick.not_for if pick else None,
+            needs=_works_only_with(p.id, ctx),
             specs_source=notes.specs_source,
             reviews=_reviews(p, ctx),
         ),
@@ -915,10 +973,11 @@ class ProposalResult(BaseModel):
     replaces_earlier_offer: bool | None = None
     ask: str | None = None
     note: str = (
-        "NOT added to the cart yet. Your reply is only the `ask` question with the price as "
-        "unit_price_in_words gives it, once, "
+        "NOT added to the cart yet. Your reply is only the `ask` question with the price, once, "
         'and does not begin with "I added" (أضفت); when they say yes '
-        "in their next turn call confirm_add_to_cart. They can also press Add on the card. "
+        "in their next turn call confirm_add_to_cart. An answer that is neither yes nor no "
+        '("لحظة", "وش؟", "wait") gets one short question back, such as "تقصد أضيفها؟". '
+        "They can also press Add on the card. "
         "Never say it was added before a result says added_to_cart: true."
     )
 
@@ -1091,12 +1150,20 @@ def _not_a_yes(offer: CartProposal, ctx: ToolContext) -> str | None:
     """None when the visitor's words now are a yes to `offer`; else why not. One turn may come
     in between ("how much is it?") when the yes itself says to add ("yes, add it") and that turn
     brought up no other product; a bare yes may be the answer to whatever was asked there."""
+    product = _catalog(ctx).find(offer.line.product_id)
+    if any(p.id != offer.line.product_id for p in _catalog(ctx).named_in(ctx.message)):
+        return "another_product"
+    if _which_offer(offer, ctx):
+        return "which_one"
+    name = f"{product.name.en} {product.name.ar}" if product else offer.line.name
+    fixed = product is not None and not product.variants
     since = [m for m in ctx.session.messages if m.at > offer.created_at]
     later = [m.content for m in since if m.role == "user" and m.content != offer.asked_in]
     if (
         len(later) == 1
         and not offer.confirmed_with
-        and classify(ctx.message, ctx.asr_confidence, offer="cart") == "explicit"
+        and classify(ctx.message, ctx.asr_confidence, offer="cart", name=name, fixed=fixed)
+        == "explicit"
         and not _another_product(offer, since, ctx)
     ):
         later = []
@@ -1108,6 +1175,22 @@ def _not_a_yes(offer: CartProposal, ctx: ToolContext) -> str | None:
         datetime.now(UTC),
         later,
         offer="cart",
+        name=name,
+        fixed=fixed,
+    )
+
+
+def _which_offer(offer: CartProposal, ctx: ToolContext) -> bool:
+    """Whether "yes, add it" could as well mean another product offered in the same turn."""
+    words = set(re.findall(r"\w+", normalize(ctx.message)))
+    if words & {"both", "them", "ضيفهم", "اضفهم", "حطهم"}:
+        return False
+    return any(
+        o.asked_in == offer.asked_in
+        and not o.confirmed_with
+        and o.line.product_id != offer.line.product_id
+        and abs((o.created_at - offer.created_at).total_seconds()) < 60
+        for o in ctx.session.proposals
     )
 
 
@@ -1195,6 +1278,11 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
         # visitor's yes is about the offer still open from an earlier turn, if any; the yes
         # itself is checked below as always.
         offer = latest
+    if offer is not None:
+        # "Make it two" replaced it: the yes answers the newest offer of this product.
+        offer = next(
+            p for p in reversed(ctx.session.proposals) if p.line.product_id == offer.line.product_id
+        )
     if offer is None:
         # No offer at all: the question was asked in words only. The id the model made up may
         # still carry the product's ("prop-KT-220").
@@ -1209,8 +1297,9 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
             ConfirmAddResult(
                 added_to_cart=False,
                 reason=why,
-                note="NOT added yet: if you have not asked, ask once whether to add it (their "
-                "next yes adds it); otherwise ask again. The Add button on the card works too.",
+                note="NOT added yet: their words were not a clear yes to this offer. Ask one short "
+                "question about what is unclear (add it, or which one?); their next yes adds it. "
+                "The Add button on the card works too.",
             )
         )
     assert offer is not None  # why is None only for a found offer
@@ -1504,6 +1593,14 @@ class ReviewResult(BaseModel):
     note: str
 
 
+def _payment_said(method: str, lang: str) -> str:
+    """What the agent calls it. The checkout sends every online choice of the demonstration
+    as "cheque" (web/widget/checkout.js), a word the visitor never saw."""
+    if method == "cheque":
+        return "دفع إلكتروني" if lang == "ar" else "online payment"
+    return method
+
+
 async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
     """The order as it stands, for the agent to read back; the checkout opens at its review.
     When it is complete, the read-out is recorded: the visitor's next turn may confirm it."""
@@ -1537,6 +1634,15 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
             "postcode; payment: choose a payment "
             "method in the checkout); never ask again for anything not listed there.",
         )
+    elif readout.heard:
+        ask = "تقصد أأكد الطلب؟" if ctx.lang == "ar" else "Did you mean I should place the order?"
+        note = (
+            "NOT placed. They already heard this order and it has not changed: do not read its "
+            "items or total again unless they ask, or were not told the total. If their words "
+            "came through wrong, say so in a few words; if they asked something, answer it "
+            "first. Then ask `ask`, and not in the same sentence as last time. When they answer, "
+            "call confirm_order; the Place order button also works."
+        )
     else:
         money = f"{totals.total:g} {'ريال' if ctx.lang == 'ar' else totals.currency or ''}"
         ask = (
@@ -1555,7 +1661,7 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
             lines=lines,
             discount=totals.discount,
             delivery=totals.shipping,
-            payment_method=readout.payment_method if readout else None,
+            payment_method=_payment_said(readout.payment_method, ctx.lang) if readout else None,
             total=totals.total,
             currency=totals.currency,
             ask=ask,
@@ -1582,7 +1688,39 @@ class ConfirmOrderResult(BaseModel):
     total: float | None = None
     currency: str | None = None
     reason: str | None = None
+    ask: str | None = None
     note: str
+
+
+# The agent's own words asking to place the order, on normalized text.
+_ASKS_TO_PLACE = re.compile(
+    r"\b(?:[انت]?اكد|تاكيد|[انت]?عتمد|اعتماد|اتمام|[انت]تم) (?:لك |لي )?(?:ال)?طلب(?:ك|يتك)?\b"
+    r"|\b(?:plac|confirm|submitt?)(?:e|ing)? (?:the|your|this) order\b"
+)
+
+
+def _asked_again_at(asked: ReadOut | None, ctx: ToolContext) -> datetime | None:
+    """When the agent last asked to place this same order, if it did so by itself after a word
+    it did not catch, or after answering a question: their next words answer that question
+    ("deact", "sorry, shall I place it?", "yes" was refused as not the next turn). After a
+    question of theirs only words that say to place it count. The order and its total are
+    still compared with the ones read out (CheckoutService.place)."""
+    msgs = ctx.session.messages
+    if asked is None or not msgs or msgs[-1].role != "assistant" or msgs[-1].at < asked.asked_at:
+        return None
+    question = msgs[-1].content
+    if not re.search("[?؟]", question) or not _ASKS_TO_PLACE.search(normalize(question)):
+        return None
+    known = {asked.asked_in, *asked.asked_again_in}
+    between = [m.content for m in msgs if m.role == "user" and m.at > asked.asked_at]
+    explicit = classify(ctx.message, ctx.asr_confidence) == "explicit"
+    if not explicit and re.search(r"\b(?:ولا|او|or)\b", normalize(question)):
+        return None  # "place it, or change something?": a bare yes answers neither
+    for said in between:
+        their_question = explicit and re.search("[?؟]", said)
+        if said not in known and not misheard(said) and not their_question:
+            return None
+    return msgs[-1].at
 
 
 async def confirm_order(args: ConfirmOrderArgs, ctx: ToolContext) -> ToolOutput:
@@ -1597,6 +1735,7 @@ async def confirm_order(args: ConfirmOrderArgs, ctx: ToolContext) -> ToolOutput:
         for m in ctx.session.messages
         if m.role == "user" and asked is not None and m.at > asked.asked_at
     ]
+    again_at = _asked_again_at(asked, ctx)
     try:
         done = await ctx.checkout.place_spoken(
             shop,
@@ -1608,7 +1747,8 @@ async def confirm_order(args: ConfirmOrderArgs, ctx: ToolContext) -> ToolOutput:
             ),
             words=ctx.message,
             asr_confidence=ctx.asr_confidence,
-            later_visitor_turns=later,
+            later_visitor_turns=[] if again_at else later,
+            asked_again_at=again_at,
         )
     except CommerceError as error:
         raise CatalogError("shop_unavailable", "the shop did not take the order") from error
@@ -1620,19 +1760,39 @@ async def confirm_order(args: ConfirmOrderArgs, ctx: ToolContext) -> ToolOutput:
                 order_id=order.order_id,
                 total=order.total,
                 currency=order.currency,
-                note="The shop confirmed this order. Tell them its number and the total.",
+                note="The shop confirmed this order. Tell them its number and the total, exactly.",
             ),
             (OrderPlaced(order_id=order.order_id),),
         )
-    if done.status in ("unknown", "in_progress"):
+    ask = None
+    if done.detail == "misheard":
+        open_question = ctx.checkout.readout(token)
+        if open_question is not None and len(open_question.asked_again_in) > 1:  # not in a loop
+            ask = (
+                "الصوت مو واضح عندي. قل «أكّد الطلب»، أو اضغط زر تأكيد الطلب قدامك."
+                if ctx.lang == "ar"
+                else 'I can\'t hear you clearly. Say "place the order", or press the button.'
+            )
+        elif ctx.lang == "ar":
+            ask = "ما سمعتك زين، تقصد أأكد الطلب؟"
+        else:
+            ask = "Sorry, I didn't catch that. Shall I place the order?"
+        note = (
+            "NOT placed: what they said was not understood, perhaps misheard. Say only `ask`. "
+            "Do not call review_order and do not repeat the items or the total. When they "
+            "answer, call confirm_order."
+        )
+    elif done.status in ("unknown", "in_progress"):
         note = "Not confirmed by the shop yet: never say it was placed; ask them to check email."
     else:
         note = (
-            "NOT placed. Call review_order to read the summary again and ask once more; "
-            "they can also press Place order."
+            "NOT placed: their words were not a clear yes to this order. If they refused or want "
+            "a change, follow that. If they were misheard or unclear, call review_order and ask "
+            "what its `ask` says; do not repeat the summary or the total. They can also press "
+            "Place order."
         )
     return ToolOutput(
-        ConfirmOrderResult(placed=False, reason=done.detail or done.status, note=note),
+        ConfirmOrderResult(placed=False, reason=done.detail or done.status, ask=ask, note=note),
         (OrderReviewRequested(),),  # the Place order button, focused: the manual path
     )
 
@@ -1935,7 +2095,8 @@ SHOP_TOOLS = ToolRegistry(
                 "When the visitor wants to finish or place the order: returns the order "
                 "summary and opens the checkout at its review with the Place order button "
                 "ready. It never places the order. Read the summary and ask its `ask` "
-                "question; call it again after any change, so the summary is read again."
+                "question; call it again after any change, so the summary is read again, and "
+                "after an answer that was misheard: then it gives a short question instead."
             ),
             args=ReviewOrderArgs,
             authority="read",

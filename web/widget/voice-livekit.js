@@ -125,6 +125,7 @@ export class LiveKitLink extends VoiceLink {
     this.agentTrack_ = track;
     track.getReceiverStats?.().then((stats) => { if (this.agentTrack_ === track) this.lastStats ??= stats; }, () => {});
     this.agentAudio = track.attach();
+    this.agentAudio.volume = this.agentVolume ?? 1;
     if (!this.ctx) return;
     const source = this.ctx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
     this.meter = new AudioWorkletNode(this.ctx, "vagent-mic");
@@ -132,6 +133,12 @@ export class LiveKitLink extends VoiceLink {
     sink.gain.value = 0; // measured only; the audio element plays it
     source.connect(this.meter).connect(sink).connect(this.ctx.destination);
     this.meter.port.onmessage = ({ data }) => this.agentLevel(data.rms);
+  }
+
+  // The audio element plays the voice here (iOS ignores its volume: the voice stays as sent).
+  setVolume(gain) {
+    this.agentVolume = gain;
+    if (this.agentAudio) this.agentAudio.volume = gain;
   }
 
   /** The agent's voice as the visitor hears it: when it starts, and when it stops. */

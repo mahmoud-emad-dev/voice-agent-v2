@@ -117,8 +117,9 @@ def _category_key(name: str) -> str:
 
 _SORTS: dict[str, Callable[[Product], tuple[float, ...]]] = {
     "featured": lambda p: (-p.rank, -p.featured, -p.rating_count),
-    "price_asc": lambda p: (p.price,),
-    "price_desc": lambda p: (-p.price,),
+    # Sold out last: "the cheapest" was a perfume nobody could buy.
+    "price_asc": lambda p: (p.stock_status == "outofstock", p.price),
+    "price_desc": lambda p: (p.stock_status == "outofstock", -p.price),
     "rating": lambda p: (-p.rating, -p.rating_count),
 }
 

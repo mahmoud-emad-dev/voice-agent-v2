@@ -1210,7 +1210,10 @@ def test_on_a_phone_the_assistant_is_a_bar_or_the_full_screen_never_a_half_sheet
         playwright.expect(widget).to_have_attribute("data-view", "expanded")
         drag(page, "h2", (195, 700))  # and a swipe down on its header goes back
         playwright.expect(widget).to_have_attribute("data-view", "compact")
-        page.locator("agent-widget .pill-close").click()
+        page.locator("agent-widget .pill-close").click()  # the bar's arrow points up: it opens
+        playwright.expect(widget).to_have_attribute("data-view", "expanded")
+        page.locator("agent-widget .expand").click()
+        drag(page, ".pill", (195, 840))  # a swipe down puts the bar away
         playwright.expect(widget).to_have_attribute("data-view", "closed")
         playwright.expect(pill).to_be_hidden()
         page.locator("agent-widget .launcher").click()  # the launcher opens the bar again
@@ -1258,7 +1261,7 @@ def test_on_a_phone_the_visitor_types_in_the_bar_and_it_stays_on_the_next_page(
         playwright.expect(page.locator("agent-widget .pill-label")).to_be_visible()
         page.reload()
         playwright.expect(widget).to_have_attribute("data-view", "compact")
-        page.locator("agent-widget .pill-close").click()
+        drag(page, ".pill", (195, 840))
         page.reload()
         playwright.expect(widget).to_have_attribute("data-view", "closed")
 
@@ -1554,11 +1557,12 @@ FAKE_CHECKOUT = """() => {
   const w = document.querySelector('agent-widget');
   const line = (key, name, quantity) => ({ key, product_id: key, name, options: {}, quantity,
     unit_price: 10, line_total: 10 * quantity });
-  const shop = { lines: [line('a', 'Speaker', 1), line('b', 'Cable', 2)], address: {}, rate: '' };
+  const shop = { lines: [line('a', 'Speaker', 1), line('b', 'Cable', 2)], address: {}, rate: '',
+    methods: ['cod'] };
   const rates = () => (shop.address.city ? [{ package_id: 0, rate_id: 'flat', name: 'Flat rate',
     price: 5, selected: shop.rate === 'flat' }] : []);
   const view = () => ({ lines: shop.lines, coupons: [], needs_shipping: true,
-    payment_methods: ['cod'], shipping_rates: rates(),
+    payment_methods: shop.methods, shipping_rates: rates(),
     address: { first_name: '', last_name: '', email: '', phone: '', address_1: '', city: '',
                postcode: '', ...shop.address },
     totals: { items: 30, discount: 0, shipping: 0, tax: 0, total: 30, currency: 'USD' } });
@@ -1567,14 +1571,37 @@ FAKE_CHECKOUT = """() => {
   const setQuantity = (key, quantity) => {
     shop.lines = shop.lines.map((l) => (l.key === key ? line(l.key, l.name, quantity) : l));
   };
-  window.fakeShop = { setQuantity };
+  window.fakeShop = { setQuantity, shop, asked: [] };
   w.checkout.api = { checkout: async (path, body) => {
+    window.fakeShop.asked.push(body.payment_method);
     if (path === '/details' && body.address) shop.address = body.address;
     if (path === '/details' && body.rate_id) shop.rate = body.rate_id;
     if (path === '/cart' && body.op === 'set_quantity') setQuantity(body.value, body.quantity);
     return answer();
   } };
 }"""
+
+
+def test_the_demonstration_shows_the_ways_to_pay_online_and_sends_its_one_offline_method(
+    tmp_path: Path,
+) -> None:
+    with shop([], tmp_path) as (page, _):
+        page.evaluate(FAKE_CHECKOUT)
+        page.evaluate(f"""async () => {{ window.fakeShop.shop.methods = ['cod', 'cheque'];
+          await {WIDGET}.checkout.show(); {WIDGET}.checkout.go(2);
+          {WIDGET}.checkout.render(); }}""")
+        options = page.locator("agent-widget .va-option[data-method]")
+        shown = [o.get_attribute("data-method") for o in options.all()]
+        assert shown == ["cod", "mada", "card", "applepay", "tabby", "tamara"]
+        page.locator("agent-widget .va-option[data-method=tabby]").click()
+        chosen = page.locator("agent-widget .va-option.selected")
+        playwright.expect(chosen).to_have_count(1)
+        playwright.expect(chosen).to_contain_text("Tabby")
+        assert page.evaluate("window.fakeShop.asked.at(-1)") == "cheque"
+        page.evaluate(f"() => {{ {WIDGET}.checkout.go(3); {WIDGET}.checkout.render(); }}")
+        review = page.locator("agent-widget .va-review")
+        playwright.expect(review).to_contain_text("Tabby")
+        playwright.expect(review).to_contain_text("no amount is charged")
 
 
 def test_the_guided_checkout_has_four_steps_and_follows_a_cart_changed_outside_it(

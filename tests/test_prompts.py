@@ -100,5 +100,9 @@ def test_the_language_rule_keeps_two_languages_and_the_site_dialect() -> None:
     # otherwise only as the answer to someone who asks for the other language.
     for routine in (english, render_language(site, "ar", "عندكم؟")):
         assert "This message is in" not in routine and "if they ask you to use" in routine
+    # A product's name is not a visitor who speaks English.
+    for name in ("Sony WH-1000XM6", "iPhone 17 Pro Max", "MacBook Air M5"):
+        assert "This message is in" not in render_language(site, "ar", name)
+    assert "This message is in English" in arabic
     plain = render_language(site.model_copy(update={"dialect": None}), "ar")
     assert "Saudi" not in plain

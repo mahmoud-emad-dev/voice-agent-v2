@@ -56,6 +56,9 @@ _MAX_ERRORS = 4  # validation errors shown to the model per call
 
 
 _LAST_ROUND = "no more tool calls for this message: answer the visitor now from these results"
+# A Live model cannot be sent on without its tools, and one that called once more after the limit
+# cost the visitor the whole answer. A refusal runs nothing, so it is told again.
+_LIMIT_REPLIES = 3
 _NOT_OFFERED = {"error": "unknown_tool", "hint": "use only the tools offered"}
 
 _Executed = tuple[
@@ -129,8 +132,8 @@ class TurnTools:
 
     async def __call__(self, calls: Sequence[ToolCall]) -> Sequence[ToolReply]:
         self.rounds += 1
-        if self.rounds > self.max_rounds + 1:
-            raise ToolLoopLimit(f"tool calls after {self.max_rounds} rounds and a limit reply")
+        if self.rounds > self.max_rounds + _LIMIT_REPLIES:
+            raise ToolLoopLimit(f"tool calls after {self.max_rounds} rounds and the limit replies")
         started = time.perf_counter()
         replies = [ToolReply(c.id, c.name, await self._one(c)) for c in calls]
         self.spans.append((started, time.perf_counter()))

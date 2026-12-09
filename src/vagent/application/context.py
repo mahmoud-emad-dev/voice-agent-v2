@@ -389,8 +389,9 @@ def language_button_note(lang: Literal["ar", "en"]) -> str:
     spoken, other = _LANGUAGE_NAMES[lang], _LANGUAGE_NAMES["en" if lang == "ar" else "ar"]
     return (
         f"[From the website, not the visitor: they just spoke {other}, and you speak {spoken}. "
-        f"At the end of your next reply add one short {spoken} sentence, once: for {other} they "
-        "can press the ع / EN button at the top of the chat. Do not reply to this note.]"
+        f"After your next answer you may add one short, friendly {spoken} sentence, once: for "
+        f"{other} they can press the ع / EN button at the top of the chat. Help, not an "
+        "announcement. Do not reply to this note.]"
     )
 
 

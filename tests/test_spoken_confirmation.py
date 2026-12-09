@@ -26,6 +26,14 @@ ASKED_IN = "I want to finish my order"
         ("yes", "bare_yes"),
         ("ايه", "bare_yes"),
         ("تمام", "bare_yes"),
+        # How a live transcript wrote "تمام، أكّد".
+        ("تمام. تاكد.", "explicit"),
+        ("تأكيد الطلب", "explicit"),
+        ("ماشي أكده", "explicit"),
+        ("تأكد", "unclear"),  # alone: "make sure"
+        ("تمام تأكد من العنوان", "unclear"),
+        ("تأكد الطلب؟", "unclear"),
+        ("ماشي", "unclear"),
         ("yes but make it three", "unclear"),
         ("yes, what is the delivery time?", "unclear"),
         ("don't confirm the order", "unclear"),
@@ -89,6 +97,24 @@ async def test_an_ambiguous_answer_places_nothing_and_needs_a_new_read_out() -> 
     assert again.detail == "no_question" and shop.orders == 0
 
 
+async def test_a_misheard_word_asks_the_question_again_and_the_next_answer_counts() -> None:
+    shop, service = await _asked()
+    first = await _answer(shop, service, "deact")
+    assert first.detail == "misheard" and shop.orders == 0
+    done = await _answer(shop, service, "تمام، أكيد", [ASKED_IN, "deact"])
+    assert done.status == "placed" and shop.orders == 1
+
+
+@pytest.mark.parametrize(
+    "words", ["لا", "cancel", "الغي الطلب", "شكرا", "وش؟", "بس لحظة", "make it 3"]
+)
+async def test_words_that_mean_something_else_close_the_question(words: str) -> None:
+    shop, service = await _asked()
+    assert (await _answer(shop, service, words)).detail == "unclear"
+    assert (await _answer(shop, service, "yes", [ASKED_IN, words])).detail == "no_question"
+    assert shop.orders == 0
+
+
 async def test_a_change_after_the_read_out_makes_it_stale() -> None:
     shop, service = await _asked()
     await service.change(shop, "cart-token", "set_quantity", "k1", 3)
@@ -144,9 +170,47 @@ async def test_after_review_it_again_the_next_yes_answers_the_order_read_out() -
     assert shop.orders == 0
 
 
+async def test_a_misheard_answer_is_asked_again_without_reading_the_order_again() -> None:
+    shop, service = await _asked()
+    view = checkout_view(shop.cart)
+    # Reviewed twice in the asking turn: not heard yet, so still the whole order.
+    twice = service.read_out("cart-token", view, ASKED_IN)
+    assert twice is not None and not twice.heard
+
+    assert (await _answer(shop, service, "deact")).status == "not_confirmed"
+    again = service.read_out("cart-token", view, "deact")
+    assert again is not None and again.heard and shop.orders == 0
+    # The short question is a real one: the next clear answer places the order.
+    placed = await _answer(shop, service, "confirm the order", later=["deact"])
+    assert placed.status == "placed" and shop.orders == 1
+
+
 async def test_a_changed_order_is_read_out_as_a_new_question() -> None:
     shop, service = await _asked()
     first = service.readout("cart-token")
     await service.change(shop, "cart-token", "set_quantity", "k1", 3)
     again = service.read_out("cart-token", checkout_view(shop.cart), "make it three")
     assert again is not None and first is not None and again.revision != first.revision
+    assert not again.heard  # another order: its items and total are read
+
+
+# Examples: what is meant, not which words or marks.
+CLEAR = "إيه، ضيفها.|أيوه، ضيفها.|أكيد، ضيفه.|تمام، حطه بالسلة.|خلاص، أضفها.|Yes, add it.|Go ahead."
+CLEAR += "|إيه، ضيفها؟|ايه؟ ضيفها؟|تمام حطه بالسلة؟|اه ضيفها|زين ضيفها|يا ليت تضيفها|ايه اضيفها"  # noqa: RUF001
+CLEAR += "|sure, put it in the cart|نعم أضفه إلى السلة لو سمحت|ايه ضيفها عشان الدوام"
+UNSURE = "إيه؟|وش؟|كيف؟|أضيفها؟|تقصد أضيفها؟|لحظة.|يمكن.|مدري.|لا تضيفها|ايه بس غير اللون|خلاص|شكرا"
+UNSURE += "|ايه ضيفها بس بكم|ضيف الثاني|ايه ضيف اثنين|ايه ضيف 3|ايه ضيف السماعة|لا ضيفها بعدين"
+UNSURE += "|should I add it?|add it? how much is it?|ايه ضيفها لحظة|yes add it but in black|ضيفها؟"
+
+
+def test_a_cart_answer_is_understood_by_what_it_means() -> None:
+    for words in CLEAR.split("|"):
+        assert classify(words, offer="cart", fixed=True) != "unclear", words
+        assert classify(words) == "unclear", words  # none of them places an order
+    for words in UNSURE.split("|"):
+        assert classify(words, offer="cart", fixed=True) == "unclear", words
+
+
+def test_a_word_more_is_no_yes_when_the_product_has_options_and_its_own_name_is() -> None:
+    assert classify("ايه ضيفها بالأسود", offer="cart", fixed=False) == "unclear"
+    assert classify("ايه ضيف السماعة", offer="cart", name="السماعة Sony WH-1000XM6") == "explicit"

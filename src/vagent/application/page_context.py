@@ -171,7 +171,8 @@ def recommended_lines(recent: RecentSet | None, catalog: CatalogService | None) 
     when = "your last reply" if recent.turns_ago == 0 else f"{recent.turns_ago} turns ago"
     lines = [
         f'your recommendation ({when}), in your order; an ordinal like "the second one" '
-        "means this order unless the visitor points at the page or screen; one beyond these "
+        "means this order unless the visitor points at the page or screen, or goes back to "
+        "what you recommended earlier or first; one beyond these "
         f"{len(recent.product_ids)} is unclear: ask, never take it from the page or search cards:"
     ]
     for n, pid in enumerate(recent.product_ids, 1):
