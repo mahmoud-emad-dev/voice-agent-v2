@@ -46,6 +46,10 @@ class ShippingRate(_Frozen):
     name: str
     price: float
     selected: bool
+    # The shop's own words for the rate, when it fills them ("2-4 working days"); empty:
+    # nothing is shown. Never estimated here.
+    description: str = ""
+    delivery_time: str = ""
 
 
 class Address(_Frozen):

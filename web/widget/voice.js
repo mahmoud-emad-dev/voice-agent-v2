@@ -32,6 +32,13 @@
 const HEARD_WAIT_MS = 4000; // the most anything waits for a turn to be heard (a stalled player)
 const TURNS_KEPT = 24; // how many turns' "heard" state is remembered (late ui messages)
 
+// Per Live model, measured: 3.8 plays 1.05x faster and
+// sends its text ahead of its audio; 4 Live plays as sent and sends its text after it.
+const MODEL_VOICE = {
+  "gemini-3.8-live": { speed: 1.05, paceCaptions: true },
+  "gemini-4-live": { speed: 1 },
+};
+const CHARS_PER_S = 14; // a first guess at spoken Arabic's pace, until a reply has measured it
 const SPEECH_RMS = 0.02; // frame level above which the microphone hears speech
 const SILENCE_MS = 600; // speech ended after this much quiet
 const CUE_EVERY_MS = 2200;
@@ -47,6 +54,11 @@ const RECONNECT_FOR_MS = 30000;
 const PING_MS = 2000;
 const DEAD_LINK_MS = 6000;
 const MIC = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+
+/** Persian yeh and kaf, which a model's Arabic transcript sometimes carries, as Arabic letters. */
+function arabicLetters(text) {
+  return text.replace(/\u06CC/g, "\u064A").replace(/\u06A9/g, "\u0643");
+}
 
 export class VoiceLink {
   constructor(api, base, on) {
@@ -220,6 +232,14 @@ export class VoiceLink {
         this.inputRate = msg.input_rate;
         this.outputRate = msg.output_rate;
         this.waitCueMs = msg.wait_cue_ms ?? 900;
+        // Per connection (a fallback model opens a new one), by the model it runs: the speed its
+        // voice plays at, pitch kept (the player stretches it), and whether its words arrive
+        // long before its audio (3.8 Live: a whole reply's text in about 2 s) and are paced to
+        // the audio instead of shown at once. No model named: as sent, anchored where they
+        // arrive (as before).
+        const voice = MODEL_VOICE[String(msg.model || "").replace(/^models\//, "")] || {};
+        this.player?.port.postMessage({ type: "speed", speed: voice.speed ?? 1 });
+        this.paceCaptions = voice.paceCaptions === true;
         // The native session advertises the tool-wait cue; cascade does not.
         this.timedReplies = !!this.socket && msg.wait_cue_ms != null;
         this.reconnects = 0;
@@ -256,10 +276,12 @@ export class VoiceLink {
       case "said":
         if (this.timedReplies) {
           const r = this.reply(msg.turn_id);
-          r.words.push({ text: msg.text, anchor: r.received });
-          this.on.anchored?.(msg.turn_id, msg.text, r.received);
+          const text = this.paceCaptions ? arabicLetters(msg.text) : msg.text;
+          const anchor = this.paceCaptions ? this.pacedAnchor(r, text) : r.received;
+          r.words.push({ text, anchor });
+          this.on.anchored?.(msg.turn_id, text, anchor);
           this.reveal(r);
-        } else this.on.said?.(msg.text, msg.turn_id);
+        } else this.on.said?.(this.paceCaptions ? arabicLetters(msg.text) : msg.text, msg.turn_id);
         break;
       case "tool":
         this.toolProgress(msg);
@@ -504,9 +526,26 @@ export class VoiceLink {
     return this.replies.get(turn);
   }
 
+  /** Where words that arrive ahead of their audio are shown: after the words before them have
+   * had the time they take to say (this voice's pace, learnt from each finished reply), and
+   * never before the audio received so far. Positions are source samples, so the playback
+   * speed does not change them. */
+  pacedAnchor(r, text) {
+    const rate = this.outputRate || 24000;
+    this.samplesPerChar ??= rate / CHARS_PER_S;
+    r.chars = (r.chars || 0) + text.length;
+    r.pacedAt = Math.max(r.received, r.pacedAt ?? 0);
+    const anchor = r.pacedAt;
+    r.pacedAt += text.length * this.samplesPerChar;
+    return anchor;
+  }
+
   reveal(r) {
     if (r.cut) return;
-    const position = r.done && (!r.received || r.drained) ? Infinity : r.played;
+    // Paced words never wait for the turn's end (3.8 holds it back about as long as the audio):
+    // once the reply has played out, whatever is left shows.
+    const out = this.paceCaptions ? r.drained || (r.done && !r.received) : r.done && (!r.received || r.drained);
+    const position = out ? Infinity : r.played;
     while (r.words.length && r.words[0].anchor <= position) {
       this.on.said?.(r.words.shift().text, r.turn, true);
     }
@@ -515,6 +554,11 @@ export class VoiceLink {
   finishReply(r) {
     if (r.finished || !r.done || !(r.drained || r.cut || !r.received)) return;
     r.finished = true;
+    if (this.paceCaptions && r.drained && !r.cut && r.chars > 20) {
+      // Learn this voice's pace (source samples per character), smoothed, within sane bounds.
+      const measured = Math.min(3200, Math.max(700, r.received / r.chars));
+      this.samplesPerChar = 0.7 * this.samplesPerChar + 0.3 * measured;
+    }
     this.on.replyFinished?.(r.turn);
   }
 

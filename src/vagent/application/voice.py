@@ -217,6 +217,27 @@ class AudioBudget:
         return "flood" if self._bytes < -AUDIO_FLOOD_S * bytes_per_s else "drop"
 
 
+# Words typed while voice is on (both lanes): one visitor turn each, at most this long and
+# this many a minute, the pace of typed turns.
+MAX_TYPED_CHARS = 2000
+TYPED_PER_MINUTE = 10
+
+
+class TypedBudget:
+    """At most TYPED_PER_MINUTE typed turns in any minute of one voice connection."""
+
+    def __init__(self) -> None:
+        self._at: list[float] = []
+
+    def allow(self) -> bool:
+        now = time.monotonic()
+        self._at = [t for t in self._at if now - t < 60.0]
+        if len(self._at) >= TYPED_PER_MINUTE:
+            return False
+        self._at.append(now)
+        return True
+
+
 @dataclass(frozen=True)
 class VoicePricing:
     """List prices per million tokens, by modality (the provider reports both)."""
@@ -426,8 +447,11 @@ class VoiceSession:
         self._start: VoiceStart | None = None
         self._conn: RealtimeConnection | None = None
         self._handle: str | None = None
+        self._on_fallback = False  # the profile's fallback model serves from now on
         self._turn: _Turn | None = None
         self._next_heard: list[str] = []
+        self._typed = TypedBudget()
+        self._typed_echo: list[str] = []  # typed words shown after the cut turn's turn_done
         self._stopped = asyncio.Event()
         self._end: EndReason = "visitor"
         self._store: asyncio.Queue[_Turn | None] = asyncio.Queue()
@@ -487,6 +511,7 @@ class VoiceSession:
             "resumed": 0,
             "rebuilt": 0,
             "go_away": 0,
+            "fallback": 0,
             "audio_in_bytes": 0,
             "audio_dropped_bytes": 0,
             "audio_out_bytes": 0,
@@ -776,6 +801,46 @@ class VoiceSession:
         gate.reset()
         return held
 
+    async def typed(self, text: str) -> None:
+        """Words the visitor typed while voice is on: one more visitor turn in this
+        conversation, answered aloud like spoken words. A reply in progress is cut as if they
+        had spoken over it (stored as far as it was heard), and the words wait for its end,
+        as interrupting speech does; between turns they start the next turn at once."""
+        text = text.strip()[:MAX_TYPED_CHARS]
+        conn = self._conn
+        if not text or conn is None:
+            return
+        if not self._typed.allow():
+            await self._client.message("error", code="rate_limited", retryable=True)
+            return
+        turn = self._turn
+        if turn is not None and (turn.first_audio is not None or turn.said or turn.tool_called):
+            # The agent is answering: cut it like a barge-in. The provider interrupts that
+            # reply on the new input and ends its turn; the typed words then open the next.
+            if not turn.interrupted:
+                if self._gate is not None and self._playing is turn:
+                    self._take_over()
+                else:
+                    turn.interrupted = True
+                    self.stats["interruptions"] += 1
+                    await self._client.message("interrupted", turn_id=turn.turn_id)
+            self._next_heard.append(text)
+            self._typed_echo.append(text)
+        else:
+            if turn is None and self._playing is not None and self._agent_audible():
+                # A finished reply still playing in the browser: stop it there.
+                if self._gate is not None:
+                    self._take_over()
+                else:
+                    self._playing_until = 0.0
+                    await self._client.message("interrupted", turn_id=self._playing.turn_id)
+            current = self._current()  # a turn of their own, or words added to the one begun
+            current.heard.append(text)
+            current.last_heard = time.monotonic()
+            await self._client.message("heard", text=text)
+        with contextlib.suppress(ModelError):
+            await conn.send_note(text)
+
     async def mic_paused(self) -> None:
         if self._conn is not None:
             with contextlib.suppress(ModelError):
@@ -785,18 +850,24 @@ class VoiceSession:
 
     async def _serve(self) -> None:
         failures = 0
+        open_failures = 0  # opens in a row that failed, for the fallback rule
         while not self._stopped.is_set():
             try:
                 self._conn = await self._open()
             except ModelError as error:
                 failures += 1
+                open_failures += 1
                 self._note_error(error)
+                if self._fall_back(error, open_failures):
+                    failures = open_failures = 0
+                    continue
                 if failures > self._max_reconnects or error.kind == "rejected":
                     self._end = "provider_error"
                     return
                 await self._client.message("state", state="reconnecting")
                 await asyncio.sleep(min(2.0, 0.5 * failures))
                 continue
+            open_failures = 0
             await self._client.message(
                 "ready",
                 session_id=self.session_id,
@@ -806,6 +877,10 @@ class VoiceSession:
                 max_session_s=self._profile.max_session_s,
                 wait_cue_ms=WAIT_CUE_MS,
                 resumed=self.stats["provider_connections"] > 1,
+                # The model serving this connection (the fallback's, once switched): the
+                # widget sets its playback rate per model.
+                model=self._spoken_profile(self._start).model if self._start else None,
+                typed=True,  # words typed while voice is on join this conversation
                 **self._demo_fields(),
             )
             self._connected.set()
@@ -838,6 +913,25 @@ class VoiceSession:
             # The turn in flight is cut short: store what was said of it.
             await self._finish_turn(final=True)
             await self._client.message("state", state="reconnecting")
+
+    def _fall_back(self, error: ModelError, open_failures: int) -> bool:
+        """Switch to the profile's fallback model after the primary failed to open twice in a
+        row (unavailable, out of quota) or rejected the setup. Never for a slow reply, a drop
+        or a GoAway: those reach here only as reconnects that opened. The next open is a
+        fresh provider session rebuilt from the stored conversation (a resume handle does
+        not cross models), so nothing is said again and no tool runs again."""
+        if self._profile.fallback is None or self._on_fallback:
+            return False
+        refused = error.kind == "rejected"
+        if not refused and not (
+            error.kind in ("unavailable", "rate_limited") and open_failures >= 2
+        ):
+            return False
+        self._on_fallback = True
+        self._handle = None
+        self.stats["fallback"] += 1
+        logger.warning("voice fallback model", model=self._profile.fallback.model, after=error.kind)
+        return True
 
     async def _open(self) -> RealtimeConnection:
         start = self._start
@@ -913,10 +1007,19 @@ class VoiceSession:
         English, not English with the site's Arabic accent conditioning. The speech language
         is fixed per provider connection: a switch during the call is told to the model (it
         speaks the new language) and a later reconnect opens with the new code."""
-        code = self._profile.language_code
+        profile = self._profile
+        if self._on_fallback and (fallback := profile.fallback) is not None:
+            profile = profile.model_copy(
+                update={
+                    "model": fallback.model,
+                    "voice": fallback.voice,
+                    "thinking": fallback.thinking,
+                }
+            )
+        code = profile.language_code
         if self._lang == "en" and code and not code.startswith("en"):
-            return self._profile.model_copy(update={"language_code": "en-US"})
-        return self._profile
+            return profile.model_copy(update={"language_code": "en-US"})
+        return profile
 
     async def _close_connection(self) -> None:
         conn, self._conn = self._conn, None
@@ -1271,6 +1374,9 @@ class VoiceSession:
             self._said.append(turn.user_text)
         await self._client.message("turn_done", turn_id=turn.turn_id, interrupted=turn.interrupted)
         self._queue(turn)
+        for text in self._typed_echo:  # typed over this reply: shown after its end, in order
+            await self._client.message("heard", text=text)
+        self._typed_echo.clear()
 
     def _queue(self, turn: _Turn) -> None:
         """Hand a finished turn to the storer, in order. With app-owned barge-in a turn whose
@@ -1363,6 +1469,7 @@ class VoiceSession:
         assert start is not None
         usage = turn.usage
         tools = turn.tools
+        served = self._spoken_profile(start)  # the fallback's model and voice, once switched
         self._record(
             VoiceTurnRecord(
                 at=datetime.now(UTC),
@@ -1370,8 +1477,8 @@ class VoiceSession:
                 connection_id=self.connection_id,
                 session_id=start.session.session_id,
                 site_id=start.site.site_id,
-                model_id=self._profile.model,
-                voice=self._profile.voice,
+                model_id=served.model,
+                voice=served.voice,
                 prompt_version=start.prompt_version,
                 interrupted=turn.interrupted,
                 stored=stored,
@@ -1422,14 +1529,15 @@ class VoiceSession:
         if start is None:
             return
         s = self.stats
+        served = self._spoken_profile(start)  # the fallback's model and voice, once switched
         self._record(
             VoiceSessionRecord(
                 at=datetime.now(UTC),
                 connection_id=self.connection_id,
                 session_id=start.session.session_id,
                 site_id=start.site.site_id,
-                model_id=self._profile.model,
-                voice=self._profile.voice,
+                model_id=served.model,
+                voice=served.voice,
                 interruption=self._profile.interruption,
                 end=self._end,
                 execution_mode=start.surface.mode,

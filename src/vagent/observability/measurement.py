@@ -448,6 +448,7 @@ class VoiceSessionRecord(BaseModel):
         "resumed",
         "rebuilt",
         "go_away",
+        "fallback",
         "audio_in_bytes",
         "audio_out_bytes",
         "input_tokens",
@@ -491,6 +492,7 @@ class VoiceSessionRecord(BaseModel):
     resumed: int
     rebuilt: int
     go_away: int
+    fallback: int = 0  # 1: the profile's fallback model served after the primary failed
     audio_in_bytes: int
     audio_out_bytes: int
     input_tokens: int

@@ -702,6 +702,8 @@ def checkout_view(data: Mapping[str, Any]) -> CheckoutView:
                 name=html.unescape(str(rate.get("name", ""))),
                 price=_money(rate.get("price", 0), rate.get("currency_minor_unit", unit)),
                 selected=bool(rate.get("selected")),
+                description=html.unescape(str(rate.get("description") or ""))[:200],
+                delivery_time=html.unescape(str(rate.get("delivery_time") or ""))[:80],
             )
             for package in data.get("shipping_rates", [])
             for rate in package.get("shipping_rates", [])

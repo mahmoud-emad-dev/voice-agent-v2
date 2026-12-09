@@ -1048,6 +1048,7 @@ class TurnService:
             returns=self._returns.get(site.site_id),
             storefront=self._storefront.get(site.site_id),
             checkout=self._checkout,
+            orders=site.checkout == "guided",
             reviews=self._reviews.get(site.site_id),
         )
         tools = self._tools.for_turn(

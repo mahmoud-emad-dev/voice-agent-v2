@@ -8,7 +8,14 @@ never belong here; they arrive later through tools and retrieval.
 import re
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from vagent.domain.roles import RoleName
 from vagent.domain.specialists import SpecialistName
@@ -34,6 +41,23 @@ class CommerceConfig(BaseModel):
     credentials: str = Field(pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
+# A model's thinking level. TOML has no null, so `thinking = "none"` stands for a model that
+# takes no such setting (3.8 Live rejects thinkingLevel): None, and the adapter omits it.
+Thinking = Annotated[
+    Literal["minimal"] | None, BeforeValidator(lambda v: None if v == "none" else v)
+]
+
+
+class VoiceFallback(BaseModel):
+    """The model used instead when the site's own model will not open (VoiceSession)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    model: str = Field(pattern=r"^[a-z0-9.-]{3,64}$")
+    voice: str = Field(pattern=r"^[A-Za-z0-9-]{2,64}$")
+    thinking: Thinking = "minimal"
+
+
 class VoiceProfile(BaseModel):
     """A site's native voice: only controls the provider proves and we measured.
 
@@ -49,8 +73,12 @@ class VoiceProfile(BaseModel):
     language_code: str | None = Field(default=None, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,4})?$")
     # Pinned, not left to a provider default: tools are BLOCKING (the model waits for the
     # shop's answer before speaking about it), which 4 Live allows at minimal thinking only.
-    # None: the model has no such setting (3.8 Live).
-    thinking: Literal["minimal"] | None = "minimal"
+    # None (`"none"` in TOML): the model has no such setting (3.8 Live).
+    thinking: Thinking = "minimal"
+    # Native lane: another model and voice for when this model fails to open twice in a row
+    # (unavailable or out of quota) or rejects the setup. Kept for the rest of that voice
+    # session. None: no switch, as before.
+    fallback: VoiceFallback | None = None
     # How to speak, added to the site's prompt for the voice channel only.
     style: str = Field(default="", max_length=300)
     # One voice connection lasts at most this long; then the visitor continues in text or

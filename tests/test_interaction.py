@@ -395,3 +395,24 @@ def test_a_reply_recommending_a_product_it_looked_up_is_the_recommendation() -> 
     d.on_events([ProductViewed(product_id="NB-PH-002")])
     d.on_reply(f"I recommend the {CATALOG.get('NB-PH-002').name.en}.", final=True)
     assert d.recommended == ["NB-PH-002"]
+
+
+def test_a_review_while_the_checkout_is_open_refreshes_it_and_never_reopens() -> None:
+    from vagent.domain.events import CartEdited, OrderReviewRequested
+    from vagent.domain.page import CheckoutState
+    from vagent.domain.ui_commands import CartUpdated, CheckoutUpdated, Navigate
+
+    closed = PageState(view="product", route="/p/x")
+    open_ = closed.model_copy(update={"checkout": CheckoutState(open=True, step="shipping")})
+    placed = closed.model_copy(update={"checkout": CheckoutState(open=True, step="placed")})
+    review = [OrderReviewRequested()]
+    assert isinstance(InteractionDispatcher(CATALOG, "SAR", closed).on_events(review)[0], Navigate)
+    (refresh,) = InteractionDispatcher(CATALOG, "SAR", open_).on_events(review)
+    assert refresh == CheckoutUpdated(step="review")
+    # A finished order: a new review is a new checkout.
+    assert isinstance(InteractionDispatcher(CATALOG, "SAR", placed).on_events(review)[0], Navigate)
+    # A cart change while it is open: the notice, and the open checkout re-reads the order.
+    coupon = [CartEdited(action="apply_coupon", name="SAVE10", quantity=0)]
+    notice, update = InteractionDispatcher(CATALOG, "SAR", open_).on_events(coupon)
+    assert isinstance(notice, CartUpdated) and update == CheckoutUpdated(changed=["coupon"])
+    assert len(InteractionDispatcher(CATALOG, "SAR", closed).on_events(coupon)) == 1

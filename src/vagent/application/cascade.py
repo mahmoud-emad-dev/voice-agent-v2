@@ -58,7 +58,14 @@ from vagent.application.speech import (
 )
 from vagent.application.spoken import complete_sentences, first_chunk, spoken_form
 from vagent.application.turn_service import SessionBusy, TurnService, VoiceStart
-from vagent.application.voice import PLAYBACK_TAIL_S, AudioBudget, EndReason, VoiceClient
+from vagent.application.voice import (
+    MAX_TYPED_CHARS,
+    PLAYBACK_TAIL_S,
+    AudioBudget,
+    EndReason,
+    TypedBudget,
+    VoiceClient,
+)
 from vagent.domain.page import PageState
 from vagent.domain.sessions import SessionKey, SessionMessage
 from vagent.domain.turns import (
@@ -137,6 +144,7 @@ class CascadeSession:
         # Utterances not yet answered: text, when its final came, and when its speech ended
         # (from the final's end in the stream; None when the STT gives no times).
         self._pending: list[tuple[str, float, float | None]] = []
+        self._typed = TypedBudget()
         self._answering: asyncio.Task[None] | None = None
         self._speaking: asyncio.Task[None] | None = None
         self._stopped = asyncio.Event()
@@ -173,6 +181,7 @@ class CascadeSession:
                 input_rate=self._stream.rate,
                 output_rate=self._tts.rate,
                 max_session_s=self._setup.max_session_s,
+                typed=True,  # words typed while voice is on join this conversation
             )
             reader = asyncio.create_task(self._read(self._stream))
             waits = [reader, asyncio.create_task(self._stopped.wait())]
@@ -251,6 +260,21 @@ class CascadeSession:
         """The visitor's page moved: each cascade turn reads the session's page."""
         if self._start is not None:
             await self._service.voice_page(self._start, page)
+
+    async def typed(self, text: str) -> None:
+        """Words the visitor typed while voice is on: a turn like a spoken one, without
+        speech-to-text; a reply being spoken is cut as speech over it would cut it."""
+        text = text.strip()[:MAX_TYPED_CHARS]
+        if not text:
+            return
+        if not self._typed.allow():
+            await self._client.message("error", code="rate_limited", retryable=True)
+            return
+        if self._audible():
+            self._take_over()
+        self._pending.append((text[:MAX_MESSAGE_CHARS], time.monotonic(), None))
+        if self._answering is None or self._answering.done():
+            self._answering = asyncio.create_task(self._answer())
 
     async def mic_paused(self) -> None:
         if self._stream is not None:

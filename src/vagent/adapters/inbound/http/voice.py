@@ -53,7 +53,7 @@ from vagent.application.ports import (
 )
 from vagent.application.speech import SttConfig, TtsVoice, catalog_keyterms
 from vagent.application.turn_service import SessionBusy, UnknownSite
-from vagent.application.voice import VoiceClient, VoiceSession
+from vagent.application.voice import MAX_TYPED_CHARS, VoiceClient, VoiceSession
 from vagent.config.settings import VoiceSettings
 from vagent.domain.delegation import VoiceExecutionMode
 from vagent.domain.page import PageState
@@ -495,6 +495,9 @@ async def _pump(
             card, card_id = item.get("card"), item.get("id")
             if card in ("return", "cart") and isinstance(card_id, str) and len(card_id) <= 64:
                 await voice.card_decided(card, card_id)
+        elif kind == "text" and isinstance(item.get("text"), str):
+            # Typed while voice is on (the widget sends it only after "ready" said typed).
+            await voice.typed(item["text"][:MAX_TYPED_CHARS])
         elif kind == "page" and isinstance(item.get("page"), dict):
             # The widget moved the page (a navigation the agent asked for, or the visitor's
             # own): later spoken turns see it. Untrusted description, validated like a turn's.

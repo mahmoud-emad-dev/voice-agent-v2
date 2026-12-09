@@ -184,3 +184,18 @@ def test_the_products_in_view_are_named_apart_from_the_listing() -> None:
     all_in_view = [v.model_copy(update={"in_view": True}) for v in page.visible]
     everything = page.model_copy(update={"visible": all_in_view})
     assert "on screen now" not in render_page(everything, None, "lines_v1", max_items=8).text
+
+
+def test_the_checkout_state_carries_names_of_missing_fields_never_values() -> None:
+    page = PageState.model_validate(
+        {
+            "view": "other",
+            "route": "/",
+            "checkout": {"open": True, "step": "shipping", "missing": ["city", "rate"]},
+        }
+    )
+    assert page.checkout is not None and page.checkout.missing == ["city", "rate"]
+    with pytest.raises(ValidationError):  # a value where a field name belongs
+        PageState.model_validate(
+            {"view": "other", "route": "/", "checkout": {"open": True, "missing": ["Jeddah"]}}
+        )

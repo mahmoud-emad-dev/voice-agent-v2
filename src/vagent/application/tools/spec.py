@@ -49,8 +49,12 @@ Authority = Literal["read", "ui", "proposal", "edit", "memory"]
 Group = Literal["catalog", "policy", "cart", "navigation", "memory", "docs"]
 # visitor_memory: a known visitor and a memory store (not for evaluations without one).
 # docs: the site's own help pages (a documentation site).
-SiteData = Literal["catalog", "policies", "cart", "visitor_memory", "shop", "returns", "docs"]
+SiteData = Literal[
+    "catalog", "policies", "cart", "visitor_memory", "shop", "returns", "docs", "orders"
+]
 # returns: the site takes return requests (a shop that records them, a workflow engine).
+# orders: the agent may take the order (the site's guided checkout); a site whose own cart
+# and checkout pages take it (`checkout = "host"`) never offers the model the order tools.
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,7 @@ class ToolContext:
     returns: WorkflowPort | None = None  # return requests, when the site takes them
     storefront: StorefrontDataPort | None = None  # the shop's published JSON (comparisons)
     checkout: CheckoutService | None = None  # the guided checkout: a spoken order confirmation
+    orders: bool = True  # the site's checkout is the guided one (Site.checkout), see SiteData
     asr_confidence: float | None = None  # speech recognition's confidence in `message`, if known
     reviews: ReviewBook | None = None  # the shop's attributed review research on product pairs
     # A budget a search in this turn already applied, per category ("" for none): a later
@@ -87,6 +92,9 @@ class ToolContext:
     # Products whose quick view was asked open earlier in this turn: the page state reports
     # an open preview only after the browser shows it, so a call in the next round passes.
     opened_previews: set[str] = field(default_factory=set, compare=False, repr=False)
+    # Cart lines offered, added or changed earlier in this turn: the visitor is still shopping,
+    # so a review in the same turn reads the order but does not open the checkout.
+    cart_changed: set[str] = field(default_factory=set, compare=False, repr=False)
 
     def has(self, data: SiteData) -> bool:
         present = {
@@ -97,6 +105,7 @@ class ToolContext:
             "shop": self.commerce,  # a real shop backend: orders, the shop's own cart
             "docs": self.docs,
             "returns": self.returns,
+            "orders": True if self.orders else None,
         }
         return present[data] is not None
 

@@ -353,7 +353,7 @@ async def test_open_page_checks_what_it_names_and_only_shows_a_page() -> None:
         t, "open_page", {"page": "product", "product_id": "nb-ph-001", "variant": "512"}
     )
     category = await call(t, "open_page", {"page": "category", "category": "laptops"}, "c2")
-    cart = await call(t, "open_page", {"page": "cart"}, "c3")
+    cart = await call(t, "open_page", {"page": "cart_page"}, "c3")  # the full page
 
     assert product["product"] == "Samsung Galaxy S23 Ultra"
     assert product["options"] == {"storage": "512"}
@@ -364,6 +364,23 @@ async def test_open_page_checks_what_it_names_and_only_shows_a_page() -> None:
         ("category", None, {}),
         ("cart", None, {}),
     ]
+
+
+async def test_open_the_cart_is_the_shops_side_cart_not_its_page() -> None:
+    from vagent.adapters.outbound.session.memory import InMemorySessionStore
+    from vagent.application.cart import CartService
+    from vagent.domain.events import CartViewed
+
+    store = InMemorySessionStore(idle_ttl_s=60, max_sessions=2)
+    sess = await store.create(session().key.scope)
+    ctx = ToolContext(
+        site_id="demo-electronics", session=sess, lang="en", catalog=CATALOG,
+        cart=CartService(store),
+    )  # fmt: skip
+    t = ToolRunner(SHOP_TOOLS, max_rounds=3).for_turn(ctx, VOCAB)
+    await call(t, "open_page", {"page": "cart"})
+    (event,) = t.executions[-1].events
+    assert isinstance(event, CartViewed)  # -> open_cart: the drawer
 
 
 @pytest.mark.parametrize(

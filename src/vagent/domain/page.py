@@ -81,6 +81,24 @@ class QuickViewState(BaseModel):
     image: int | None = Field(default=None, ge=1, le=100)
 
 
+CheckoutStep = Literal["cart", "shipping", "payment", "review", "placed"]
+# What the guided checkout still needs before the order can be placed: field names only,
+# never what the visitor typed.
+CheckoutField = Literal[
+    "first_name", "last_name", "phone", "email", "city", "address_1", "postcode", "rate", "payment"
+]
+
+
+class CheckoutState(BaseModel):
+    """The guided checkout as the visitor sees it: open or not, its step, what is missing."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    open: bool = False
+    step: CheckoutStep | None = None
+    missing: list[CheckoutField] = Field(default=[], max_length=9)
+
+
 class PageState(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -109,6 +127,7 @@ class PageState(BaseModel):
     # see now, in their order. The agent may say a product is shown only when it is here.
     workspace_cards: list[ProductId] = Field(default=[], max_length=12)
     capabilities: HostCapabilities | None = None
+    checkout: CheckoutState | None = None  # the guided checkout, when the widget has one
     # When the widget read the page (its clock, ms). Only orders this browser's own snapshots:
     # a late or replayed one (a voice reconnect resending the page it started on) is stale.
     rev: int | None = Field(default=None, ge=0)

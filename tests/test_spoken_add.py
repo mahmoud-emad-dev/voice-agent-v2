@@ -199,3 +199,54 @@ async def test_a_quantity_for_a_product_already_in_the_cart_is_not_a_new_offer()
     other = {"product_id": "NB-PH-001", "variant": "512"}
     offered, _ = await shop.turn(sess, "and the 512 too", "propose_add_to_cart", other)
     assert offered["added_to_cart"] is False and "proposal_id" in offered
+
+
+async def asked_in_words(shop: Shop, question: str) -> Session:
+    """A turn where the model asked about the charger in words only (no propose call)."""
+    sess = await shop.store.create(Scope(tenant_id="demo", site_id="demo-electronics"))
+    now = datetime.now(UTC)
+    await shop.store.append(
+        sess.key,
+        [
+            SessionMessage(role="user", content="add the Amazon Basics charger", at=now),
+            SessionMessage(role="assistant", content=question, at=now),
+        ],
+    )
+    return sess
+
+
+async def test_a_yes_to_an_offer_asked_only_in_words_adds_it() -> None:
+    # Arabic: confirm with a made-up id and no offer ever made.
+    shop = Shop()
+    sess = await asked_in_words(shop, "لقيت شاحن أمازون بيسكس بقيمة ٩٩ ريال، أضيفه للسلة؟")
+    made_up = {"proposal_id": "prop-NB-CH-005"}
+    added, _ = await shop.turn(sess, "إيه، ضيفه", "confirm_add_to_cart", made_up)
+    assert added["added_to_cart"] is True and await shop.count(sess) == 1
+    # EN: the model offers on the yes (it would wait for another yes): the yes adds it.
+    shop = Shop()
+    sess = await asked_in_words(shop, "I found it for 99 SAR. Should I add it to your cart?")
+    added, _ = await shop.turn(
+        sess, "Yes, add it", "propose_add_to_cart", {"product_id": "NB-CH-005"}
+    )
+    assert added["added_to_cart"] is True and await shop.count(sess) == 1
+    stored = await shop.store.get(sess.key.scope, sess.session_id)
+    assert stored is not None and len(stored.proposals) == 1
+
+
+async def test_no_add_without_a_question_about_that_product_or_a_clear_yes() -> None:
+    shop = Shop()
+    # Said, not asked: "add it" makes an offer with its card, as before.
+    sess = await asked_in_words(shop, "It costs 99 SAR.")
+    offer, _ = await shop.turn(sess, "add it", "propose_add_to_cart", {"product_id": "NB-CH-005"})
+    assert offer["added_to_cart"] is False and offer["proposal_id"]
+    # Asked about another price, or answered unclearly: nothing.
+    for question, words in (
+        ("I found it for 120 SAR. Should I add it?", "yes, add it"),
+        ("I found it for 99 SAR. Should I add it?", "hmm, maybe later"),
+    ):
+        shop = Shop()
+        sess = await asked_in_words(shop, question)
+        got, _ = await shop.turn(
+            sess, words, "confirm_add_to_cart", {"proposal_id": "prop-NB-CH-005"}
+        )
+        assert got["added_to_cart"] is False and await shop.count(sess) == 0

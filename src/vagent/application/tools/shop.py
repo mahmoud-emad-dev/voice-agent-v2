@@ -27,6 +27,7 @@ S Pen under 3500" must not list watches and earbuds as matches.
 
 import asyncio
 import contextlib
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -879,6 +880,11 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
     # lost while the reply said "added". Their yes confirms the earlier offer instead.
     if (earlier := _answered_offer(args.product_id, ctx)) is not None:
         return await confirm_add_to_cart(ConfirmAddArgs(proposal_id=earlier), ctx)
+    # Their yes answers a question the model asked only in words last turn: offering now
+    # would wait for yet another yes. That question was the offer.
+    asked = await _offer_asked_in_words(ctx, args.product_id, args.quantity, args.variant)
+    if asked is not None:
+        return await _add_offer(asked, ctx)
     # The same offer still waiting from an earlier turn: asked to check out, the model offered
     # it once more and the checkout never opened. No second card; it is told to act instead.
     if (same := _pending_offer(args, ctx)) is not None:
@@ -915,6 +921,7 @@ async def propose_add_to_cart(args: ProposeAddToCartArgs, ctx: ToolContext) -> T
         asked_in=ctx.message,
     )
     line = proposal.line
+    ctx.cart_changed.add(line.product_id)
     replaced = any(
         o.line.product_id == line.product_id and not o.confirmed_with and o is not proposal
         for o in ctx.session.proposals
@@ -1027,6 +1034,50 @@ def _answered_offer(product_id: str, ctx: ToolContext) -> str | None:
     return None
 
 
+_ID_IN_TEXT = re.compile(r"[A-Za-z]{2}(?:-[A-Za-z]{2})?-\d+")
+_TO_LATIN = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789", ",٬")
+
+
+async def _offer_asked_in_words(
+    ctx: ToolContext, product_id: str | None, quantity: int = 1, variant: str | None = None
+) -> CartProposal | None:
+    """The offer the model made only in words in the previous turn ("…159 ريال، أضيفه
+    للسلة؟") without calling propose_add_to_cart, when the visitor's words now are a clear yes
+    to it (the yes was lost and they were told to tap Add). The server then makes
+    that offer itself, asked in that turn. Only when that reply was a question naming or
+    pricing exactly this product (a product with options needs its option); never a guess."""
+    msgs = ctx.session.messages
+    if len(msgs) < 2 or msgs[-1].role != "assistant" or msgs[-2].role != "user":
+        return None
+    asked, question = msgs[-2], msgs[-1]
+    if "?" not in question.content and "؟" not in question.content:
+        return None
+    catalog = _catalog(ctx)
+    named = catalog.named_in(question.content)
+    found = catalog.find(product_id) if product_id else (named[0] if len(named) == 1 else None)
+    if found is None or (found.variants and variant is None):
+        return None
+    priced = re.search(rf"(?<![\d.]){found.price:g}(?![\d])", question.content.translate(_TO_LATIN))
+    if found not in named and priced is None:
+        return None
+    yes = check_reply(
+        question.at, asked.content, ctx.message, ctx.asr_confidence, datetime.now(UTC),
+        [], offer="cart",
+    )  # fmt: skip
+    if yes is not None:
+        return None
+    assert ctx.cart is not None  # the runner checks `requires`
+    return await ctx.cart.propose(
+        catalog,
+        ctx.session.key,
+        found.id,
+        quantity,
+        variant,
+        ctx.commerce,
+        asked_in=asked.content,
+    )
+
+
 def _latest_open_offer(ctx: ToolContext) -> CartProposal | None:
     """The newest offer not yet added, made in an earlier turn (not by this very message)."""
     for offer in reversed(ctx.session.proposals):
@@ -1048,6 +1099,11 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
         # itself is checked below as always.
         offer = latest
     if offer is None:
+        # No offer at all: the question was asked in words only. The id the model made up may
+        # still carry the product's ("prop-KT-220").
+        ids = _ID_IN_TEXT.findall(args.proposal_id)
+        offer = await _offer_asked_in_words(ctx, ids[-1] if ids else None)
+    if offer is None:
         why: str | None = "no_offer"
     else:
         later = [
@@ -1067,11 +1123,18 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
             ConfirmAddResult(
                 added_to_cart=False,
                 reason=why,
-                note="NOT added: ask them again, or they press Add on the card.",
+                note="NOT added yet: if you have not asked, ask once whether to add it (their "
+                "next yes adds it); otherwise ask again. The Add button on the card works too.",
             )
         )
-    # One key per offer: a repeated yes (or a click after it) is the same effect.
     assert offer is not None  # why is None only for a found offer
+    return await _add_offer(offer, ctx)
+
+
+async def _add_offer(offer: CartProposal, ctx: ToolContext) -> ToolOutput:
+    """The add itself, once the visitor's yes to `offer` was checked."""
+    assert ctx.cart is not None  # the runner checks `requires`
+    # One key per offer: a repeated yes (or a click after it) is the same effect.
     done = await ctx.cart.confirm(
         _catalog(ctx),
         ctx.session.key,
@@ -1081,6 +1144,7 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
         ctx.shop_cart,
     )
     if done.status in ("added", "already_added") and done.line is not None:
+        ctx.cart_changed.add(done.line.product_id)
         return ToolOutput(
             ConfirmAddResult(
                 added_to_cart=True,
@@ -1111,11 +1175,20 @@ async def confirm_add_to_cart(args: ConfirmAddArgs, ctx: ToolContext) -> ToolOut
 # ---- open_page ----------------------------------------------------------------------
 
 
+# The model's names for pages: "cart" is the shop's side cart ("open the cart" is
+# the drawer, the full page only when asked for), "cart_page" the full page.
+OpenablePage = Literal[
+    "product", "quick_view", "category", "cart", "cart_page", "checkout", "guided_checkout", "home"
+]
+
+
 class OpenPageArgs(_Args):
-    page: ShopPage = Field(
+    page: OpenablePage = Field(
         description=(
             "product: the product's own page; quick_view: the product in a window over the "
-            "page they are on; category: a category listing; cart; checkout: the shop's own "
+            "page they are on; category: a category listing; cart: the shop's side cart over "
+            "the page ('open/show my cart'); cart_page: the full cart page, only when they ask "
+            "for the cart page itself; checkout: the shop's own "
             "checkout page; guided_checkout: the checkout in the assistant, where they "
             "review the cart, details, delivery and payment and place the order themselves; "
             "home."
@@ -1149,6 +1222,9 @@ class PageResult(BaseModel):
 
 async def open_page(args: OpenPageArgs, ctx: ToolContext) -> ToolOutput:
     """Checks what the page names against the catalog; the browser does the showing."""
+    if args.page == "cart" and ctx.cart is not None:
+        return await get_cart(GetCartArgs(), ctx)  # the side cart, with what it holds
+    page: ShopPage = "cart" if args.page == "cart_page" else args.page
     catalog = _catalog(ctx)
     product, options, category = None, {}, None
     if args.page in ("product", "quick_view"):
@@ -1163,14 +1239,14 @@ async def open_page(args: OpenPageArgs, ctx: ToolContext) -> ToolOutput:
             raise CatalogError("unknown_category", "use one of the shop's categories")
     return ToolOutput(
         PageResult(
-            shown=args.page,
+            shown=page,
             product=product.name.en if product else None,
             options=options or None,
             category=category,
         ),
         (
             PageRequested(
-                page=args.page,
+                page=page,
                 product_id=product.id if product else None,
                 options=options,
                 category=category,
@@ -1281,6 +1357,7 @@ async def edit_cart(args: EditCartArgs, ctx: ToolContext) -> ToolOutput:
     except (CommerceError, EffectOutcomeUnknown) as error:
         raise CatalogError("shop_unavailable", "the shop did not take the change") from error
     quantity = 0 if args.action == "remove" else (args.quantity or line.quantity)
+    ctx.cart_changed.add(line.key)
     return ToolOutput(
         _cart_now(view),
         (
@@ -1392,9 +1469,16 @@ async def review_order(args: ReviewOrderArgs, ctx: ToolContext) -> ToolOutput:
             total=totals.total,
             currency=totals.currency,
             ask=ask,
-            note=note,
+            note=note
+            + (
+                " The checkout was NOT opened: the cart changed in this turn. If their message "
+                "also asks to check out, open it with open_page guided_checkout; otherwise "
+                "answer about the change."
+                if ctx.cart_changed
+                else ""
+            ),
         ),
-        (OrderReviewRequested(),),
+        () if ctx.cart_changed else (OrderReviewRequested(),),
     )
 
 
@@ -1762,7 +1846,7 @@ SHOP_TOOLS = ToolRegistry(
             authority="read",
             group="cart",
             handler=review_order,
-            requires=frozenset({"shop"}),
+            requires=frozenset({"shop", "orders"}),
         ),
         ToolSpec(
             name="confirm_order",
@@ -1776,7 +1860,7 @@ SHOP_TOOLS = ToolRegistry(
             authority="edit",
             group="cart",
             handler=confirm_order,
-            requires=frozenset({"shop"}),
+            requires=frozenset({"shop", "orders"}),
             # A shop takes 2-6 s to place an order (payment, stock and email hooks). The
             # default 2 s cancelled the send midway; this outlasts the adapter's own checkout
             # limit, so a slow shop ends as its "unknown", never as a cut-off send.

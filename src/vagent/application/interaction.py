@@ -71,6 +71,7 @@ from vagent.domain.ui_commands import (
     MAX_HIGHLIGHT,
     MAX_WORKSPACE_CARDS,
     CartUpdated,
+    CheckoutUpdated,
     CloseComparison,
     FilterComparison,
     FocusCriterion,
@@ -280,8 +281,16 @@ class InteractionDispatcher:
                 return [OpenCart(surface=self._surface)]
             case CartEdited(action=action, name=name, quantity=quantity, product_id=pid):
                 # A notice, never the checkout or another widget mode.
-                return [CartUpdated(action=action, name=name, quantity=quantity, product_id=pid)]
+                notice = CartUpdated(action=action, name=name, quantity=quantity, product_id=pid)
+                if not self._checkout_open:
+                    return [notice]
+                # The open checkout shows the shop's newest order too (it re-reads it).
+                changed = ["coupon"] if action == "apply_coupon" else []
+                return [notice, CheckoutUpdated(changed=changed)]
             case OrderReviewRequested():
+                if self._checkout_open:
+                    # Open already: a new read-out refreshes it in place, never opens it again.
+                    return [CheckoutUpdated(step="review")]
                 return [Navigate(page="guided_checkout", step="review", surface=self._surface)]
             case OrderPlaced(order_id=order_id):
                 return [
@@ -351,6 +360,12 @@ class InteractionDispatcher:
                     )
                 ]
         return []
+
+    @property
+    def _checkout_open(self) -> bool:
+        """The widget reports its guided checkout open, on a step before the order is placed."""
+        checkout = self.page.checkout if self.page else None
+        return bool(checkout and checkout.open and checkout.step != "placed")
 
     @property
     def _surface(self) -> Literal["host", "workspace"]:

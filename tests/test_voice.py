@@ -42,7 +42,7 @@ from vagent.application.voice import MARKUP_NOTE, VoiceClient, VoicePricing, Voi
 from vagent.bootstrap import build_turn_service, load_sites
 from vagent.config import Settings
 from vagent.domain.sessions import Scope
-from vagent.domain.sites import VoiceProfile
+from vagent.domain.sites import VoiceFallback, VoiceProfile
 from vagent.domain.turns import Message, TurnRequest
 
 pytestmark = pytest.mark.anyio
@@ -365,6 +365,115 @@ async def test_without_a_usable_handle_the_provider_session_is_rebuilt_from_the_
         "my name is Sara",
         "Nice to meet you, Sara.",
     ]
+    await w.stop()
+
+
+FALLBACK = PROFILE.model_copy(
+    update={
+        "model": "gemini-3.8-live",
+        "thinking": None,
+        "fallback": VoiceFallback(model="gemini-4-live", voice="Puck"),
+    }
+)
+
+
+def test_thinking_none_in_a_site_file_means_no_thinking_setting() -> None:
+    raw = {"model": "gemini-3.8-live", "thinking": "none"}
+    profile = VoiceProfile.model_validate(raw | {"fallback": {"model": "m-4", "voice": "Puck"}})
+    assert profile.thinking is None and profile.fallback is not None
+    assert profile.fallback.thinking == "minimal"
+    assert VoiceProfile().thinking == "minimal" and VoiceProfile().fallback is None
+    setup = VoiceSetup(system="s", history=[], tools=[], profile=profile)
+    sent = GeminiLiveVoice(url="wss://x", api_key="k")._setup(setup)
+    assert "thinkingConfig" not in sent["generationConfig"]
+
+
+async def test_the_fallback_model_opens_after_two_failed_opens_and_nothing_runs_twice() -> None:
+    w = World(profile=FALLBACK)
+    _, first = await w.start()
+    assert first.setup.profile.model == "gemini-3.8-live"
+    call = ToolCall("c1", "search_products", {"brand": "samsung", "category": "smartwatches"})
+    first.emit(Resumable("h1"), InputText("وريني ساعات سامسونج"), ToolCalls((call,)))
+    await asyncio.wait_for(first.replied.wait(), 5)
+    first.emit(*spoken([], ["عندنا ساعة سامسونج."]))
+    await w.browser.wait("turn_done")
+    await asyncio.sleep(0.05)  # the turn is stored
+    # A drop, then the primary will not open: the handle, a rebuild, a second rebuild.
+    quota = ModelError("rate_limited", "closed 1011: quota")
+    w.port.refuse(quota, ModelError("unavailable", "503"), quota)
+    first.fail(ModelError("unavailable", "network"))
+    second = await w.port.connection()
+    profile = second.setup.profile
+    assert (profile.model, profile.voice, profile.thinking) == ("gemini-4-live", "Puck", "minimal")
+    assert second.setup.resume is None  # handles do not cross models
+    await w.browser.wait("ready", 2)
+    # The widget's playback rate follows the model serving each connection.
+    assert [m["model"] for m in w.browser.of("ready")] == ["gemini-3.8-live", "gemini-4-live"]
+    assert "عندنا ساعة سامسونج." in [m.content for m in second.setup.history]
+    await asyncio.sleep(0.1)
+    assert second.notes == [] and second.replies == []  # no greeting, no tool result again
+    await w.stop()
+    tools = [c for r in w.records if r.kind == "voice_turn" for c in r.tool_calls]
+    assert [c.name for c in tools] == ["search_products"]
+    session = next(r for r in w.records if r.kind == "voice_session")
+    assert (session.fallback, session.model_id, session.voice) == (1, "gemini-4-live", "Puck")
+
+
+async def test_one_failed_open_or_no_fallback_keeps_the_model() -> None:
+    w = World(profile=FALLBACK)
+    w.port.refuse(ModelError("unavailable", "503"))
+    _, conn = await w.start()
+    assert conn.setup.profile.model == "gemini-3.8-live"
+    await w.stop()
+    # A setup the primary rejects switches at once; without a fallback it ends voice.
+    w = World(profile=FALLBACK)
+    w.port.refuse(ModelError("rejected", "thinkingLevel"))
+    _, conn = await w.start()
+    assert conn.setup.profile.model == "gemini-4-live"
+    await w.stop()
+
+
+async def test_words_typed_while_voice_is_on_are_a_turn_answered_aloud() -> None:
+    w = World()
+    session, conn = await w.start()
+    assert w.browser.of("ready")[-1]["typed"] is True
+    await session.typed("  do you have chargers?  ")
+    assert conn.notes == ["do you have chargers?"]  # to the model as the visitor's words
+    assert w.browser.of("heard")[-1]["text"] == "do you have chargers?"
+    conn.emit(*spoken([], ["Yes, several."]))
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert [c for _, _, c in await w.stored()] == ["do you have chargers?", "Yes, several."]
+
+
+async def test_typing_over_a_reply_cuts_it_and_the_words_follow_its_end() -> None:
+    w = World()
+    session, conn = await w.start()
+    conn.emit(InputText("hello"), AudioOut(b"\x01\x00" * 240), OutputText("Hi, I can help"))
+    await w.browser.wait("said")
+    await session.typed("show me phones")
+    assert w.browser.of("interrupted")[-1]["turn_id"]
+    assert not any(m["text"] == "show me phones" for m in w.browser.of("heard"))
+    conn.emit(TurnDone())  # the provider ends the cut reply
+    await w.browser.wait("turn_done")
+    kinds = [m["type"] for m in w.browser.messages if m["type"] in ("turn_done", "heard")]
+    assert kinds[-2:] == ["turn_done", "heard"]  # shown after the cut turn, once
+    conn.emit(*spoken([], ["Here are our phones."]))
+    await w.browser.wait("turn_done", 2)
+    await w.stop()
+    stored = [c for _, _, c in await w.stored()]
+    assert stored[-2:] == ["show me phones", "Here are our phones."]
+
+
+async def test_typed_words_are_capped_in_length_and_in_rate() -> None:
+    w = World()
+    session, conn = await w.start()
+    await session.typed("a" * 2500)
+    assert len(conn.notes[-1]) == 2000
+    for _ in range(12):
+        await session.typed("again")
+    assert w.browser.of("error")[-1]["code"] == "rate_limited"
+    assert len(conn.notes) == 10  # TYPED_PER_MINUTE
     await w.stop()
 
 

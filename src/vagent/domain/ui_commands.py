@@ -8,7 +8,7 @@ DomainEvents, so the same event gives the same commands whichever model was aske
 
 from typing import Annotated, Literal, Self, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from vagent.domain.comparison import (
     Comparison,
@@ -17,7 +17,7 @@ from vagent.domain.comparison import (
     ComparisonTarget,
 )
 from vagent.domain.events import MAX_CUE_PRODUCTS, PageKind, ProductCue, SearchFilters
-from vagent.domain.page import ProductId, Surface
+from vagent.domain.page import CheckoutStep, ProductId, Surface
 
 
 class _Command(BaseModel):
@@ -117,6 +117,24 @@ class ShowProductPreview(ProductCard, _OnSurface):
 
 class OpenCart(_OnSurface):
     type: Literal["open_cart"] = "open_cart"
+
+
+class CheckoutUpdated(_Command):
+    """The agent changed the order while the guided checkout is open (a cart line, a code, a
+    new read-out; later, details it filled). The widget re-reads the checkout from the shop
+    (never this command's payload), tints `changed` and moves to `step` when given; it opens
+    nothing. Opening stays `navigate` to guided_checkout, on the visitor's ask."""
+
+    type: Literal["checkout_updated"] = "checkout_updated"
+    changed: list[
+        Annotated[
+            str,
+            StringConstraints(
+                pattern=r"^(line:[\w.-]{1,64}|coupon|field:[a-z_0-9]{1,20}|rate|payment)$"
+            ),
+        ]
+    ] = Field(default=[], max_length=20)
+    step: CheckoutStep | None = None
 
 
 class CartUpdated(_Command):
@@ -300,6 +318,7 @@ UICommand = Annotated[
     | ShowProductPreview
     | OpenCart
     | CartUpdated
+    | CheckoutUpdated
     | ShowCartProposal
     | ShowReturnProposal
     | GoToPage
@@ -316,6 +335,7 @@ UI_COMMAND_TYPES = frozenset(
         "show_product_preview",
         "open_cart",
         "cart_updated",
+        "checkout_updated",
         "show_return_proposal",
         "show_cart_proposal",
         "go_to_page",

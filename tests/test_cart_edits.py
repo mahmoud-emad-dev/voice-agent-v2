@@ -110,9 +110,12 @@ class FakeShop:
         self.items.append(_item("k3", int(ref.variation or ref.product), name, quantity, 4500))
 
 
-def tools(shop: FakeShop, checkout: CheckoutService | None = None) -> TurnTools:
+def tools(
+    shop: FakeShop, checkout: CheckoutService | None = None, orders: bool = True
+) -> TurnTools:
     ctx = ToolContext(
         checkout=checkout,
+        orders=orders,
         site_id="demo-electronics",
         session=session(),
         lang="en",
@@ -168,6 +171,25 @@ async def test_a_spoken_discount_code_goes_to_the_shop_which_decides() -> None:
     # A notice of the change, as after any other edit.
     (notice,) = InteractionDispatcher(CATALOG, "SAR", None).on_events(t.executions[-1].events)
     assert isinstance(notice, CartUpdated) and notice.action == "apply_coupon"
+
+
+async def test_a_shop_whose_own_checkout_takes_the_order_has_no_order_tools() -> None:
+    # checkout = "host": the shop's pages take the order, not a spoken yes. The
+    # server, not a prompt rule, keeps the model from reviewing or placing one.
+    t = tools(FakeShop(), orders=False)
+    names = {d.name for d in t.declarations}
+    assert "review_order" not in names and "confirm_order" not in names
+    assert {"edit_cart", "get_cart"} <= names
+    refused = await call(t, "confirm_order", {})
+    assert refused["error"] == "unknown_tool", refused
+
+
+async def test_a_review_in_the_turn_that_changed_the_cart_does_not_open_the_checkout() -> None:
+    t = tools(FakeShop())
+    await call(t, "edit_cart", {"action": "set_quantity", "line": "Sony WH-1000XM5", "quantity": 3})
+    reply = await call(t, "review_order", {}, "c2")
+    assert reply["total"] and "NOT opened" in reply["note"]
+    assert t.executions[-1].events == ()  # no OrderReviewRequested: no checkout opens
 
 
 async def test_review_reads_the_order_back_and_never_places_it() -> None:

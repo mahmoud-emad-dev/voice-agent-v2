@@ -89,6 +89,9 @@ class VisitorToken(BaseModel):
     # The views a visitor can reach on this site (domain/sites.py Site.views).
     views: list[WidgetView] = []
     checkout: Literal["guided", "host"] = "guided"  # domain/sites.py Site.checkout
+    # This server reads the guided checkout's state in the page (PageState.checkout): the
+    # widget sends it only then, so a newer widget never trips an older server's validation.
+    page_checkout: bool = True
     # The widget's language until the visitor picks one with its switch (the site's own).
     language: Literal["ar", "en"] = "ar"
     theme: WidgetTheme | None = None  # the site's colours, type and side for the widget

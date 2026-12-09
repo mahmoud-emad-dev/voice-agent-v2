@@ -115,6 +115,20 @@ async def test_an_utterance_is_answered_by_the_typed_turn_path_and_spoken() -> N
     assert spoken.keyterms == 1 and spoken.heard_to_first_audio_ms is not None
 
 
+async def test_words_typed_while_cascade_voice_is_on_skip_speech_to_text() -> None:
+    w = World()
+    await w.start()
+    assert w.browser.of("ready")[-1]["typed"] is True
+    await w.session.typed("عندكم شواحن؟")
+    await w.browser.wait("turn_done")
+    await w.stop()
+    assert w.browser.of("heard")[-1]["text"] == "عندكم شواحن؟"
+    assert await w.stored() == [
+        ("user", "voice", "عندكم شواحن؟"),
+        ("assistant", "voice", "[fake] عندكم شواحن؟"),
+    ]
+
+
 async def test_typed_turns_wait_while_cascade_voice_owns_the_session() -> None:
     w = World()
     await w.start()

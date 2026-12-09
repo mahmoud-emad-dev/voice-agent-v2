@@ -56,7 +56,13 @@ def store_cart(quantity: int = 2, price: str = "450", coupon: bool = False) -> d
             {
                 "package_id": 0,
                 "shipping_rates": [
-                    {"rate_id": "flat_rate:1", "name": "Standard", "price": "25", "selected": True}
+                    {
+                        "rate_id": "flat_rate:1",
+                        "name": "Standard",
+                        "price": "25",
+                        "selected": True,
+                        "delivery_time": "2&ndash;4 days",
+                    }
                 ],
             }
         ],
@@ -127,6 +133,11 @@ def test_store_cart_is_read_in_major_units_and_unescaped() -> None:
     assert view.lines[0].options == {"Color": "Black"}
     assert (view.totals.discount, view.totals.total, view.coupons[0].code) == (50, 875, "SAVE50")
     assert view.shipping_rates[0].selected and view.payment_methods == ("cod", "cheque")
+    # The shop's own delivery time is passed on as written; no description: empty.
+    assert (view.shipping_rates[0].delivery_time, view.shipping_rates[0].description) == (
+        "2\u20134 days",
+        "",
+    )
 
 
 async def test_confirmed_revision_places_one_order_even_when_repeated() -> None:

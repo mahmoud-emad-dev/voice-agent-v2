@@ -44,6 +44,50 @@ On load the widget reads `GET /api/v1/widget/config`. When the deployment keeps 
 text (`visitor_text_days` set), it shows a one-line notice with the period before the
 first message.
 
+## Who sends what (the whole contract in one table)
+
+The rule: the widget collects what the visitor does and sends it to the server; the server
+(and the shop behind it) holds the truth and tells the widget what changed after any agent
+action. The model never drives the page; every command below comes from a verified tool
+result. A new need is added here first, then built. Details of each row are in the sections
+below.
+
+**Widget to server**
+
+| what | when | server does | profile / host need |
+|---|---|---|---|
+| page state (`POST /api/v1/turns` `page`; voice `{"type":"page"}`) | every typed turn; after any page move in voice | grounds the agent in what is on screen (never trusted as prices) | `locate`, `pageState` or the WooCommerce selectors |
+| page state `checkout: {open, step, missing}` | with the page state, when the guided checkout changes (`step`: `cart`, `shipping`, `payment`, `review`, `placed`; `missing`: field names only, never values) | while open, a new read-out or cart change refreshes it (`checkout_updated`), never opens it twice | `checkout = "guided"`; bootstrap `page_checkout` says the server reads it |
+| `POST /api/v1/checkout/*` (details, rate, payment, coupon, cart) | the visitor edits the guided checkout | sends it to the shop, returns the shop's checkout view | a shop backend; `checkout = "guided"` |
+| `POST /api/v1/cart/proposals/{id}/confirm` | the visitor presses Add on an offer card | adds it to the shop cart once per offer | a cart (shop or session) |
+| voice `{"type":"text"}` | typed while voice is on, only after `ready.typed` | one more visitor turn, answered aloud; cuts a reply being spoken | a voice profile |
+| voice `{"type":"card"}` | the visitor answered a card while voice is on | tells the voice model what became of it | a voice profile |
+| voice `{"type":"shop_cart"}` | the shop's cart token is known or changes | the agent's cart effects use this browser's cart | a shop backend |
+
+**Server to widget** (UI commands; voice messages in "Voice" below)
+
+| command | the server sends it when | widget does | profile / host need |
+|---|---|---|---|
+| `show_products`, `highlight_products` | a search or recommendation verified products | lists them on the page, then lights them one at a time | `showSearch`, `locate` |
+| `show_product_preview` | a verified product is not on screen | a card that opens it | `openProduct` |
+| `open_quick_view` and the other quick view commands | the agent opens or steers one product's quick view | the host's own quick view, else the widget's | `capabilities.quick_view` + `quickView()`, else none |
+| `show_comparison` and the other comparison commands | a verified comparison | the comparison view and its steps | none |
+| `show_cart_proposal` | the agent offers a line | a card with Add; nothing added before Add or a checked spoken yes | a cart |
+| `cart_updated` | the agent changed the shop cart (spoken add, quantity, remove, swap, code) | notice, re-read the shop's cart; reload an open guided checkout | `refreshCart()` or the shop's cart event |
+| `open_cart` | "open / show my cart", "what is in my cart" | the shop's side cart | `openCart({view: "drawer"})` |
+| `navigate` `cart` | only "open the cart page" | the full cart page | `openCart()` or `navigate` |
+| `navigate` `guided_checkout` `review` | the visitor asks to check out or review, not in a turn that changed the cart, and the checkout is not open | opens the guided checkout at its review | `checkout = "guided"` |
+| `checkout_updated` | the agent changed the order while the guided checkout is open (a cart change, a code, a new read-out) | re-reads it from the shop, tints `changed`, moves to `step` if given; opens nothing | `checkout = "guided"` |
+| `navigate` `guided_checkout` `placed` | the shop placed the order on the visitor's checked yes | the success view | `checkout = "guided"` |
+| `navigate` `checkout` | the visitor asks for the shop's own checkout page | that page | `navigate` or the WooCommerce urls |
+| `navigate` product, category, home, policy | the visitor asks to see that page | that page | `openProduct`, `navigate` |
+| `go_to_page`, `highlight_section` | help-site answers point at a page or section | opens it, frames the section | `openPage`, `locateSection` |
+| `show_return_proposal` | the agent prepared a return request | a card with Request | a returns workflow |
+
+With `checkout = "host"` the server offers the model no order tools (`review_order`,
+`confirm_order`): the shop's own pages take the order, and no guided checkout command is
+ever sent. No command asks for a widget mode: the visitor alone switches modes.
+
 ## `window.AgentHost` (version 1)
 
 | member | what the widget expects |
@@ -74,7 +118,9 @@ the page path as `route` (`web/docs-site/docs-host.js`).
 `PageState` is the server's page contract (`src/vagent/domain/page.py`): `view`
 (`home`, `listing`, `search`, `product`, `compare`, `cart`, `policy`, `faq`, `other`),
 `route`, `lang`, `category`, `query`, `filters`, `sort`, `total`, `visible` (screen order,
-`{position, id}`), `product` (`{id, selected}`), `cart_count`. Product ids are the shop's
+`{position, id}`), `product` (`{id, selected}`), `cart_count`, `checkout` (the widget's
+guided checkout as shown now: `{open, step, missing}`, `step` one of `cart`, `shipping`,
+`payment`, `review`, `placed`, `missing` the names of fields still needed, never values). Product ids are the shop's
 SKUs, the same ones the catalog and the tools use. The page state is untrusted
 description: the server enriches visible ids with catalog facts and never treats names or
 prices from the browser as true.
@@ -94,6 +140,7 @@ The agent's server sends only these semantic commands, derived from verified too
 | `show_product_preview` | a card in the conversation (photo, name, price and old price when on sale, key specs) with an Open button that calls `openProduct` when the visitor clicks it |
 | `open_cart` | `openCart({view: "drawer"})`: the shop's own mini-cart, in every view (the workspace steps back to the view the visitor had); never the guided checkout. `navigate` to `cart` opens the shop's cart page |
 | `cart_updated` | `{action, name, quantity, product_id?}`: the agent changed the shop's cart (an offer accepted aloud, a quantity, a removal, a discount code). A short notice, and the storefront's own cart view refreshed (`wc-blocks_added_to_cart`, or the host's `refreshCart()`), as after the offer card's Add; for `add` the line is checked in this browser's cart as there. No checkout opens and the widget's mode stays: the cart or checkout opens only when the visitor asks |
+| `checkout_updated` | `{changed, step?}`: the agent changed the order while the guided checkout is open (a cart line, a discount code, a new read-out). The widget re-reads the checkout from the shop (never this payload), tints each `changed` element (`line:<key>`, `coupon`, `field:<name>`, `rate`, `payment`) and moves to `step` when given; it never opens the checkout itself. The server sends it instead of `navigate` to the guided checkout while the page state reports the checkout open, and with `cart_updated` for a cart change made then |
 | `show_cart_proposal` | a card with the exact line (product, option, quantity, price) and Add / Not now buttons. Nothing is added until the visitor clicks Add: the widget then posts `POST /api/v1/cart/proposals/{id}/confirm` with a key made once per offer (a retry or a second click is the same effect, added once), shows the outcome (`added`, `already_added`, `changed`, `expired`; on a commerce site also `refused`, `cart_expired`, `unknown`, `in_progress`), and on `added` calls `addToCart` so the page's cart follows. On a commerce site the line is already in the shop's own cart: the widget does not call `addToCart`, reads the storefront's cart (same origin) and says "added" only when the line is there (otherwise "added to another cart: reload", acked as a failed `cart_mirror`), and fires the storefront's `wc-blocks_added_to_cart` event ([ADR 0009](adr/0009-shop-cart.md)) |
 | `show_return_proposal` | a card with the order, item and quantity and Request / Not now buttons. Nothing is sent until the visitor clicks: the widget posts `POST /api/v1/returns/{id}` with `confirm` or `cancel` and a key made once per card, and shows the outcome (`completed` with the return's id, `cancelled`, `expired`, `rejected`, `failed`, or `effect_pending` while the shop answers; `busy` means another click on the same card is being applied; `awaiting_confirmation` that the shop could not be asked just now: the card stays open to press again) |
 | `go_to_page` | `{path, section?}`: once the reply is complete (in voice: once voice ends), `openPage(path)` (paths of this site only; anything else is rejected); on the new page the conversation is restored, the panel opened and `section` framed |
@@ -236,12 +283,16 @@ the browser can recognise speech from the microphone track (desktop Chrome); whe
 streams the visitor's words itself (a voice message `{"type": "partial", "text": ...}`, the
 words so far), those are shown instead, on every device, and the browser's recognizer is not
 used for that session. The agent's final transcript replaces them once the turn ends. Spoken turns are saved to the same conversation as
-typed ones. While voice is on, typing waits (stop voice to type); when voice ends (the
-visitor, its time limit, or an error) the text box works as before. Page commands from a
+typed ones. When the voice `ready` message says `typed: true`, words typed while voice is
+on go into the same conversation (`{"type": "text"}`) and are answered aloud; otherwise
+typing waits (stop voice to type). `ready` also names the `model` serving that connection
+(after a fallback model takes over, the next `ready` names it), so the widget can set its
+playback per model. Page commands from a
 spoken turn are the same as from a typed one, with one exception: `go_to_page` waits
 until voice ends (opening another page would end the conversation), so during voice the
-agent names the section aloud and the page opens when the visitor stops. Voice never adds
-to the cart: the offer card's button does, as in text. If the connection drops (a network
+agent names the section aloud and the page opens when the visitor stops. A spoken add
+needs the visitor's own clear yes to the offer, checked by the server, as in text; the offer
+card's button always works too. If the connection drops (a network
 change, or the service restarting for a release), the widget reconnects to the same
 conversation for up to about 30 seconds before it ends voice. When voice cannot start or
 ends with an error, the panel says so in a row with a "try voice again" button, and the
