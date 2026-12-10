@@ -897,12 +897,12 @@ class AgentWidget extends HTMLElement {
       // second turn beside it.
       if (this.voice.type?.(text)) {
         if (retryText === undefined) { this.ui.input.value = ""; this.ui.input.dir = ""; }
-        this.following = true;
+        this.follow();
       }
       return;
     }
     if (this.busy) return;
-    this.following = true; // sending is coming back to the conversation's end
+    this.follow(); // sending is coming back to the conversation's end
     let user = again.user;
     if (!user) {
       this.ui.input.value = ""; this.ui.input.dir = "";
@@ -2680,12 +2680,19 @@ class AgentWidget extends HTMLElement {
     jump.style.insetBlockEnd = `${Math.round(panel.clientHeight - edge + 10)}px`;
   }
 
+  /** The visitor chose the newest words: their last scroll is over, so a move up right after
+   * (a bubble taken away) is not them reading back. */
+  follow() {
+    this.following = true;
+    this.handAt = -Infinity;
+  }
+
   scrollLog(force = false) {
     if (!force && !this.following) return void (this.ui.jump.hidden = false); // new words below
     this.ui.log.scrollTo({ top: this.ui.log.scrollHeight, behavior: force ? "smooth" : "auto" });
     this.gliding = force; // on its way down
     this.logTop = this.ui.log.scrollTop;
-    this.following = true;
+    if (force) this.follow();
     this.ui.jump.hidden = true;
   }
 

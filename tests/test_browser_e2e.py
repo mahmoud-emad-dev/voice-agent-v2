@@ -1349,7 +1349,7 @@ def test_the_chat_follows_new_words_until_the_visitor_reads_back(tmp_path: Path)
         assert page.evaluate(f"{WIDGET}.ui.log.scrollTop") == top
         jump.click()
         playwright.expect(jump).to_be_hidden()
-        page.wait_for_timeout(600)
+        # At once: their scroll up was moments ago, and a bubble goes away meanwhile.
         assert page.evaluate(burst) == [True, True]
 
 
