@@ -1067,12 +1067,13 @@ def box(page: Any, selector: str) -> dict[str, float]:
     return dict(page.locator(f"agent-widget {selector}").bounding_box())
 
 
-def settled(page: Any) -> None:
-    """The panel is open and its animation (opening, or a change of height) is over. During it
-    the panel is moved and scaled, so a position or a drag is off by some pixels."""
-    page.locator("agent-widget .panel").wait_for()
+def settled(page: Any, part: str = ".panel") -> None:
+    """The panel (or `part`: a phone opens at the bar, ".pill") is open and its animation
+    (opening, or a change of height) is over. During it the part is moved and scaled, so a
+    position or a drag is off by some pixels."""
+    page.locator(f"agent-widget {part}").wait_for()
     page.evaluate(
-        f"""() => Promise.all({WIDGET}.shadowRoot.querySelector('.panel')
+        f"""() => Promise.all({WIDGET}.shadowRoot.querySelector('{part}')
             .getAnimations().map((a) => a.finished))"""
     )
 
@@ -1451,13 +1452,13 @@ def test_on_a_phone_a_page_wider_than_the_screen_does_not_push_the_assistant_off
     # The test host's header is wider than 390 px: a phone browser widens its layout viewport to
     # fit it, and a view sized by the layout viewport would hide its buttons off screen.
     with shop([], tmp_path, viewport=(390, 844), mobile=True) as (page, _):
-        settled(page)
+        settled(page, ".pill")
         seen = page.evaluate("visualViewport.offsetLeft + visualViewport.width")
         assert page.evaluate("document.documentElement.scrollWidth") > seen  # the page is too wide
         for part in (".pill", ".pill-close"):
             assert box(page, part)["x"] + box(page, part)["width"] <= seen + 1, part
         page.locator("agent-widget .pill-label").dispatch_event("click")
-        page.wait_for_timeout(400)
+        settled(page)
         for part in (".panel", ".close", ".send"):
             assert box(page, part)["x"] + box(page, part)["width"] <= seen + 1, part
         page.locator("agent-widget .close").dispatch_event("click")

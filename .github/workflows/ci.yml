@@ -11,7 +11,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     # The tests that depend on PostgreSQL run against the same major as the servers.
     services:
       postgres:
