@@ -2519,7 +2519,7 @@ SHOP_TOOLS = ToolRegistry(
             # A shop takes 2-6 s to place an order (payment, stock and email hooks). The
             # default 2 s cancelled the send midway; this outlasts the adapter's own checkout
             # limit, so a slow shop ends as its "unknown", never as a cut-off send.
-            timeout_s=PLACE_ORDER_S + 5,
+            shop_timeout_s=PLACE_ORDER_S + 5,
         ),
         ToolSpec(
             name="confirm_add_to_cart",

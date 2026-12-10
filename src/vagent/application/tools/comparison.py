@@ -351,7 +351,7 @@ COMPARISON_TOOLS = ToolRegistry(
             "navigation",
             compare_products,
             frozenset({"catalog"}),
-            3.0,
+            shop_timeout_s=3.0,  # it reads the live offers
         ),
         _control(
             "focus_criterion",

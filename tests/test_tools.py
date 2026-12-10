@@ -493,7 +493,8 @@ async def test_an_arabic_turn_gets_the_shops_arabic_names() -> None:
 def test_placing_an_order_outlasts_the_shops_own_checkout_limit() -> None:
     # A shop takes seconds to place an order; the default 2 s cut the send off midway.
     spec = next(s for s in SHOP_TOOLS.specs if s.name == "confirm_order")
-    assert spec.timeout_s > PLACE_ORDER_S
+    assert spec.limit_s(live_shop=True) > PLACE_ORDER_S
+    assert spec.limit_s(live_shop=False) == 2.0  # quick: it stays with the voice model
 
 
 def test_a_cart_tool_waits_longer_only_on_a_live_shop() -> None:
