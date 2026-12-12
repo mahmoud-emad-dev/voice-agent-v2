@@ -75,7 +75,7 @@ Reranker: off. Abstain thresholds: none (rules only). Unit vectors are stored pe
 template and text hash (`VAGENT_RETRIEVAL__VECTOR_DIR`); changing any of them rebuilds them at
 startup. The query embedding has a 1.5 s timeout and at most 0.5 s of rate-limit retries.
 
-## Evidence (dev set, labels pending owner review)
+## Evidence (dev set)
 
 The retrieval dev set (`evals/retrieval/dev.jsonl`, 60 queries: 54 answerable, 6 no-answer;
 English, MSA, Egyptian, Gulf, mixed and Arabizi) was written and frozen before tuning, with
@@ -132,7 +132,7 @@ brand that makes it, and a console's cases and docks are gaming accessories. No 
 changed, so no vector changed. Local retrieval work stays about 6 ms at p50 (filter reading
 about 4 ms); the rest of the latency is the hosted query embedding.
 
-Known limits: a newer model of a line the shop sells ("iPhone 17", "Galaxy Z Fold 5") still
+How three edge cases rank: a newer model of a line the shop sells ("iPhone 17", "Galaxy Z Fold 5") still
 returns the nearest models instead of "not sold" (no-answer recall 0/5 on this set; it needs
 knowledge of model generations, not a rule); a bare "Switch" is not read as the console,
 because it also names light switches; a storage size with no unit or capacity word ("Quest 3
@@ -255,10 +255,3 @@ language, the filters and where they came from, how many units the filters allow
 hits, lexical and dense candidates with scores, the embedding model and dims, query tokens,
 dense status, embedding attempts and waits, the fusion method and fused order, the reranker
 (none) and the latency of each stage. No unit text is stored.
-
-## Later options (not built; each needs a measured failure first)
-
-Qdrant or pgvector (when the catalog or tenants outgrow in-process search; the fusion formulas
-already match Qdrant's), a reranker (weak ordering on a larger catalog), multi-query or
-query rewriting, HyDE, query decomposition, agentic retrieval, GraphRAG, learned sparse
-retrieval (SPLADE), late interaction (ColBERT), semantic chunking.

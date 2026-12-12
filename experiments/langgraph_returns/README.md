@@ -1,6 +1,6 @@
 # The return workflow on LangGraph
 
-An optional backend, measured against the service's return workflow
+A LangGraph engine, measured against the service's return workflow
 (`src/vagent/adapters/outbound/postgres/returns_workflow.py`, a PostgreSQL state machine). It
 runs the same business steps (`src/vagent/application/returns.py`) behind the same port and
 passes the same scenarios. The service runs the plain one, the default for simple workflows;

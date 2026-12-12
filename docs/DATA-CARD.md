@@ -42,10 +42,10 @@ source facts. Specifications are real; nothing was invented for a real product.
   does not sell, in English and Arabic spellings, so the agent can say so instead of offering
   the nearest item. Written by hand in the converter.
 
-## Gaps and limits
+## Scope of the data
 
 - **Freshness:** the devices are mostly 2018–2023 models (Galaxy S23 Ultra, iPhone 15 Pro,
-  PlayStation 5). There are no 2025–2026 products yet; queries about newer models are
+  PlayStation 5). Queries about newer models are
   no-answer cases for this catalog.
 - Accessories are dominated by one brand (Amazon Basics, 112 of 177 products), so brand alone
   rarely narrows an accessory query.

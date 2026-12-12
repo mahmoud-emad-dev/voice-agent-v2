@@ -56,7 +56,7 @@ Prefer capability-specific boundaries (`TextModelPort`, `RealtimeVoicePort`, `ST
 
 Since P2 each configured model is described by a `ModelProfile` (identity, context window, output limit and kind, streaming, reasoning effort, verified prompt caching, list price; tool and schema flags still off). The application reads capabilities and prices from it; request shapes, roles and error codes stay in the adapters. One contract test matrix (`tests/test_model_contract.py`) runs the same promises over every real adapter.
 
-| | OpenAI-compatible chat | Gemini Live (temporary text use) |
+| | OpenAI-compatible chat | Gemini Live (text turns) |
 |---|---|---|
 | system text | a `system` message first | `systemInstruction` in the session setup |
 | conversation roles | `user` / `assistant` | `user` / `model` turns in `clientContent` |
@@ -109,7 +109,7 @@ src/vagent/
     request_logging.py       request id, one access log line, 500 on unhandled errors
   adapters/outbound/llm/
     openai_chat.py           OpenAI-compatible Chat Completions, streaming
-    gemini_live.py           a Gemini Live model answering text turns (temporary text use)
+    gemini_live.py           a Gemini Live model answering text turns
     fake.py                  deterministic model for tests and development
   adapters/outbound/session/
     memory.py                in-memory session store (idle expiry, cap)
@@ -229,7 +229,7 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 
 ## Cascade voice and app-owned barge-in (P9)
 - Which lane where, and why public defaults to text: [ADR 0013](adr/0013-voice-lanes.md).
-- Voice is an opt-in beta (D-089): offered only on the sites the deployment names in `VAGENT_VOICE__SITES`, with a "Beta" label on the microphone; the server refuses tickets elsewhere. Public defaults to text.
+- Voice is opt-in per site (D-089): offered only on the sites the deployment names in `VAGENT_VOICE__SITES`, with a "Beta" label on the microphone; the server refuses tickets elsewhere. Public defaults to text.
 - A site's `VoiceProfile.lane` picks `native` or `cascade` and an optional `fallback_lane`; a connection starts on the first lane whose providers are configured. A fallback is a configuration switch, never a mid-call failover (D-084).
 - Words typed while voice is on (`{"type": "text"}` on the voice socket, offered by `ready.typed`) are one more visitor turn in the same conversation, answered aloud: a reply being spoken is cut as speech over it would cut it, the words are stored as the visitor's message, and the cascade skips speech-to-text for them. At most 2000 characters and 10 a minute per connection.
 - Within the native lane, `VoiceProfile.fallback` names another model and voice: after the primary fails to open twice in a row (unavailable, out of quota) or rejects the setup, the next connection opens on the fallback, rebuilt from the stored conversation, and the session stays on it. Never for a slow reply, a drop or a GoAway. `thinking = "none"` is for a model that takes no thinking setting.
