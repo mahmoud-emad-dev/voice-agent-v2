@@ -3,8 +3,7 @@
 - Status: accepted
 - Date: 2026-12-02
 - Evidence: `tests/test_execution.py`, `tests/test_delegation.py`,
-  `tests/test_delegation_authority.py`, `tests/test_voice.py`;
-  measurements in [P11](../phases/P11.md)
+  `tests/test_delegation_authority.py`, `tests/test_voice.py`
 
 ## Context
 Native voice was one realtime model holding the whole prompt and every tool. That is the

@@ -35,7 +35,7 @@ a provider session mistaken for the conversation.
   process serves `voice.max_connections` connections at once, and a visitor holds one of
   them at most: a new connection replaces its earlier one (D-092). A visitor costs one
   bootstrap, so one client address holds at most `voice.max_connections_per_ip` (1 since P12), and `voice.max_connections` is 2
-  since P12 ([capacity](../phases/P12.md)).
+  since P12.
 - **One process.** Tickets and open connections are held in process memory: deployments
   run one worker (as since P5). Several workers would need them in shared state.
 
@@ -45,4 +45,4 @@ a provider session mistaken for the conversation.
 - Rolling back to a release before migration 0005 is safe only while no voice message is
   stored (0005's downgrade refuses otherwise); after that, roll forward.
 - Voice turns are not counted by the per-turn rate limits individually: a connection is
-  admitted like a turn, then bounded by its cap and pacing (see AUTHORITY.md, BACKLOG.md).
+  admitted like a turn, then bounded by its cap and pacing (see AUTHORITY.md).

@@ -2,7 +2,7 @@
 
 - Status: accepted
 - Date: 2026-11-08
-- Evidence: [phases/P06.md](../phases/P06.md) (schema, measurements), [PRIVACY.md](../PRIVACY.md),
+- Evidence: [PRIVACY.md](../PRIVACY.md),
   tests `test_session_store.py`, `test_isolation.py`, `test_memory.py`, `test_privacy.py`
 
 ## Context

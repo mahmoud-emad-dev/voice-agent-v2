@@ -5,7 +5,7 @@
 - Evidence: `tests/test_voice.py` (coordinator over a fake provider, protocol parsing),
   `tests/test_voice_parity.py` (same answers and page commands as text),
   `tests/test_browser_e2e.py` (voice in Chrome), `evals/voice/` (voice_v0 on the real
-  provider; results in `docs/phases/P08.md`)
+  provider)
 
 ## Context
 P8 adds speech. A speech-to-speech model (the "native" lane) hears the visitor, decides
@@ -46,7 +46,7 @@ rules, its own UI path.
 - Provider and model: Gemini Live, `gemini-4-live` by default (per site in `VoiceProfile`),
   thinking at its minimal level so tools stay blocking. The phase was planned on 3.8 Live;
   4 Live replaced it officially at the same price, and a side-by-side smoke showed equal
-  reliability and latency with better Egyptian transcription (P08.md). Provider voice
+  reliability and latency with better Egyptian transcription. Provider voice
   activity detection is used as is (its settings in `VoiceProfile`); P9 owns explicit
   endpointing.
 - Spoken wait: a blocking tool leaves the model silent. The browser shows "checking" and

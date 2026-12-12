@@ -8,9 +8,9 @@ Visitors search the shop, compare products, read policies, fill a cart and check
 
 <p>
   <img alt="Gemini Live" src="https://img.shields.io/badge/Gemini%20Live-native%20voice-4285F4?style=flat-square&logo=googlegemini&logoColor=white">
-  <img alt="OpenAI Chat Completions API" src="https://img.shields.io/badge/OpenAI-Chat%20Completions%20API-412991?style=flat-square">
+  <img alt="OpenAI" src="https://img.shields.io/badge/OpenAI-412991?style=flat-square">
   <img alt="LiveKit" src="https://img.shields.io/badge/LiveKit-WebRTC%20audio-1F1F1F?style=flat-square&logo=livekit&logoColor=white">
-  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-return%20workflow-1C3C3C?style=flat-square&logo=langgraph&logoColor=white">
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-1C3C3C?style=flat-square&logo=langgraph&logoColor=white">
 </p>
 <p>
   <img alt="Python 3.14" src="https://img.shields.io/badge/Python-3.14-3776AB?style=flat-square&logo=python&logoColor=white">
@@ -19,6 +19,8 @@ Visitors search the shop, compare products, read policies, fill a cart and check
   <img alt="WooCommerce" src="https://img.shields.io/badge/WooCommerce-REST%20%2B%20webhooks-96588A?style=flat-square&logo=woocommerce&logoColor=white">
   <img alt="OpenTelemetry" src="https://img.shields.io/badge/OpenTelemetry-OTLP%20traces-425CC7?style=flat-square&logo=opentelemetry&logoColor=white">
 </p>
+
+<p><strong><a href="https://cdn.jsdelivr.net/gh/mahmoud-emad-dev/voice-agent-v2@main/docs/media/kitra-film.mp4">▶ Watch the demo with sound (2:32)</a></strong></p>
 
 <p>
   <a href="#overview">Overview</a> ·
@@ -99,7 +101,7 @@ Text and voice share the same tools, rules, memory and storage.
 | **Shop** | WooCommerce catalog sync, signed webhooks, periodic reconcile, live price and stock checks, order lookup, returns |
 | **Help sites** | A second site profile answers from an Arabic/English help website and opens the right section |
 | **Retrieval** | Keyword and embedding search combined, with each site's own vocabulary, measured on frozen sets |
-| **Orchestration** | Sends a turn to a role or specialist, can step up to a stronger model, and keeps long tasks in PostgreSQL; the return workflow also runs on LangGraph behind the same port |
+| **Orchestration** | Sends a turn to a role or specialist, can step up to a stronger model, and keeps long tasks in PostgreSQL |
 | **Privacy** | Remembers only preferences the visitor stated, cleans up daily, and has a delete button in the widget |
 | **Operations** | Turn and cost ledgers, OTLP traces, a fallback model, usage limits, one-commit releases with automatic rollback |
 
@@ -141,7 +143,7 @@ flowchart LR
     VOICE -->|"cascade lane"| STT["Streaming STT"] --> TS
     TS --> TTS["Streaming TTS"] --> VOICE
     GL -->|tool calls| TR
-    TS --> LLM["Text model<br/>OpenAI Chat Completions API"]
+    TS --> LLM["Text model<br/>OpenAI"]
     TS --> TR
     TR --> RET
     TR --> DISP
@@ -197,22 +199,22 @@ A voice turn asks for the same tools under the same rules. If the visitor speaks
 | Vector search in the process | Exact and fast at this catalog size, with no extra service to run |
 | PostgreSQL row-level security | Sites stay apart in the database, not only in the code |
 
-More in [Architecture](docs/ARCHITECTURE.md), the [decision log](docs/DECISIONS.md) and the [ADRs](docs/adr/).
+More in [Architecture](docs/ARCHITECTURE.md) and the [ADRs](docs/adr/).
 
 ## Quality
 
 CI runs Ruff, strict mypy, about 1,600 tests and a container that has to start and report ready. The tests include PostgreSQL 18 with the server's roles, and the real widget in headless Chrome.
 
-Each phase fixes its targets before the code. Some results:
+Targets are fixed before the code. Some results:
 
-| What | Result | Source |
-| --- | --- | --- |
-| Hybrid search on the held-out set | hit@5 0.963, nDCG@5 0.902 | [Retrieval](docs/RETRIEVAL.md) |
-| Native voice: end of speech to first sound | 1.0 s median, 1.6 s p95 | [P12](docs/phases/P12.md) |
-| Typed chat on one process | 50 active visitors, p95 3.3 s (simulated model taking 1 s) | [P12](docs/phases/P12.md) |
-| Database restored from a dump (200,000 messages) | 8.7 s from total loss to ready | [P12](docs/phases/P12.md) |
+| What | Result |
+| --- | --- |
+| Hybrid search on the held-out set | hit@5 0.963, nDCG@5 0.902 |
+| Native voice: end of speech to first sound | 1.0 s median, 1.6 s p95 |
+| Typed chat on one process | 50 active visitors, p95 3.3 s (simulated model taking 1 s) |
+| Database restored from a dump (200,000 messages) | 8.7 s from total loss to ready |
 
-How it is measured is in [Evaluation](docs/EVALUATION.md).
+How it is measured is in [Evaluation](docs/EVALUATION.md) and [Retrieval](docs/RETRIEVAL.md).
 
 ## Repository structure
 
@@ -230,10 +232,10 @@ voice-agent-v2/
 ├── migrations/          # Alembic migrations
 ├── deploy/              # systemd units, install and release scripts, settings template
 ├── evals/               # text, tools, routing, retrieval, voice and end-to-end evaluation
-├── experiments/         # the return workflow on LangGraph
+├── experiments/         # LangGraph
 ├── scripts/             # fact-book builder, load smoke, resource snapshot
 ├── tests/               # unit, contract, PostgreSQL and browser tests
-└── docs/                # design, decisions, operations, phase reports
+└── docs/                # design, decisions, operations
 ```
 
 ## Running locally
@@ -283,8 +285,8 @@ The new release proves its settings and database schema while the old one still 
 | Design | [Brief](docs/00_BRIEF.md) · [Architecture](docs/ARCHITECTURE.md) · [Turn flows](docs/FLOWS.md) · [Authority](docs/AUTHORITY.md) · [Privacy](docs/PRIVACY.md) |
 | Build and run | [Development](docs/DEVELOPMENT.md) · [Configuration](docs/CONFIGURATION.md) · [Host contract](docs/HOST-CONTRACT.md) |
 | Operate | [Environments](docs/ENVIRONMENTS.md) · [Releases](docs/deployment/RELEASES.md) · [Runbooks](docs/deployment/RUNBOOKS.md) · [Portability](docs/deployment/PORTABILITY.md) |
-| Evidence | [Evaluation](docs/EVALUATION.md) · [Retrieval](docs/RETRIEVAL.md) · [Data card](docs/DATA-CARD.md) · [Cost](docs/TCO.md) · [Phase reports](docs/phases/) |
-| History | [Decisions](docs/DECISIONS.md) · [ADRs](docs/adr/) · [Lessons](docs/LESSONS.md) |
+| Evidence | [Evaluation](docs/EVALUATION.md) · [Retrieval](docs/RETRIEVAL.md) · [Data card](docs/DATA-CARD.md) · [Cost](docs/TCO.md) |
+| Decisions | [ADRs](docs/adr/) |
 
 ## Releases
 

@@ -23,7 +23,7 @@ answer the second question with tests instead of opinion.
   follow-up they cannot place keeps the previous turn's role; anything else is `general`.
   Routing a served turn never costs a model call. `router.mode` is `off` by default and a
   deployment opts in with `rules`: the runs so far show less context and fewer tools per turn,
-  not better or worse answers ([P10](../phases/P10.md)). `small_model` exists for measurement only: classifying by
+  not better or worse answers. `small_model` exists for measurement only: classifying by
   model scored lower than the rules (0.952 against 0.975) at 1.9 s a message.
 - **Native voice stays one agent.** A Live session keeps one prompt and its tools; re-routing
   it would mean a new provider session per role change. Text and cascade turns are routed.
@@ -31,7 +31,7 @@ answer the second question with tests instead of opinion.
   `workflows` row per return request (RLS by site, deleted with the visitor): validate,
   propose, wait for the click, revalidate, effect, receipt. For this flow it is the measured
   winner.
-- **LangGraph stays an optional backend for more complex workflows**, where measured needs
+- **LangGraph is the engine for more complex workflows**, where measured needs
   (branching, pause and resume, long-running or coordinated work) justify it. The adapter, its
   tests and the measurement are kept working in `experiments/langgraph_returns` behind the same
   `WorkflowPort`, in a dependency group the default runtime does not install. Taking it up
@@ -77,7 +77,7 @@ workload.
 | | simple deployment or workflow (the default) | higher-complexity workflow (possible later) |
 |---|---|---|
 | path | deterministic router, role context and tools, shared application core, ordinary service call | router, role or specialist, a coordinator, then the same application core |
-| state | PostgreSQL, only where it must outlive the request | an optional graph backend for branching, pause and resume, longer-lived state |
+| state | PostgreSQL, only where it must outlive the request | a LangGraph engine for branching, pause and resume, longer-lived state |
 | authority | the application's | the same: no layer adds any |
 
 If a graph backend is used, it checkpoints only what needs durability: waits for a person,

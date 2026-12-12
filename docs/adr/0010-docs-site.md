@@ -4,7 +4,7 @@
 - Date: 2026-11-11
 - Evidence: `tests/test_docs.py` (import, retrieval, tools, dispatcher, isolation),
   `tests/test_browser_e2e.py` (the page moves and the section is framed in Chrome),
-  `evals/e2e/docs_v1.yaml` (frozen before tuning, real-model run in `docs/phases/P07.md`)
+  `evals/e2e/docs_v1.yaml` (frozen before tuning, then run on the real model)
 
 ## Context
 The core is a website agent; until P7 every site it served was a shop. P7 adds a second
