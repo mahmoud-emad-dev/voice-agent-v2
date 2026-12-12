@@ -63,7 +63,7 @@ Every commit has to pass the same gate, locally and in CI:
 | Lint | `uv run ruff check .` |
 | Format | `uv run ruff format --check .` |
 | Types | `uv run mypy` (strict, over `src`, `tests`, `scripts`, `evals`, `migrations`) |
-| Tests | `uv run pytest -q` (tests that need an optional service are skipped without it) |
+| Tests | `uv run pytest -q` (tests that need PostgreSQL, Chrome or a hosted store are skipped without it) |
 | Lockfile | `uv lock --check` |
 
 - **PostgreSQL tests** run against PostgreSQL 18 when `VAGENT_TEST_DATABASE_URL` is set. Each run creates its own database with the same roles as a server.

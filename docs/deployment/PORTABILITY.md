@@ -38,7 +38,7 @@ their settings files differ.
 | Client IP | `CF-Connecting-IP` from the tunnel | the load balancer's header (`X-Forwarded-For`) and its address range as trusted proxy | the proxy's header and address |
 | Secrets | root-only settings file per deployment | Secrets Manager / SSM parameters injected as environment variables | root-only settings file |
 | State folder | container disk | EBS volume or EFS (Fargate: a mounted volume; the vector cache is rebuilt if lost) | local disk |
-| Sessions database (later) | none yet (in memory) | RDS PostgreSQL | managed or local PostgreSQL |
+| Sessions database | local PostgreSQL 18 | RDS PostgreSQL | managed or local PostgreSQL |
 | Traces, logs | Phoenix per deployment, journald | Phoenix in its own task, or another OTLP backend; CloudWatch Logs | Phoenix, journald |
 | Deploy, rollback | release script: new folder, switch link, readiness check, switch back on failure | new task definition revision, health-checked rollout, roll back to the previous revision | release script as today |
 

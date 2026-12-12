@@ -70,7 +70,7 @@ Since P2 each configured model is described by a `ModelProfile` (identity, conte
 One deployable service (a modular monolith), with dependencies pointing inward:
 
 ```text
-caller -> inbound adapter (HTTP; later realtime/LiveKit)
+caller -> inbound adapter (HTTP, WebSocket or LiveKit)
        -> application (use cases, orchestration)
        -> domain + application-owned ports
        -> outbound adapters (LLM, database, commerce, indexes, external APIs) -> external systems
@@ -87,7 +87,7 @@ Current tree (P2, context, sessions, model profiles):
 src/vagent/
   main.py                    create_app(): app factory and lifespan (builds the models and the turn service)
   bootstrap.py               composition: picks the model adapters, builds profiles, store and TurnService
-  sites.toml                 two demo site profiles; sites move to a database later
+  sites.toml                 the packaged demo site profiles
   config/settings.py         typed Settings: the only reader of environment variables
   domain/
     turns.py                 Message, TurnRequest, TurnResult, Usage, ModelTiming, ModelInfo
@@ -242,7 +242,7 @@ A turn's context is a list of typed sections (D-024, [ADR 0003](adr/0003-context
 - Routing and roles, and why return requests are PostgreSQL rows rather than a graph: [ADR 0014](adr/0014-orchestration.md).
 - `Router` (`application/routing.py`) picks a `RoleProfile` (`domain/roles.py`) per text or cascade turn when `router.mode` is on: rules, then the previous role, then (mode `small_model`) one classification call, else `general`. The role chooses the core prompt and the tool subset; the session keeps the current role; each turn record carries role, route source and cue, routing time and model tier.
 - `WorkflowPort` (`application/ports.py`): `start`, `resume` (a verified `UserEvent`, never model text), `get`, `recover`. Business steps are shared (`application/returns.py`); `PostgresReturnWorkflows` (`adapters/outbound/postgres/returns_workflow.py`, table `workflows`) is the engine. `run_recovery` finishes pending effects at startup and at every settle period.
-- The LangGraph version of the same workflow is kept as an optional backend for more complex flows (`experiments/langgraph_returns`, dependency group `experiments`); the default runtime does not install it.
+- The LangGraph version of the same workflow is a second engine behind the same port, for more complex flows (`experiments/langgraph_returns`, dependency group `experiments`); the default runtime does not install it.
 - `request_return` proposes (event `return_proposed`, command `show_return_proposal`); `POST /api/v1/returns/{id}` with the visitor token and an idempotency key is the only way to the effect.
 
 ## Voice execution (P11)
