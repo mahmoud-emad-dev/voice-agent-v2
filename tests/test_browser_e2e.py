@@ -1370,8 +1370,10 @@ def test_the_way_back_to_the_newest_words_stays_clear_of_what_is_under_the_chat(
         page.locator("agent-widget .log").hover()
         page.mouse.wheel(0, -500)
         playwright.expect(page.locator("agent-widget .jump")).to_be_visible()
-        jump = box(page, ".jump")
-        under = box(page, ".stage" if voice else ".panel > form")
+        below = ".stage" if voice else ".panel > form"
+        for part in (".jump", below):  # the button comes in from 12 px lower
+            settled(page, part)
+        jump, under = box(page, ".jump"), box(page, below)
         assert jump["y"] + jump["height"] <= under["y"]
 
 
