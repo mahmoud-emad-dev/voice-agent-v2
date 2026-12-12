@@ -55,15 +55,7 @@ Text and voice share the same tools, rules, memory and storage.
   <img src="docs/media/kitra-demo.gif" alt="A visitor asks for travel headphones by voice, compares two, adds one to the cart and places the order" width="100%">
 </p>
 
-### Watch it with sound
-
-<p align="center">
-  <a href="https://cdn.jsdelivr.net/gh/mahmoud-emad-dev/voice-agent-v2@main/docs/media/kitra-film.mp4"><img src="docs/media/film-poster.webp" alt="Play the film: a shopping conversation by voice on the KITRA store" width="80%"></a>
-  <br>
-  <strong><a href="https://cdn.jsdelivr.net/gh/mahmoud-emad-dev/voice-agent-v2@main/docs/media/kitra-film.mp4">▶ Play the film with sound (2:32)</a></strong>
-  <br>
-  <sub>One conversation in Arabic, with English captions: from the first question to the order.</sub>
-</p>
+<sub><a href="https://cdn.jsdelivr.net/gh/mahmoud-emad-dev/voice-agent-v2@main/docs/media/kitra-film.mp4">▶ Full video with sound (2:32)</a>, in Arabic with English captions</sub>
 
 ### Talking to it
 
