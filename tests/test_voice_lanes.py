@@ -146,7 +146,7 @@ def test_a_site_whose_lanes_cannot_start_offers_no_voice(make_client: Any) -> No
 
 
 def test_voice_is_a_labelled_beta_and_only_on_sites_that_ask_for_it(make_client: Any) -> None:
-    """Public defaults to text (D-089): a site without a voice profile offers no voice even
+    """Public defaults to text: a site without a voice profile offers no voice even
     on a deployment where voice is on, and the server refuses its tickets."""
     client = make_client()
     talk = client.post("/api/v1/widget/bootstrap", json={"site_id": "talk"}).json()

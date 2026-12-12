@@ -33,7 +33,7 @@ a provider session mistaken for the conversation.
   triggers a reconnect between turns; a few reconnects in a row without a finished turn end
   the connection. Microphone audio faster than speech beyond a short burst closes it. A
   process serves `voice.max_connections` connections at once, and a visitor holds one of
-  them at most: a new connection replaces its earlier one (D-092). A visitor costs one
+  them at most: a new connection replaces its earlier one. A visitor costs one
   bootstrap, so one client address holds at most `voice.max_connections_per_ip` (1 since P12), and `voice.max_connections` is 2
   since P12.
 - **One process.** Tickets and open connections are held in process memory: deployments

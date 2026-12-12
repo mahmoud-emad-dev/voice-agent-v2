@@ -79,7 +79,7 @@ Session = VoiceSession | CascadeSession
 
 def offers_voice(site: Site, state: Any) -> bool:
     """Whether this deployment offers voice on this site at all: it has a voice profile and
-    the deployment names it (D-089). A site that does not is refused like one without voice."""
+    the deployment names it. A site that does not is refused like one without voice."""
     return site.voice is not None and site.site_id in state.settings.voice.sites
 
 

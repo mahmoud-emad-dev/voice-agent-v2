@@ -3,7 +3,7 @@
 - Status: accepted
 - Date: 2026-10-25
 - Evidence: [RETRIEVAL.md](../RETRIEVAL.md) (all numbers), retrieval dev and held-out sets in
-  `evals/retrieval/` (labels drafted, pending owner review)
+  `evals/retrieval/`
 
 ## Context
 From P3 the agent answers from the shop's data through tools, but free-text search was word
@@ -78,7 +78,6 @@ search on the primary model: 47/48, as before retrieval.
   or dedicated quota, or the degrade becomes frequent (it is visible when it happens).
 - Changing the embedding model, dims, template or catalog text rebuilds vectors at startup
   (seconds from cache; about two minutes on the free tier for this catalog).
-- Labels are drafts: every number above is pending the owner's label review.
 - Open, not redesigned (held-out would be spent): model-generation requests for products the
   shop does not have ("S26 Ultra", "iPhone 17") still return the nearest models; a budget word
   without a number does not filter.

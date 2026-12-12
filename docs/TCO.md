@@ -48,7 +48,7 @@ Sources (read 2026-10-31): Gemini API pricing (ai.google.dev/gemini-api/docs/pri
 | Store calls on the turn path | live offers p50 332 / p95 658 ms (5 items); revalidation p50 507 / p95 804 ms | one Store API request per tool result |
 | Cart effect | add-item p50 185 / p95 324 ms; cart read p50 130 ms | per confirm: one read, one add |
 | Storage | 13.8 kB of rows per 16-product tenant; 0004 tables 280 kB with indexes | grows with products; sync runs (288 a day, ~110 bytes each) and finished webhook deliveries are pruned after the log retention (30 days) |
-| Indexes | products 3 ms to rebuild, help pages 18 ms to import and index | in process; no vector database (D-076) |
+| Indexes | products 3 ms to rebuild, help pages 18 ms to import and index | in process; no vector database |
 | Memory | measuring process 136 MiB max RSS (sync, latency loops, stress) | the API adds one catalog and index per commerce site |
 | Model cost | per task ~2.3 model calls and 1.3 tool calls; per successful task $0.0118 (shop) and $0.0064 (help) at list price | free tier in the measurements |
 
@@ -70,9 +70,9 @@ No new machine or service: voice runs in the same API process (one worker), capp
 | LiveKit server | ~40 MiB idle; +~20 MiB and 6–8 % of a core per room; ~45 kbit/s per audio leg (Opus) | one room at a time, development host; a 2 vCPU / 1 GiB machine holds the server with room to spare |
 | API with the agent in process | +~20 MiB and +22–30 % of a core per WebRTC room against the voice socket (Opus, resampling) | same harness for both; the native model's own leg is as in P8 |
 | Cascade on challenger providers | ≈ $0.058 per minute of agent speech at list prices (text model ≈ $0.006, text-to-speech ≈ $0.0053, speech-to-text ≈ $0.0003 per turn) | estimate from one run of 23 turns; a different basis from P8's $0.075 per talking minute; free tiers in the measurements; not for visitors |
-| Voice on public sites | none by default | public defaults to text; voice is opt-in per site (D-089) |
+| Voice on public sites | none by default | public defaults to text; voice is opt-in per site |
 
-No new database pool: the agent runs in the API process (D-090). The LiveKit server is one more small service.
+No new database pool: the agent runs in the API process. The LiveKit server is one more small service.
 
 ## P12: cost per voice minute, by architecture
 List prices read on 2026-12-18; a 5-minute session, 10,000 minutes a month, one shared machine at EUR 12.70 a month

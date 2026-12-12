@@ -9,7 +9,7 @@ model call; a `running` one is refused (`turn_in_progress`) and the widget asks 
 later. The widget also asks directly (GET /api/v1/turns/by-client/{id}) after a reply broke
 off, before it offers to regenerate.
 
-In process memory, like the rate limits and tickets (one worker; D-030): a restart forgets
+In process memory, like the rate limits and tickets (one worker): a restart forgets
 it. A turn cut by a restart was not stored either, so after a restart "unknown" is true.
 Entries are scoped to the visitor that sent them and expire after `ttl_s`.
 """

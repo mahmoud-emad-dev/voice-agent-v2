@@ -297,7 +297,7 @@ def test_a_reconnect_over_a_link_the_server_never_saw_close_starts_from_the_whol
 def test_a_site_with_a_voice_profile_offers_none_unless_the_deployment_names_it(
     tmp_path: Path,
 ) -> None:
-    """Voice is an opt-in beta (D-089): enabled, but named only for another site, the demo
+    """Voice is an opt-in beta: enabled, but named only for another site, the demo
     store shows no microphone and its tickets are refused."""
     settings = Settings(
         _env_file=None,

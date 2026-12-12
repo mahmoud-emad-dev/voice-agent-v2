@@ -4,7 +4,7 @@ Every turn may cost a model call on a shared quota, so turns are admitted per cl
 and per site (token buckets), and all turns together, and each site's, up to a daily cap
 (UTC day). Turns running at once are bounded too (TurnSlots): past that the caller hears
 "busy" at once instead of queueing for a database connection until it times out. All of it
-is in process memory, like sessions (one worker; D-030): a restart refills the buckets.
+is in process memory, like sessions (one worker): a restart refills the buckets.
 
 The client IP is the direct peer, unless that peer is a configured trusted proxy (the
 tunnel or edge in front); only then is the proxy's client-IP header believed. A header

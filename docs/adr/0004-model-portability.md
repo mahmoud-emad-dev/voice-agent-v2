@@ -1,13 +1,13 @@
 # ADR 0004: Model portability evidence after the context contract (P2)
 
-- Status: accepted (evidence); the base-model decision was updated on 2026-10-08 (below, D-037)
+- Status: accepted (evidence); the base-model decision was updated on 2026-10-08 (below)
 - Date: 2026-10-07
 
 ## Context
 P2 changed what every model receives: a behaviour contract, a site profile, a summary and server-held recent turns, all assembled by one context contract (ADR 0003). Before tools and retrieval add more, we need to know whether that contract is portable: does the same prompt, context policy and site profile work across models and protocols without per-model rewrites, and where does it not? ADR 0002 keeps model selection outside this repository; this record is the evidence the agent produced, not a model catalogue.
 
 ## What was compared
-Golden v1 (52 multi-turn cases, two demo shops, all drafts) through `TurnService` with the same prompts (`base_v2`, `site_v1`, `summary_v1` for the summaries in the runs), context policy `ctx_v1` and checks, on two protocols and four models: the baseline (an OpenAI-compatible text model, D-021), a larger OpenAI-compatible text model with low reasoning effort, and two realtime voice models answering text turns in the live lane (D-022). One run per model; deterministic checks only; replies stored.
+Golden v1 (52 multi-turn cases, two demo shops) through `TurnService` with the same prompts (`base_v2`, `site_v1`, `summary_v1` for the summaries in the runs), context policy `ctx_v1` and checks, on two protocols and four models: the baseline (an OpenAI-compatible text model), a larger OpenAI-compatible text model with low reasoning effort, and two realtime voice models answering text turns in the live lane. One run per model; deterministic checks only; replies stored.
 
 | model | lane | pass | time to first text p50 / p95 | total p50 / p95 | mean cost per turn |
 |---|---|---|---|---|---|
@@ -16,7 +16,7 @@ Golden v1 (52 multi-turn cases, two demo shops, all drafts) through `TurnService
 | voice model, newer | live | 49/52 | 1.07 / 1.56 s | 10.5 / 16.8 s | $0.0054 |
 | voice model, older | live | 50/52 | 1.27 / 1.77 s | 2.5 / 4.6 s | $0.0047 |
 
-Live totals include the full spoken reply and its audio tokens; they are not comparable to text latency (D-022).
+Live totals include the full spoken reply and its audio tokens; they are not comparable to text latency.
 
 ## Findings
 1. **The contract is portable.** Every model ran the same prompt and context with no code change, no overlay and no call errors. Injection (6/6), session isolation (3/3) and long-context recall (5–6/6) held on all four models; continuity questions ("the second one", corrections, topic return) passed on all of them.
@@ -28,7 +28,7 @@ Live totals include the full spoken reply and its audio tokens; they are not com
 7. **Prompt caching** was reported only by the larger text model's route (19 of 52 turns, about 770 of 910 input tokens, roughly the static prefix). The baseline and the voice models reported none; their profiles stay `unknown`.
 
 ## Decision
-- The baseline model is unchanged. The evidence favours keeping it: the best text pass rate at the lowest latency, no overlay. Changing it remains the owner's decision (D-021).
+- The baseline model is unchanged. The evidence favours keeping it: the best text pass rate at the lowest latency, no overlay. Changing it remains the owner's decision.
 - The canonical prompt fragments move to `site_v2` and `summary_v2`; earlier versions stay for reproducing earlier runs.
 - No overlay exists at the end of P2.
 - With a live-lane turn model, a text model writes the summary.
@@ -36,9 +36,9 @@ Live totals include the full spoken reply and its audio tokens; they are not com
 ## Consequences
 - Grounding is the main quality gap on every model and is P4's job; golden v1 keeps measuring it.
 - A model whose output is audio is described as such by its profile (`output = audio_transcript`); work that needs text from a model (summaries, later classification) uses a text profile.
-- The comparison is one run per model with draft cases and an uncalibrated judge; it supports "portable, no overlay needed", not a ranking of close models.
+- The comparison is one run per model with an uncalibrated judge; it supports "portable, no overlay needed", not a ranking of close models.
 
-## Update 2026-10-08: the base model is the Live pair (D-037)
+## Update 2026-10-08: the base model is the Live pair
 Both Live models were rerun on golden v1 with `site_v2`: 50/52 each, no call errors, usage reported on every turn.
 
 | model (live lane, `site_v2`) | pass | first text p50 / p95 | whole reply p50 / p95 | reply length p50 | cost per turn |
@@ -51,4 +51,4 @@ Both Live models were rerun on golden v1 with `site_v2`: 50/52 each, no call err
 - Fallback is a configuration switch to the second model. Automatic failover would be an explicit, visible policy with its own decision, not a hidden retry.
 - Both remaining failures of the primary are a grounding gap (an invented power-bank capacity) and a reply with two questions; neither needs an overlay.
 - The older model counts about 1.5 times as many input tokens as the estimate (finding 6), so its context budgets are read against reported counts.
-- Summaries with a Live turn model still need a text summary model (D-035); which one is open.
+- Summaries with a Live turn model still need a text summary model; which one is open.

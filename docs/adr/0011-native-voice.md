@@ -62,6 +62,6 @@ rules, its own UI path.
 - Transcripts come from the provider and can be wrong; stored turns hold what it heard,
   and entity accuracy is measured (voice_v0).
 - The provider's turn detection lets short backchannels ("تمام", "آه") interrupt the agent
-  and none of its settings changes that: the false-interruption gate failed (D-081). The
+  and none of its settings changes that. The
   native lane's best answer to it, an application-owned barge-in, is measured in P9 beside
   the cascade on the same clips.

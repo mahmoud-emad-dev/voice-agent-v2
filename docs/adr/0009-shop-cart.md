@@ -55,7 +55,7 @@ Our client to the store keeps no cookies: it serves every shopper of the site.
    nothing was added. An unknown token is `cart_expired`: never "not added", never a new cart.
 7. A merchant site lists its storefront origins; the widget bootstrap for that site is
    accepted only from a page of one of them (the browser's Origin header). That revisits
-   D-065: a visitor token for a merchant can only start on the merchant's pages. CORS lets
+   A visitor token for a merchant can only start on the merchant's pages. CORS lets
    those pages read our answers; it is not the boundary.
 
 ## Consequences

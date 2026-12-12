@@ -354,7 +354,7 @@ class VoiceSettings(_Group):
 
     enabled: bool = False
     # The sites that offer voice here, by id (a JSON list in the environment). None unless
-    # named: voice is an opt-in beta (D-089), so a deployment can serve it on one demo site
+    # named: voice is an opt-in beta, so a deployment can serve it on one demo site
     # while every other site, its voice profile or not, stays text only.
     sites: list[str] = []
     protocol: Literal["gemini_live"] = "gemini_live"
@@ -381,8 +381,8 @@ class VoiceSettings(_Group):
     # Seconds of voice a visitor, and a whole site, may use per UTC day (both lanes; counted
     # when a connection ends, checked before a ticket or room is issued with the time of the
     # sessions still running added, so each running session can overrun by at most its own
-    # length). Voice is bounded by minutes, not by the daily turn cap
-    # (D-085): it uses provider time while the visitor only listens.
+    # length). Voice is bounded by minutes, not by the daily turn cap: it
+    # uses provider time while the visitor only listens.
     visitor_daily_s: int = Field(default=600, ge=60, le=86400)
     site_daily_s: int = Field(default=7200, ge=60, le=864000)
     # Provider reconnects in a row without a finished turn before the connection gives up.
@@ -396,7 +396,7 @@ class VoiceSettings(_Group):
 
 
 class SpeechSettings(_Group):
-    """Speech-to-text for the cascade lane, and for word evidence on the native lane (D-088);
+    """Speech-to-text for the cascade lane, and for word evidence on the native lane;
     text-to-speech for the cascade lane.
     Off ("none") unless a provider is named; with a provider but no key the service starts
     without it and logs why. Text and native voice work either way."""

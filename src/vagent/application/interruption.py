@@ -57,7 +57,7 @@ def asks(reply: str) -> bool:
 
 def word_decision(text: str, final: bool, answers_question: bool) -> str | None:
     """What the words of speech over the agent decide, judged on the whole utterance (both
-    voice lanes, D-086): any word that is not a backchannel takes over ("take_over"); a
+    voice lanes): any word that is not a backchannel takes over ("take_over"); a
     finished utterance of backchannels only lets the agent go on ("go_on"), unless it
     answers the agent's question; a partial backchannel decides nothing yet (None)."""
     if not text.strip():

@@ -1,5 +1,5 @@
 """The daily voice limits: seconds per visitor and per site, on both stores, and the ticket
-that is refused once either is used up (D-085)."""
+that is refused once either is used up."""
 
 import contextlib
 import json

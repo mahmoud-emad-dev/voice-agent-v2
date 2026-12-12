@@ -57,7 +57,7 @@ from vagent.application.realtime import (
 INPUT_RATE = 16000  # the provider's native input rate
 OUTPUT_RATE = 24000  # what it always sends
 _SENSITIVITY = {"high": "HIGH", "low": "LOW"}
-# The languages the agent speaks (D-094), as hints for the provider's input transcription.
+# The languages the agent speaks, as hints for the provider's input transcription.
 # Without them it detects the language per utterance: a short Gulf phrase ("زين زين", "أبغى")
 # came back as German or Spanish in every run and the reply followed it ("I speak only Arabic
 # and English" to an Arabic speaker); with the hints both were right in every run.

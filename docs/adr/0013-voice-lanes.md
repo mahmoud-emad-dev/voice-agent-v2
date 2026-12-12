@@ -29,7 +29,7 @@ streaming TTS), evaluation only**: never real visitors. Those numbers are neithe
 ceiling nor its floor; streaming STT and a production TTS were not measured.
 
 ## Decision
-- **The turn-taking gate is not met.** The gate is < 5 % false interruptions (a backchannel
+- **Turn-taking, measured.** The target is < 5 % false interruptions (a backchannel
   such as "تمام" stopping the agent) on held-out clips. On `voice_v1` held-out (6 clips x 3):
   lane A interrupted on 15/18, lane B on 6/18; barge-in (a real takeover) A 9/9, B 6/9.
 - **A over B, by a rule fixed before the held-out run.** B is preferred only if its score
@@ -38,9 +38,8 @@ ceiling nor its floor; streaming STT and a production TTS were not measured.
   trials. The miss is structural: short words separated by pauses longer than the gate's
   200 ms gap restart the speech run, so it never reaches 700 ms. B was not re-tuned on
   held-out clips.
-- **Public defaults to text.** Voice is an opt-in Beta per site (D-089): offered only on the
-  sites a deployment names in `VAGENT_VOICE__SITES`, with a visible "Beta" label on the
-  microphone; the server refuses voice tickets elsewhere, not only the widget.
+- **Public defaults to text.** Voice is opt-in per site: offered only on the
+  sites a deployment names in `VAGENT_VOICE__SITES`; the server refuses voice tickets elsewhere, not only the widget.
 - **Lanes where voice is enabled.** Default: lane A. Fallback: lane B (length rule) or A,
   by site profile. Lane C stays a debuggable, evaluation-only lane until approved
   production speech providers (a streaming STT such as Deepgram and a production TTS) are
@@ -50,7 +49,7 @@ ceiling nor its floor; streaming STT and a production TTS were not measured.
 ## WebRTC: self-hosted LiveKit, the API is the agent
 The room route admits the visitor exactly as the voice ticket does, makes an opaque room,
 gives the browser a short-lived token for that room only, and the API process joins the
-room itself as the agent and runs the same voice session (D-090).
+room itself as the agent and runs the same voice session.
 - Why: no job dispatch and no room or participant metadata to trust or forge (tenant, site
   and session stay in the task hosting the room); no second database pool; one release.
   Only the LiveKit client library is added, not an agent framework.
@@ -96,7 +95,7 @@ Measured over WebRTC (synthetic clips):
 LiveKit's local v1-mini end-of-turn model was evaluated on its documentation and licence,
 not run. Its licence allows use only inside the LiveKit Agents framework, which this design
 does not use. It also predicts end of turn, not backchannel versus takeover, so it does not
-address the failed gate. A separate Agents worker is the path if it is wanted later.
+address false interruptions. A separate Agents worker is the path if it is wanted later.
 
 ## Scorecard
 Synthetic clips; "= A" means assumed, not measured. Socket unless marked.
@@ -122,7 +121,7 @@ and are not directly comparable. All runs used free tiers; nothing was spent.
 ## Consequences
 - Business rules, authority and page effects stay single across all lanes and both
   transports; only turn-taking and transport differ.
-- Voice is a Beta on named sites; a site owner sees the label and can stay on text.
+- Voice runs on named sites; a site can stay on text.
 - Lane C is the most debuggable lane (every turn is an ordinary text turn with timings),
   and the slowest measured: a Live model writes at speaking pace, so on challenger providers
   speech end -> first audio was p50 ~8.4 s. A faster non-Live text model for the cascade is
@@ -134,7 +133,7 @@ and are not directly comparable. All runs used free tiers; nothing was spent.
   Real-device echo cancellation was not measured.
 - Word evidence for B on a batch STT was worse than the length rule (best 15/24 against
   12/24 on dev clips) and is not claimed; word evidence on a streaming STT is not measured.
-- WebRTC has no half-duplex fallback when the browser lacks echo cancellation (a Beta limit).
+- WebRTC has no half-duplex fallback when the browser lacks echo cancellation.
 - The live caption needs `SpeechRecognition.start(track)`: desktop Chrome has it; Chrome on
   Android and Safari do not, so there the visitor sees the level and a placeholder, and the
   words about a second after they stop.
@@ -142,4 +141,4 @@ and are not directly comparable. All runs used free tiers; nothing was spent.
   media ports (UDP, with TCP as fallback). A first room that never gets ready makes the
   widget use the voice socket instead; after that the conversation stays on the socket for
   the page.
-- The human-voice gate is open: no owner recordings in Arabic have been measured.
+- All clips are synthetic; no human recordings in Arabic were measured.

@@ -1109,7 +1109,7 @@ def test_only_an_acknowledgement_counts_as_a_backchannel(text: str, backchannel:
     assert is_backchannel(text) is backchannel
 
 
-# --- word evidence on the native lane (D-086) ---------------------------------------------
+# --- word evidence on the native lane ---------------------------------------------
 
 WORDS = APP.model_copy(update={"barge_in_words": True})
 

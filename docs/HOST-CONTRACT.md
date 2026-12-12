@@ -16,7 +16,7 @@ module scripts and the API calls are cross-origin.
 `widget.js` is a small loader with one address for every release. It reads the release's
 asset version from `GET /api/v1/widget/config` and imports the widget from
 `/widget/v/<version>/`, whose files are cached for good; a release changes the version, so
-the next page load runs the new widget whatever a CDN keeps (D-082).
+the next page load runs the new widget whatever a CDN keeps.
 
 ### On a WooCommerce storefront
 The storefront embeds two things, both in one small file of the store (no plugin, no

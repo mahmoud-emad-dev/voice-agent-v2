@@ -78,7 +78,7 @@ class ReleaseFiles(StaticFiles):
 
     /widget/<file>: the same files without a version, revalidated on every load (ETag, a
     cheap 304). Host pages embed the loader at this address; it must stay small and stable,
-    because a CDN may still keep it for hours whatever the origin says (D-082).
+    because a CDN may still keep it for hours whatever the origin says.
 
     An old version (a page loaded before a release) gets today's files, revalidated: one
     page could then mix two releases, but only until its next load, and never under an

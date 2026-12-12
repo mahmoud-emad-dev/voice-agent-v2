@@ -1,8 +1,8 @@
 # Retrieval
 
 How the agent finds products and policy passages for a visitor's words, what each stage is
-for, the configuration we run and the numbers that chose it. Decisions: D-048 to D-055 in
-[DECISIONS.md](DECISIONS.md) and [ADR 0005](adr/0005-retrieval-ladder.md). Data:
+for, the configuration we run and the numbers that chose it. Decision:
+[ADR 0005](adr/0005-retrieval-ladder.md). Data:
 [DATA-CARD.md](DATA-CARD.md). Evaluation method: [EVALUATION.md](EVALUATION.md).
 
 Rule: a retrieval stage stays only if the dev set shows it earns its place.

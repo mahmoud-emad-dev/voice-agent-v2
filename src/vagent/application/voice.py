@@ -497,7 +497,7 @@ class VoiceSession:
                 agent_db=profile.barge_in_agent_db,
             )
         # Word evidence (profile.barge_in_words, app interruption): a side speech-to-text
-        # hears only the speech held over the agent, and its words decide (D-086).
+        # hears only the speech held over the agent, and its words decide.
         self._words = words if profile.interruption == "app" and profile.barge_in_words else None
         self._words_config = words_config or SttConfig(language=profile.language_code or "multi")
         # How long held speech waits for its words: a streaming STT gives them while the

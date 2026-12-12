@@ -6,7 +6,7 @@ site's public id, as the embed snippet names it (data-site). A site that lists i
 storefront's origins (every commerce site must) is bootstrapped only from a page of one of
 them: the browser's Origin header, which page scripts cannot set, must match exactly. A
 page elsewhere cannot start a visitor of that merchant, so it never gets a token to act on
-its shop with (D-065 revisited in P7). The server resolves its tenant
+its shop with. The server resolves its tenant
 from its own registry, keeps the visitor an earlier valid token names (if it still exists)
 or creates a new anonymous one, and answers a signed token for that scope. Every later call
 uses the token, so its site and visitor can no longer be changed by the browser.
